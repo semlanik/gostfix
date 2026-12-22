@@ -30,7 +30,7 @@ type DirState int
 
 const (
 	DirNew       DirState = iota // missing or empty
-	DirInstalled                 // has the state file of a previous run
+	DirInstalled                 // has files of a previous run
 	DirForeign                   // has other content
 )
 
@@ -48,7 +48,25 @@ func InspectDataDir(dir string) (DirState, error) {
 			return DirInstalled, nil
 		}
 	}
+	if generated(dir) {
+		return DirInstalled, nil
+	}
 	return DirForeign, nil
+}
+
+// generated recognizes an installation that lost its state file.
+func generated(dir string) bool {
+	if data, err := os.ReadFile(filepath.Join(dir, composeFile)); err == nil {
+		if compose, err := readCompose(data); err == nil && compose.Services[serviceGostfix].Image == imageTag {
+			return true
+		}
+	}
+	for _, name := range []string{"main.ini", "gostfix.json", "main.cf", "master.cf"} {
+		if !exists(filepath.Join(dir, "config", name)) {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadState returns the answers of the previous run.
@@ -139,30 +157,42 @@ func planSecrets(o Options, _ time.Time) ([]File, error) {
 	}
 	// Processes in the containers that aren't root read these files, the parent
 	// directory protects them on the host.
-	return []File{
-		{Path: userPath, Data: []byte(user), Mode: 0644, Keep: container},
-		{Path: passwordPath, Data: []byte(o.Mongo.Password), Mode: 0644, Keep: container},
-	}, nil
+	secret := func(path, value string) File {
+		full := filepath.Join(o.DataDir, path)
+		keep := container && (usableSecret(full) || !exists(full))
+		return File{Path: path, Data: []byte(value), Mode: 0644, Keep: keep}
+	}
+	return []File{secret(userPath, user), secret(passwordPath, o.Mongo.Password)}, nil
+}
+
+func usableSecret(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && len(data) > 0
 }
 
 // checkDatabasePassword makes sure that the database gets a password that works:
 // MongoDB only applies it when it creates the database.
 func checkDatabasePassword(o Options, passwordPath string) error {
-	_, err := os.Stat(filepath.Join(o.DataDir, passwordPath))
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	if err := checkLostPassword(o); err != nil {
 		return err
+	}
+	if o.Mongo.Password == "" && (o.Fresh || !usableSecret(filepath.Join(o.DataDir, passwordPath))) {
+		return errors.New("the MongoDB password is empty")
+	}
+	return nil
+}
+
+// checkLostPassword returns an error if the database can't be opened any more.
+func checkLostPassword(o Options) error {
+	_, password := o.secretFiles()
+	path := filepath.Join(o.DataDir, password)
+	if o.Mongo.Mode != MongoContainer || o.Fresh || usableSecret(path) {
+		return nil
 	}
 	db := filepath.Join(o.DataDir, "db")
 	entries, err := os.ReadDir(db)
 	if len(entries) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s already has a database, but its password file %s is missing: restore the file or move the database away",
-			db, filepath.Join(o.DataDir, passwordPath))
-	}
-	if o.Mongo.Password == "" {
-		return errors.New("the MongoDB password is empty")
+		return fmt.Errorf("%s already has a database, but its password file %s is missing or unusable: restore the file from a backup", db, path)
 	}
 	return nil
 }
@@ -175,7 +205,7 @@ func planCertificate(o Options, now time.Time) ([]File, error) {
 		cert, key, err = LoadKeyPair(o.Cert.CertFile, o.Cert.KeyFile, o.Hostname, now)
 	case CertSelfSigned:
 		_, _, invalid := LoadKeyPair(filepath.Join(o.DataDir, certFile), filepath.Join(o.DataDir, keyFile), o.Hostname, now.Add(renewBefore))
-		if invalid == nil {
+		if invalid == nil && !o.Fresh {
 			return nil, nil
 		}
 		cert, key, err = GenerateSelfSigned(o.Hostname, o.Domain, now)

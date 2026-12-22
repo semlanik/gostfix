@@ -183,15 +183,28 @@ func (fio FormIO) prompt(ctx context.Context, sections []section) error {
 			field.WithTheme(huh.ThemeFunc(theme))
 			field.Init()
 			field.Focus()
-			if err := field.RunAccessible(fio.Out, in); err != nil {
+			if err := runAccessible(field, fio.Out, in, lines); err != nil {
 				return err
 			}
-			if lines.eof || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return ErrAborted
 			}
 		}
 	}
 	return nil
+}
+
+// runAccessible asks for a single field. A choice of huh panics if the input ends
+// after a wrong answer.
+func runAccessible(field huh.Field, out io.Writer, in io.Reader, lines *lineReader) (err error) {
+	defer func() {
+		if !lines.eof {
+			return // with the panic, if there is one
+		}
+		_ = recover()
+		err = ErrAborted
+	}()
+	return field.RunAccessible(out, in)
 }
 
 // input is a text field. Prompts keep the current value on an empty answer.
@@ -306,20 +319,11 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 		mongoPort = "27017"
 	}
 	extra := strings.Join(o.User.ExtraEmails, ", ")
-	var repeated string
 	storedUser, storedPassword := o.Mongo.User, o.Mongo.Password
 
 	validPort := func(s string) error {
 		_, err := ParsePort(s)
 		return err
-	}
-	emptyOr := func(validate func(string) error) func(string) error {
-		return func(s string) error {
-			if s == "" {
-				return nil
-			}
-			return validate(s)
-		}
 	}
 	hostname := func() string {
 		if o.Hostname == "" {
@@ -344,6 +348,11 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 		}
 		return current.needsUser()
 	}
+
+	userPassword := userPasswordSection(fio, o)
+	userPassword.hidden = func() bool { return !needsUser() }
+	certificateFiles := certificateSection(fio, o, hostname)
+	certificateFiles.hidden = certMode(CertFiles)
 
 	err := fio.run(ctx, []section{
 		{
@@ -405,19 +414,7 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 				fio.input("Full name", "optional", &o.User.FullName, ValidateFullName),
 			},
 		},
-		{
-			title:  "Password of the default user",
-			hidden: func() bool { return !needsUser() },
-			fields: []huh.Field{
-				fio.password("Password", "8 to 72 characters, empty = generate", &o.User.Password, emptyOr(ValidatePassword)),
-				fio.password("Repeat the password", "", &repeated, func(s string) error {
-					if s != o.User.Password {
-						return errors.New("the passwords differ")
-					}
-					return nil
-				}),
-			},
-		},
+		userPassword,
 		{
 			title:  "More mailboxes of the default user",
 			hidden: func() bool { return o.MailboxMode != MailboxMultiple },
@@ -460,21 +457,7 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 				yesNo("Use the staging server (untrusted test certificates)?", &o.Cert.Staging, func(bool) error { return nil }),
 			},
 		},
-		{
-			title:       "Certificate files",
-			description: "PEM files, they are copied to the data directory.",
-			hidden:      certMode(CertFiles),
-			fields: []huh.Field{
-				fio.input("Certificate with chain", "", &o.Cert.CertFile, func(s string) error {
-					_, err := os.Stat(s)
-					return err
-				}),
-				fio.input("Private key", "", &o.Cert.KeyFile, func(s string) error {
-					_, _, err := LoadKeyPair(o.Cert.CertFile, s, hostname(), time.Now())
-					return err
-				}),
-			},
-		},
+		certificateFiles,
 	})
 	if err != nil {
 		return err
@@ -495,13 +478,54 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 	return nil
 }
 
+func emptyOr(validate func(string) error) func(string) error {
+	return func(s string) error {
+		if s == "" {
+			return nil
+		}
+		return validate(s)
+	}
+}
+
+func userPasswordSection(fio FormIO, o *Options) section {
+	var repeated string
+	return section{
+		title: "Password of the default user",
+		fields: []huh.Field{
+			fio.password("Password", "8 to 72 characters, empty = generate", &o.User.Password, emptyOr(ValidatePassword)),
+			fio.password("Repeat the password", "", &repeated, func(s string) error {
+				if s != o.User.Password {
+					return errors.New("the passwords differ")
+				}
+				return nil
+			}),
+		},
+	}
+}
+
+func certificateSection(fio FormIO, o *Options, hostname func() string) section {
+	return section{
+		title:       "Certificate files",
+		description: "PEM files, they are copied to the data directory.",
+		fields: []huh.Field{
+			fio.input("Certificate with chain", "", &o.Cert.CertFile, func(s string) error {
+				_, err := os.Stat(s)
+				return err
+			}),
+			fio.input("Private key", "", &o.Cert.KeyFile, func(s string) error {
+				_, _, err := LoadKeyPair(o.Cert.CertFile, s, hostname(), time.Now())
+				return err
+			}),
+		},
+	}
+}
+
 // hasMongoPassword tells whether the database container was configured before.
 // MongoDB applies the password only when it initializes an empty database.
 func (o Options) hasMongoPassword() bool {
 	o.Mongo.Mode = MongoContainer
 	_, password := o.secretFiles()
-	_, err := os.Stat(filepath.Join(o.DataDir, password))
-	return err == nil
+	return !o.Fresh && usableSecret(filepath.Join(o.DataDir, password))
 }
 
 // FillPasswords generates the passwords left empty. It reports whether the one
