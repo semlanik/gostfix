@@ -173,6 +173,13 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		}
 	})
 
+	mt.Run("AddUser reports an existing user", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateWriteErrorsResponse(mtest.WriteError{Code: 11000, Message: "duplicate key"}))
+		if err := NewStorageForTesting(mt.DB).AddUser("alice@example.com", "secret123", ""); !errors.Is(err, ErrUserExists) {
+			mt.Errorf("AddUser = %v, want ErrUserExists", err)
+		}
+	})
+
 	mt.Run("AddEmail is refused in single mailbox mode", func(mt *mtest.T) {
 		s := NewStorageForTesting(mt.DB, WithSingleMailbox(true))
 		if err := s.AddEmail("alice@example.com", "info@example.com"); !errors.Is(err, ErrSingleMailbox) {

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.mongodb.org/mongo-driver/mongo"
+	"gostfix/db"
 )
 
 type fakeManager struct {
@@ -23,6 +23,7 @@ type fakeManager struct {
 	addedEmails   [][2]string
 	removedEmails [][2]string
 	fullName      string
+	updated       string
 	err           error
 }
 
@@ -32,6 +33,11 @@ func (f *fakeManager) AddUser(user, password, fullName string) error {
 	}
 	f.addedUsers = append(f.addedUsers, user+":"+password)
 	f.fullName = fullName
+	return nil
+}
+
+func (f *fakeManager) UpdateUser(user, password, fullName string) error {
+	f.updated = user + ":" + password + ":" + fullName
 	return nil
 }
 
@@ -148,7 +154,7 @@ func TestRunInvalidArgs(t *testing.T) {
 func TestUserAddNonInteractive(t *testing.T) {
 	mgr := &fakeManager{}
 	var out bytes.Buffer
-	args := []string{"user", "add", "alice@example.com", "-full-name", "Alice A", "-password-stdin", "-skip-existing"}
+	args := []string{"user", "add", "alice@example.com", "-full-name", "Alice A", "-password-stdin", "-update-existing"}
 	if err := run(args, mgr, nil, strings.NewReader("p@ss word\n"), &out); err != nil {
 		t.Fatalf("user add failed: %v", err)
 	}
@@ -163,12 +169,15 @@ func TestUserAddNonInteractive(t *testing.T) {
 		t.Error("an unknown flag should be rejected")
 	}
 
-	mgr.err = mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 11000}}}
+	mgr.err = db.ErrUserExists
 	if err := run(args, mgr, nil, strings.NewReader("secret123\n"), &out); err != nil {
-		t.Errorf("-skip-existing should accept an existing user: %v", err)
+		t.Errorf("-update-existing should accept an existing user: %v", err)
+	}
+	if mgr.updated != "alice@example.com:secret123:Alice A" {
+		t.Errorf("updated = %q", mgr.updated)
 	}
 	if err := run(args[:len(args)-1], mgr, nil, strings.NewReader("secret123\n"), &out); err == nil {
-		t.Error("an existing user should be an error without -skip-existing")
+		t.Error("an existing user should be an error without -update-existing")
 	}
 }
 

@@ -1,0 +1,91 @@
+#!/bin/sh
+# Runs postfix and gostfix together, see docker/gostfix.Dockerfile.
+#
+#   entrypoint.sh               start the mail server
+#   entrypoint.sh manage ARGS   run gostfixmanage ARGS
+#
+# TLS_CERT and TLS_KEY are the certificate files inside the container.
+set -eu
+
+install_config() {
+    install -o root -g root -m 0644 /config/main.cf /config/master.cf /etc/postfix/
+    install -o root -g root -m 0644 /config/main.ini /config/gostfix.json /gostfix/data/
+
+    mkdir -p /postfix/attachments
+    if [ ! -f /postfix/vmailbox.lmdb ]; then
+        : > /tmp/vmailbox
+        postmap lmdb:/tmp/vmailbox
+        mv /tmp/vmailbox.lmdb /postfix/vmailbox.lmdb
+    fi
+    chown gostfix:gostfix /postfix /postfix/attachments /postfix/vmailbox.lmdb
+    chmod 0755 /postfix
+    chmod 0644 /postfix/vmailbox.lmdb
+}
+
+# Postfix and gostfix read their own copies: the originals may be readable by
+# root only and are replaced by certbot at any time.
+install_tls() {
+    install -d -o root -g root -m 0700 /etc/postfix/tls
+    install -d -o gostfix -g gostfix -m 0700 /run/gostfix/tls
+    install -o root -g root -m 0600 "$TLS_KEY" /etc/postfix/tls/key.pem
+    install -o root -g root -m 0644 "$TLS_CERT" /etc/postfix/tls/cert.pem
+    # The certificate goes last, gostfix reloads the pair when it changes.
+    install -o gostfix -g gostfix -m 0400 "$TLS_KEY" /run/gostfix/tls/key.pem
+    install -o gostfix -g gostfix -m 0444 "$TLS_CERT" /run/gostfix/tls/cert.pem
+}
+
+tls_changed() {
+    [ -r "$TLS_CERT" ] && [ -r "$TLS_KEY" ] || return 1
+    ! cmp -s "$TLS_CERT" /etc/postfix/tls/cert.pem || ! cmp -s "$TLS_KEY" /etc/postfix/tls/key.pem
+}
+
+install_config
+
+if [ "${1:-}" = "manage" ]; then
+    shift
+    exec su-exec gostfix /gostfix/bin/gostfixmanage "$@"
+fi
+
+for file in "$TLS_CERT" "$TLS_KEY"; do
+    if [ ! -r "$file" ]; then
+        echo "TLS file $file is missing. Run gostfixwizard again to create the certificate." >&2
+        exit 1
+    fi
+done
+install_tls
+
+chown root:root /var/spool/postfix
+chmod 0755 /var/spool/postfix
+
+postfix start-fg &
+postfix_pid=$!
+su-exec gostfix /gostfix/bin/gostfix &
+gostfix_pid=$!
+
+stop_all() {
+    kill -TERM "$gostfix_pid" 2>/dev/null || true
+    postfix stop 2>/dev/null || true
+    wait "$gostfix_pid" 2>/dev/null || true
+    wait "$postfix_pid" 2>/dev/null || true
+}
+trap 'stop_all; exit 0' TERM INT
+
+seconds=0
+while kill -0 "$postfix_pid" 2>/dev/null && kill -0 "$gostfix_pid" 2>/dev/null; do
+    # "wait" lets the trap run at once, a foreground sleep would delay it.
+    sleep 5 &
+    wait $! || true
+    seconds=$((seconds + 5))
+    if [ "$seconds" -ge 60 ]; then
+        seconds=0
+        if tls_changed; then
+            echo "TLS certificate changed, reloading"
+            install_tls
+            postfix reload || true
+        fi
+    fi
+done
+
+echo "postfix or gostfix has exited, stopping the container" >&2
+stop_all
+exit 1

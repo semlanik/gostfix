@@ -292,3 +292,18 @@ func TestMailScannerReconfigureError(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", ms.Error(), "db unavailable")
 	}
 }
+
+// The transport adds ">" to body lines that look like the start of a message.
+func TestParseReaderRestoresEscapedLines(t *testing.T) {
+	message := "From a@example.com Mon Jan  1 10:00:00 2025\nFrom: a@example.com\nTo: b@example.com\nDate: Mon, 01 Jan 2025 10:00:00 +0000\n\n" +
+		">From Alice\n>>From Bob\n>From\n> From Carol\n>Fromage\n"
+	mails := parseReader(strings.NewReader(message+message), t.TempDir())
+	if len(mails) != 2 {
+		t.Fatalf("%d mails, want 2", len(mails))
+	}
+	for _, m := range mails {
+		if want := "From Alice\n>From Bob\nFrom\n> From Carol\n>Fromage"; strings.TrimSpace(m.Body.PlainText) != want {
+			t.Errorf("body = %q, want %q", m.Body.PlainText, want)
+		}
+	}
+}

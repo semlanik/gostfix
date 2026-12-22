@@ -37,6 +37,7 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gostfix/common"
@@ -84,6 +85,9 @@ func (pd *parseData) reset() {
 		attachmentsPath:  attachmentsPath,
 	}
 }
+
+// escapedSeparator matches the body lines that the transport has escaped.
+var escapedSeparator = regexp.MustCompile(`^>+From(?:\s|$)`)
 
 func parseReader(r io.Reader, attachmentsPath string) []*common.Mail {
 	log.Println("Parse file")
@@ -134,6 +138,9 @@ func parseReader(r io.Reader, attachmentsPath string) []*common.Mail {
 				pd.parseHeader(currentText)
 			}
 		case StateBodyScan:
+			if escapedSeparator.MatchString(currentText) {
+				currentText = currentText[1:]
+			}
 			pd.bodyData += currentText + "\n"
 			capture := utils.RegExpUtilsInstance().BoundaryEndFinder.FindStringSubmatch(currentText)
 			if len(capture) == 2 && pd.activeBoundary == capture[1] {

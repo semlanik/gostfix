@@ -26,11 +26,13 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 )
@@ -46,6 +48,8 @@ func deliver(baseDir, mailbox string, r io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("failed reading input: %w", err)
 	}
+
+	data = escapeSeparators(data)
 
 	target := filepath.Join(baseDir, mailbox)
 	output, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
@@ -73,6 +77,18 @@ func deliver(baseDir, mailbox string, r io.Reader) error {
 		return fmt.Errorf("failed closing mailbox %s: %w", target, closeErr)
 	}
 	return nil
+}
+
+var separatorLike = regexp.MustCompile(`(?m)^>*From(?:\s|$)`)
+
+// escapeSeparators adds ">" to the lines that look like the start of a message,
+// except the first one, which is written by postfix. The scanner removes it.
+func escapeSeparators(message []byte) []byte {
+	start := 0
+	if bytes.HasPrefix(message, []byte("From ")) {
+		start = bytes.IndexByte(message, '\n') + 1
+	}
+	return append(message[:start:start], separatorLike.ReplaceAll(message[start:], []byte(">$0"))...)
 }
 
 func main() {

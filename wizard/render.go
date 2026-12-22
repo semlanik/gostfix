@@ -1,0 +1,122 @@
+package wizard
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+)
+
+const (
+	mongoPort = 27017
+	// dockerHost is the host of the Docker daemon as seen from a container.
+	dockerHost = "host.docker.internal"
+)
+
+//go:embed master.cf
+var masterCF []byte
+
+const mainIni = `web_port = 65200
+sasl_port = 65201
+postfix_config = /etc/postfix/main.cf
+service_config = data/gostfix.json
+attachments_path = /postfix/attachments
+registration_enabled = false
+mailbox_mode = %s
+
+[web]
+session_expire_time = 24h
+tls_cert = /run/gostfix/tls/cert.pem
+tls_key = /run/gostfix/tls/key.pem
+`
+
+const mainCF = `compatibility_level = 3.6
+myhostname = %[1]s
+mydomain = %[2]s
+myorigin = $mydomain
+mydestination =
+mynetworks = 127.0.0.0/8
+inet_interfaces = all
+inet_protocols = ipv4
+smtpd_banner = $myhostname ESMTP
+biff = no
+alias_maps =
+alias_database =
+local_recipient_maps =
+message_size_limit = 26214400
+mailbox_size_limit = 0
+always_add_missing_headers = yes
+maillog_file = /dev/stdout
+virtual_mailbox_domains = %[2]s
+virtual_mailbox_base = /postfix
+virtual_mailbox_maps = lmdb:/postfix/vmailbox
+virtual_transport = gostfix:
+gostfix_destination_recipient_limit = 1
+smtpd_tls_cert_file = /etc/postfix/tls/cert.pem
+smtpd_tls_key_file = /etc/postfix/tls/key.pem
+smtpd_tls_security_level = may
+smtpd_tls_auth_only = yes
+smtp_tls_security_level = may
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtpd_sasl_auth_enable = yes
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = inet:127.0.0.1:65201
+smtpd_sasl_security_options = noanonymous
+smtpd_helo_required = yes
+disable_vrfy_command = yes
+smtpd_relay_restrictions = permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination
+smtpd_recipient_restrictions = permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination,reject_unlisted_recipient
+`
+
+func RenderMainIni(o Options) ([]byte, error) {
+	return fmt.Appendf(nil, mainIni, o.MailboxMode), nil
+}
+
+// RenderServiceConfig returns the database configuration. The credentials are
+// passed as Docker secrets instead.
+func RenderServiceConfig(o Options) ([]byte, error) {
+	type server struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
+	}
+	type database struct {
+		Type     string `json:"type"`
+		Internal server `json:"internal"`
+		External server `json:"external"`
+	}
+	host, port, _ := o.mongoAddress()
+	address := server{Host: host, Port: port}
+	data, err := json.MarshalIndent(struct {
+		UseExternal bool                `json:"useExternal"`
+		Databases   map[string]database `json:"databases"`
+		Services    struct{}            `json:"services"`
+	}{
+		Databases: map[string]database{"gostfix": {Type: "mongodb", Internal: address, External: address}},
+	}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func RenderPostfixMain(o Options) ([]byte, error) {
+	return fmt.Appendf(nil, mainCF, o.Hostname, o.Domain), nil
+}
+
+func RenderPostfixMaster(o Options) ([]byte, error) {
+	return bytes.Clone(masterCF), nil
+}
+
+// mongoAddress returns the MongoDB address as seen from the gostfix container.
+// The local host of the user is another machine there, so it's rewritten.
+func (o Options) mongoAddress() (host string, port int, rewritten bool) {
+	if o.Mongo.Mode == MongoContainer {
+		return serviceMongo, mongoPort, false
+	}
+	if strings.EqualFold(o.Mongo.Host, "localhost") || net.ParseIP(o.Mongo.Host).IsLoopback() {
+		return dockerHost, o.Mongo.Port, true
+	}
+	return o.Mongo.Host, o.Mongo.Port, false
+}
