@@ -128,7 +128,7 @@ func RenderCompose(o Options) ([]byte, error) {
 
 	user, password := o.secretFiles()
 	return yaml.Marshal(composeDoc{
-		Name:     "gostfix",
+		Name:     projectName,
 		Services: services,
 		Secrets:  map[string]secretFileDoc{"dbuser": {"./" + user}, "dbpassword": {"./" + password}},
 	})

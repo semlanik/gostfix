@@ -35,7 +35,7 @@ func (f *fakeRunner) Run(_ context.Context, stdin io.Reader, out io.Writer, name
 	return nil
 }
 
-func runWizard(t *testing.T, runner *fakeRunner, flags []string, lines ...string) (string, error) {
+func runWizard(t *testing.T, runner wizard.Runner, flags []string, lines ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	args := append([]string{"-accessible", "-source", ".."}, flags...)
@@ -93,8 +93,9 @@ func TestWizardDeploysAndRunsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again := &fakeRunner{}
-	out, err = runWizard(t, again, nil, dir, "", "", "8443", "", "", "", "", "", "y")
+	writeFile(t, filepath.Join(dir, "db", "WiredTiger"), "users")
+	again := &fakeDocker{dir: dir}
+	out, err = runWizard(t, again, nil, dir, "2", "", "", "8443", "", "", "", "", "", "y")
 	if err != nil {
 		t.Fatalf("second run: %v\n%s", err, out)
 	}
@@ -183,8 +184,8 @@ func TestWizardFailedDeployCanBeRepeated(t *testing.T) {
 		t.Fatal("a failed step must be an error")
 	}
 	// The user may exist already: its password is asked again and applied.
-	runner := &fakeRunner{}
-	out, err := runWizard(t, runner, nil, dir, "", "", "", "", "", "", "", "new-password", "new-password", "", "y")
+	runner := &fakeDocker{dir: dir}
+	out, err := runWizard(t, runner, nil, dir, "2", "new-password", "new-password", "y")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -211,5 +212,14 @@ func TestFindSource(t *testing.T) {
 	}
 	if _, err := findSource(t.TempDir()); err == nil {
 		t.Error("an unrelated directory was accepted")
+	}
+}
+
+// The library for the forms panics in this case.
+func TestWizardInputEndsAfterWrongChoice(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	out, err := runWizard(t, &fakeRunner{}, nil, dir, "example.com", "", "", "7")
+	if !errors.Is(err, wizard.ErrAborted) {
+		t.Errorf("err = %v, want ErrAborted\n%s", err, out)
 	}
 }

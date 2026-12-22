@@ -48,7 +48,10 @@ func (execRunner) Run(ctx context.Context, stdin io.Reader, out io.Writer, name 
 	return cmd.Run()
 }
 
-func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner wizard.Runner) error {
+// writeFiles is replaced by tests.
+var writeFiles = wizard.WriteFiles
+
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner wizard.Runner) (err error) {
 	flags := flag.NewFlagSet("gostfixwizard", flag.ContinueOnError)
 	flags.SetOutput(out)
 	source := flags.String("source", "", "gostfix source `directory` the image is built from (default: found automatically)")
@@ -67,8 +70,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	}
 	fio := wizard.FormIO{In: in, Out: out, Accessible: *accessible}
 
-	o, err := ask(ctx, fio, sourceDir)
-	if err != nil {
+	o, old, err := ask(ctx, fio, runner, sourceDir)
+	if err != nil || old != nil && old.action == wizard.ActionKeep {
 		return err
 	}
 	userGenerated, err := o.FillPasswords()
@@ -78,7 +81,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if err := o.Validate(); err != nil {
 		return fmt.Errorf("the answers can't be used, nothing was written:\n%w", err)
 	}
-	ok, err := wizard.Confirm(ctx, fio, "Write the configuration and continue?", o.Summary())
+	now := time.Now()
+	files, err := wizard.Plan(o, now)
+	if err != nil {
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	description := o.Summary()
+	if old != nil {
+		old.backup = wizard.BackupDir(o.DataDir, now)
+		description += "\n" + old.describe(o)
+	}
+	ok, err := wizard.Confirm(ctx, fio, "Write the configuration and continue?", description)
 	if err != nil {
 		return err
 	}
@@ -86,11 +99,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		return wizard.ErrAborted
 	}
 
-	files, err := wizard.Plan(o, time.Now())
-	if err != nil {
-		return err
+	if old != nil {
+		if err := old.backUp(ctx, runner, out, o.DataDir); err != nil {
+			return err
+		}
+		if old.action == wizard.ActionRestore {
+			files = old.inspection.Repair(files)
+		}
+		defer func() { err = old.addBackup(out, err) }()
 	}
-	if err := wizard.WriteFiles(o.DataDir, files); err != nil {
+	if err := writeFiles(o.DataDir, files); err != nil {
+		if old != nil {
+			return fmt.Errorf("%w\nThe configuration may be incomplete, so the mail server stays stopped. Run gostfixwizard again, or put the backup back", err)
+		}
 		return err
 	}
 	fmt.Fprintf(out, "\nThe configuration is in %s\n", o.DataDir)
@@ -132,39 +153,37 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	return nil
 }
 
-func ask(ctx context.Context, fio wizard.FormIO, sourceDir string) (wizard.Options, error) {
+// ask returns the answers, and the existing installation if there is one.
+func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir string) (wizard.Options, *installation, error) {
 	def := "/srv/gostfix"
 	if home, err := os.UserHomeDir(); err == nil && os.Getuid() != 0 {
 		def = filepath.Join(home, "gostfix-data")
 	}
 	dir, err := wizard.AskDataDir(ctx, fio, def)
 	if err != nil {
-		return wizard.Options{}, err
+		return wizard.Options{}, nil, err
 	}
 	state, err := wizard.InspectDataDir(dir)
 	if err != nil {
-		return wizard.Options{}, err
+		return wizard.Options{}, nil, err
 	}
 
 	o := wizard.DefaultOptions()
 	switch state {
 	case wizard.DirInstalled:
-		if o, err = wizard.LoadState(dir); err != nil {
-			return o, err
-		}
-		fmt.Fprintln(fio.Out, "Found an existing installation, its settings are the defaults.")
+		return askExisting(ctx, fio, runner, dir, sourceDir)
 	case wizard.DirForeign:
 		ok, err := wizard.Confirm(ctx, fio, "Use it anyway?", dir+" is not empty and wasn't created by gostfixwizard. Existing files are never replaced, but only you will have access to the directory.")
 		if err != nil {
-			return o, err
+			return o, nil, err
 		}
 		if !ok {
-			return o, wizard.ErrAborted
+			return o, nil, wizard.ErrAborted
 		}
 	}
 	o.DataDir = dir
 	o.SourceDir = sourceDir
-	return o, wizard.AskOptions(ctx, fio, &o)
+	return o, nil, wizard.AskOptions(ctx, fio, &o)
 }
 
 func finish(out io.Writer, compose []string, o wizard.Options, userGenerated bool) {

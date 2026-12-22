@@ -38,7 +38,31 @@ It asks for
 - the default user
 - the certificate: Let's Encrypt, your own files or self-signed
 
-Empty passwords are generated. Run it again with the same directory to change the settings.
+Empty passwords are generated.
+
+## Existing data directory
+
+If the directory already has an installation, the wizard checks its configuration and components, shows a summary with
+everything that is missing or broken, and asks what to do:
+
+- keep it: nothing is changed or stopped
+- restore what is missing: only missing and broken files are written again, your own changes in the other files stay.
+  If the stored answers of the wizard are lost, it asks all questions again and writes all files
+- change the settings: asks all questions again, with the current settings as defaults, and writes all files
+- create a new clean installation
+
+Everything except keeping it stops the mail server and makes a backup first, next to the data directory, for example
+`gostfix-data-2026-12-22-153000-backup`. For a clean installation the old directory is renamed, otherwise it is copied,
+which needs time and as much free space again. The wizard never deletes backups. They contain mail, passwords and private keys,
+and an existing MongoDB server is not part of them.
+
+To go back to a backup, run `docker compose down` in the data directory, move the directory away, rename the backup to its
+name and run `docker compose up -d --wait` there.
+
+Lost mail, a lost database and a lost password of the MongoDB container can't be restored by the wizard, only from a backup.
+Only one installation per machine is possible: another one with a different data directory is stopped too.
+
+## Options
 
 | Flag | |
 | --- | --- |

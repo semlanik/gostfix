@@ -2,7 +2,7 @@
 
 ## gostfixwizard
 
-- [ ] **Check an existing data directory after step 1.** If the chosen data directory already exists:
+- [x] **Check an existing data directory after step 1.** If the chosen data directory already exists:
   - read it and show a message that an existing installation was found
   - verify that the configuration is valid and complete, and that all components are present
   - show a summary of the settings and of everything missing or broken
@@ -12,15 +12,6 @@
     - create a new clean one: back up first
   - the backup is a directory next to the data directory, with the date and a backup suffix in its name, for example
     `gostfix-data-2026-12-22-153000-backup`
-
-  Today the wizard only looks for its state file, prints one line and uses the stored answers as defaults.
-
-  To consider:
-  - For a clean installation the old directory can be renamed to the backup name instead of copied.
-  - MongoDB and postfix must be stopped during the backup, otherwise the copy may be inconsistent.
-  - `db/`, `queue/` and `letsencrypt/` contain files of container users, so the backup may need to run in a container.
-  - The backup contains mail, passwords and private keys: it needs mode 0700, like the data directory.
-  - A lost MongoDB password can't be restored by generating a new one: the database keeps the old password.
 
 - [ ] **Update gostfix without breaking existing data.** The wizard should be able to update an existing installation to a
   newer gostfix, and mail, users, mailboxes, settings, passwords and certificates have to survive it.

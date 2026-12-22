@@ -45,6 +45,9 @@ type Options struct {
 	// deployment succeeded, see MarkUserCreated.
 	CreatedUser string `json:"createdUser,omitempty"`
 	CreatedIn   string `json:"createdIn,omitempty"`
+	// Fresh is set if the data directory is moved away before anything is
+	// written: its present content doesn't count.
+	Fresh bool `json:"-"`
 }
 
 type MongoOptions struct {
