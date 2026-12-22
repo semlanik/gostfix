@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 
@@ -200,6 +201,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch urlParts[0] {
 	case "css", "assets", "js":
+		// http.FileServer cleans the path itself, so "/css/../main.ini" would
+		// leave the public directories.
+		if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
 		s.fileServer.ServeHTTP(w, r)
 	case "login":
 		s.handleLogin(w, r)

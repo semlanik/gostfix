@@ -76,6 +76,18 @@ func WithAttachmentsPath(path string) StorageOption {
 	}
 }
 
+// WithSingleMailbox restricts every account to its main email.
+func WithSingleMailbox(single bool) StorageOption {
+	return func(s *Storage) {
+		s.singleMailbox = single
+	}
+}
+
+var (
+	ErrEmailExists   = errors.New("email exists")
+	ErrSingleMailbox = errors.New("only one mailbox per account is allowed by the configuration")
+)
+
 type Storage struct {
 	db                  *mongo.Database
 	usersCollection     *mongo.Collection
@@ -86,6 +98,7 @@ type Storage struct {
 	vmailbox        vmailbox.VMailboxUtil
 	vmailboxBase    string
 	attachmentsPath string
+	singleMailbox   bool
 
 	notifiers     []common.Notifier
 	notifiersLock sync.Mutex
@@ -238,6 +251,9 @@ func (s *Storage) UpdateUser(user, password, fullName string) error {
 }
 
 func (s *Storage) AddEmail(user string, email string) error {
+	if s.singleMailbox {
+		return ErrSingleMailbox
+	}
 	return s.addEmail(user, email, false)
 }
 
@@ -255,7 +271,7 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 	}
 
 	if slices.Contains(emails, email) {
-		return errors.New("email exists")
+		return ErrEmailExists
 	}
 
 	emailParts := strings.Split(email, "@")

@@ -49,6 +49,7 @@ const (
 	KeyServiceConfig       = "service_config"
 	KeyAttachmentsPath     = "attachments_path"
 	KeyRegistrationEnabled = "registration_enabled"
+	KeyMailboxMode         = "mailbox_mode"
 )
 
 const (
@@ -60,6 +61,14 @@ const (
 const (
 	WebSection              = "web"
 	WebKeySessionExpireTime = "session_expire_time"
+	WebKeyTLSCert           = "tls_cert"
+	WebKeyTLSKey            = "tls_key"
+)
+
+// Values of the mailbox_mode key.
+const (
+	MailboxModeSingle   = "single"   // one mailbox per account
+	MailboxModeMultiple = "multiple" // any number of mailboxes per account
 )
 
 const (
@@ -83,6 +92,9 @@ type GostfixConfig struct {
 	WebSessionExpireTime time.Duration
 	SetupEnabled         bool
 	SetupPassword        string
+	MailboxMode          string
+	WebTLSCert           string
+	WebTLSKey            string
 }
 
 var (
@@ -117,6 +129,27 @@ func SetConfigInstance(cfg *GostfixConfig) {
 	instanceMu.Lock()
 	defer instanceMu.Unlock()
 	instance = cfg
+}
+
+// LoadMailboxMode reads only the mailbox mode from a gostfix INI file. A missing
+// file or key means MailboxModeMultiple.
+func LoadMailboxMode(path string) (string, error) {
+	cfg, err := ini.LooseLoad(path)
+	if err != nil {
+		return "", fmt.Errorf("unable to load %s: %w", path, err)
+	}
+	return mailboxMode(cfg)
+}
+
+func mailboxMode(cfg *ini.File) (string, error) {
+	switch mode := cfg.Section("").Key(KeyMailboxMode).String(); mode {
+	case "":
+		return MailboxModeMultiple, nil
+	case MailboxModeSingle, MailboxModeMultiple:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%s must be %q or %q, got %q", KeyMailboxMode, MailboxModeSingle, MailboxModeMultiple, mode)
+	}
 }
 
 // LoadConfig parses a gostfix INI configuration file and the referenced Postfix main.cf.
@@ -224,6 +257,17 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		log.Printf("Unable to read web session expire time. 24h by default.")
 	}
 
+	mode, err := mailboxMode(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	tlsCert := cfg.Section(WebSection).Key(WebKeyTLSCert).String()
+	tlsKey := cfg.Section(WebSection).Key(WebKeyTLSKey).String()
+	if (tlsCert == "") != (tlsKey == "") {
+		return nil, fmt.Errorf("%s and %s must be set together", WebKeyTLSCert, WebKeyTLSKey)
+	}
+
 	return &GostfixConfig{
 		WebPort:              webPort,
 		SASLPort:             saslPort,
@@ -237,5 +281,8 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		WebSessionExpireTime: webSessionExpireTime,
 		SetupEnabled:         initialSetup,
 		SetupPassword:        initialPassword,
+		MailboxMode:          mode,
+		WebTLSCert:           tlsCert,
+		WebTLSKey:            tlsKey,
 	}, nil
 }

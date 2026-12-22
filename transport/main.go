@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const defaultPostfixDir = "/postfix"
@@ -50,6 +51,14 @@ func deliver(baseDir, mailbox string, r io.Reader) error {
 	output, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return fmt.Errorf("can't open mailbox %s: %w", target, err)
+	}
+
+	// The mail scanner reads and truncates the file under the same kind of lock.
+	// It is released when the file is closed.
+	lock := &syscall.Flock_t{Type: syscall.F_WRLCK}
+	if err := syscall.FcntlFlock(output.Fd(), syscall.F_SETLKW, lock); err != nil {
+		_ = output.Close()
+		return fmt.Errorf("can't lock mailbox %s: %w", target, err)
 	}
 
 	bytesWritten, writeErr := output.Write(data)

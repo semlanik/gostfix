@@ -26,14 +26,19 @@
 package main
 
 import (
+	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"gostfix/config"
 	"gostfix/db"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"golang.org/x/term"
 )
 
@@ -43,6 +48,7 @@ type UserEmailManager interface {
 	RemoveUser(user string) error
 	AddEmail(user, email string) error
 	RemoveEmail(user, email string) error
+	GetEmails(user string) ([]string, error)
 }
 
 func usage(out io.Writer) {
@@ -55,6 +61,10 @@ Type:
 Commands:
 	add - adds record to gostfix database
 	rm - removes record from gostfix database
+
+Examples:
+	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-skip-existing]
+	gostfixmanage email add <user> <email> [-skip-existing]
 `)
 }
 
@@ -77,7 +87,13 @@ func main() {
 	}
 	cfg.UseExternalConfig = true
 
-	storage, err := db.NewStorage(cfg)
+	mode, err := config.LoadMailboxMode("data/main.ini")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+		os.Exit(1)
+	}
+
+	storage, err := db.NewStorage(cfg, db.WithSingleMailbox(mode == config.MailboxModeSingle))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\n", err)
 		os.Exit(1)
@@ -93,13 +109,51 @@ func main() {
 		return string(password), nil
 	}
 
-	if err := run(os.Args[1:], storage, readPassword, os.Stdout); err != nil {
+	if err := run(os.Args[1:], storage, readPassword, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, storage UserEmailManager, readPassword func() (string, error), out io.Writer) error {
+// addOptions are the optional flags following the positional arguments of "add".
+type addOptions struct {
+	fullName      string
+	passwordStdin bool
+	skipExisting  bool
+}
+
+func parseAddOptions(args []string) (addOptions, error) {
+	var opts addOptions
+	flags := flag.NewFlagSet("add", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&opts.fullName, "full-name", "", "")
+	flags.BoolVar(&opts.passwordStdin, "password-stdin", false, "")
+	flags.BoolVar(&opts.skipExisting, "skip-existing", false, "")
+	// Handled by config.LoadServiceConfig
+	flags.Bool("useExternal", false, "")
+	flags.String("secrets", "", "")
+	if err := flags.Parse(args); err != nil {
+		return opts, err
+	}
+	if flags.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	return opts, nil
+}
+
+func readPasswordLine(in io.Reader) (string, error) {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" {
+		return "", errors.New("empty password")
+	}
+	return line, nil
+}
+
+func run(args []string, storage UserEmailManager, readPassword func() (string, error), in io.Reader, out io.Writer) error {
 	if len(args) < 3 {
 		usage(out)
 		return errors.New("insufficient arguments")
@@ -107,7 +161,7 @@ func run(args []string, storage UserEmailManager, readPassword func() (string, e
 
 	switch args[0] {
 	case "user":
-		return manageUsers(args[1:], storage, readPassword, out)
+		return manageUsers(args[1:], storage, readPassword, in, out)
 	case "email":
 		return manageEmails(args[1:], storage, out)
 	default:
@@ -116,7 +170,7 @@ func run(args []string, storage UserEmailManager, readPassword func() (string, e
 	}
 }
 
-func manageUsers(args []string, storage UserEmailManager, readPassword func() (string, error), out io.Writer) error {
+func manageUsers(args []string, storage UserEmailManager, readPassword func() (string, error), in io.Reader, out io.Writer) error {
 	if len(args) < 2 {
 		usage(out)
 		return errors.New("insufficient user arguments")
@@ -124,11 +178,22 @@ func manageUsers(args []string, storage UserEmailManager, readPassword func() (s
 
 	switch args[0] {
 	case "add":
+		opts, err := parseAddOptions(args[2:])
+		if err != nil {
+			return err
+		}
+		if opts.passwordStdin {
+			readPassword = func() (string, error) { return readPasswordLine(in) }
+		}
 		password, err := readPassword()
 		if err != nil {
 			return fmt.Errorf("error reading password: %w", err)
 		}
-		if err := storage.AddUser(args[1], password, ""); err != nil {
+		if err := storage.AddUser(args[1], password, opts.fullName); err != nil {
+			if opts.skipExisting && mongo.IsDuplicateKeyError(err) {
+				fmt.Fprintf(out, "User %s already exists, the password is left unchanged\n", args[1])
+				return nil
+			}
 			return fmt.Errorf("error adding user: %w", err)
 		}
 		return nil
@@ -151,6 +216,20 @@ func manageEmails(args []string, storage UserEmailManager, out io.Writer) error 
 
 	switch args[0] {
 	case "add":
+		opts, err := parseAddOptions(args[3:])
+		if err != nil {
+			return err
+		}
+		if opts.skipExisting {
+			emails, err := storage.GetEmails(args[1])
+			if err != nil {
+				return fmt.Errorf("error reading emails of %s: %w", args[1], err)
+			}
+			if slices.Contains(emails, args[2]) {
+				fmt.Fprintf(out, "Email %s already belongs to %s\n", args[2], args[1])
+				return nil
+			}
+		}
 		if err := storage.AddEmail(args[1], args[2]); err != nil {
 			return fmt.Errorf("error adding email: %w", err)
 		}

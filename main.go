@@ -85,6 +85,7 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 	storageOpts = append(storageOpts,
 		db.WithAttachmentsPath(cfg.AttachmentsPath),
 		db.WithVMailboxBase(cfg.VMailboxBase),
+		db.WithSingleMailbox(cfg.MailboxMode == config.MailboxModeSingle),
 	)
 
 	var vm vmailbox.VMailboxUtil
