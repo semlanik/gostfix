@@ -50,3 +50,19 @@ func TestDeliverErrors(t *testing.T) {
 		t.Error("deliver to missing directory should fail")
 	}
 }
+
+func TestDeliverEscapesSeparators(t *testing.T) {
+	dir := t.TempDir()
+	message := "From a@example.com Mon Jan  1 00:00:00 2025\nSubject: One\n\nFrom Alice\n>From Bob\nFrom\nFrom: x\n From y\n"
+	if err := deliver(dir, "bob@example.com", strings.NewReader(message)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "bob@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "From a@example.com Mon Jan  1 00:00:00 2025\nSubject: One\n\n>From Alice\n>>From Bob\n>From\nFrom: x\n From y\n"
+	if string(got) != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

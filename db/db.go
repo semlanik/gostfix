@@ -84,6 +84,7 @@ func WithSingleMailbox(single bool) StorageOption {
 }
 
 var (
+	ErrUserExists    = errors.New("user exists")
 	ErrEmailExists   = errors.New("email exists")
 	ErrSingleMailbox = errors.New("only one mailbox per account is allowed by the configuration")
 )
@@ -194,6 +195,9 @@ func (s *Storage) AddUser(user, password, fullName string) error {
 		"fullName": fullName,
 	}
 	if _, err = s.usersCollection.InsertOne(context.Background(), userInfo); err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			return ErrUserExists
+		}
 		return err
 	}
 

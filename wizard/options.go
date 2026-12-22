@@ -1,0 +1,131 @@
+// Package wizard collects the answers needed to run gostfix and postfix in a
+// container, writes the resulting configuration and starts the deployment.
+package wizard
+
+import (
+	"net"
+	"strconv"
+)
+
+type MongoMode string
+
+const (
+	MongoContainer MongoMode = "container" // deploy a separate MongoDB container
+	MongoExternal  MongoMode = "external"  // use an existing server
+)
+
+// MailboxMode has the same values as the mailbox_mode key of main.ini.
+type MailboxMode string
+
+const (
+	MailboxSingle   MailboxMode = "single"
+	MailboxMultiple MailboxMode = "multiple"
+)
+
+type CertMode string
+
+const (
+	CertLetsEncrypt CertMode = "letsencrypt"
+	CertFiles       CertMode = "files"
+	CertSelfSigned  CertMode = "selfsigned"
+)
+
+// Options are the answers of the user. Passwords are never serialized.
+type Options struct {
+	DataDir     string       `json:"-"`
+	SourceDir   string       `json:"sourceDir"`
+	Domain      string       `json:"domain"`
+	Hostname    string       `json:"hostname"`
+	WebPort     int          `json:"webPort"`
+	Mongo       MongoOptions `json:"mongo"`
+	MailboxMode MailboxMode  `json:"mailboxMode"`
+	User        UserOptions  `json:"user"`
+	Cert        CertOptions  `json:"cert"`
+	// CreatedUser and CreatedIn are the default user and its database once a
+	// deployment succeeded, see MarkUserCreated.
+	CreatedUser string `json:"createdUser,omitempty"`
+	CreatedIn   string `json:"createdIn,omitempty"`
+}
+
+type MongoOptions struct {
+	Mode     MongoMode `json:"mode"`
+	Host     string    `json:"host,omitempty"`
+	Port     int       `json:"port,omitempty"`
+	User     string    `json:"user,omitempty"`
+	Password string    `json:"-"`
+}
+
+type UserOptions struct {
+	Email       string   `json:"email"`
+	FullName    string   `json:"fullName"`
+	ExtraEmails []string `json:"extraEmails,omitempty"`
+	Password    string   `json:"-"`
+}
+
+type CertOptions struct {
+	Mode     CertMode `json:"mode"`
+	Email    string   `json:"email,omitempty"`
+	AgreeTOS bool     `json:"agreeTos,omitempty"`
+	Staging  bool     `json:"staging,omitempty"`
+	CertFile string   `json:"certFile,omitempty"`
+	KeyFile  string   `json:"keyFile,omitempty"`
+}
+
+// Names of the services in compose.yaml.
+const (
+	serviceGostfix = "gostfix"
+	serviceMongo   = "mongo"
+	serviceCertbot = "certbot"
+)
+
+// Files relative to the data directory.
+const (
+	composeFile = "compose.yaml"
+	stateFile   = "gostfixwizard.json"
+)
+
+// imageTag is the image built from the source directory.
+const imageTag = "gostfix:local"
+
+func DefaultOptions() Options {
+	return Options{
+		WebPort:     443,
+		Mongo:       MongoOptions{Mode: MongoContainer, Port: 27017},
+		MailboxMode: MailboxSingle,
+		Cert:        CertOptions{Mode: CertLetsEncrypt},
+	}
+}
+
+// needsUser tells whether the deployment has to create the default user. An
+// existing one keeps its password, it can be changed in the web interface.
+func (o Options) needsUser() bool {
+	return o.CreatedUser == "" || o.CreatedUser != o.User.Email || o.CreatedIn != o.database()
+}
+
+// MarkUserCreated remembers that the default user exists in the current database.
+func (o *Options) MarkUserCreated() {
+	o.CreatedUser, o.CreatedIn = o.User.Email, o.database()
+}
+
+func (o Options) database() string {
+	if o.Mongo.Mode == MongoContainer {
+		return string(MongoContainer)
+	}
+	return net.JoinHostPort(o.Mongo.Host, strconv.Itoa(o.Mongo.Port))
+}
+
+// certName is the certbot lineage. Staging certificates get their own one, so
+// that switching to production issues a new certificate.
+func (o Options) certName() string {
+	if o.Cert.Staging {
+		return o.Hostname + "-staging"
+	}
+	return o.Hostname
+}
+
+// secretFiles returns the MongoDB credentials files relative to the data
+// directory. Both modes have their own, switching between them loses nothing.
+func (o Options) secretFiles() (user, password string) {
+	prefix := "secrets/" + string(o.Mongo.Mode)
+	return prefix + "-dbuser", prefix + "-dbpassword"
+}

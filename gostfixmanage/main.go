@@ -38,13 +38,13 @@ import (
 	"gostfix/config"
 	"gostfix/db"
 
-	"go.mongodb.org/mongo-driver/mongo"
 	"golang.org/x/term"
 )
 
 // UserEmailManager is the subset of db.Storage used by gostfixmanage.
 type UserEmailManager interface {
 	AddUser(user, password, fullName string) error
+	UpdateUser(user, password, fullName string) error
 	RemoveUser(user string) error
 	AddEmail(user, email string) error
 	RemoveEmail(user, email string) error
@@ -63,7 +63,7 @@ Commands:
 	rm - removes record from gostfix database
 
 Examples:
-	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-skip-existing]
+	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-update-existing]
 	gostfixmanage email add <user> <email> [-skip-existing]
 `)
 }
@@ -119,7 +119,10 @@ func main() {
 type addOptions struct {
 	fullName      string
 	passwordStdin bool
-	skipExisting  bool
+	// updateExisting sets password and name of a user that already exists.
+	updateExisting bool
+	// skipExisting accepts an email that already belongs to the user.
+	skipExisting bool
 }
 
 func parseAddOptions(args []string) (addOptions, error) {
@@ -128,6 +131,7 @@ func parseAddOptions(args []string) (addOptions, error) {
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&opts.fullName, "full-name", "", "")
 	flags.BoolVar(&opts.passwordStdin, "password-stdin", false, "")
+	flags.BoolVar(&opts.updateExisting, "update-existing", false, "")
 	flags.BoolVar(&opts.skipExisting, "skip-existing", false, "")
 	// Handled by config.LoadServiceConfig
 	flags.Bool("useExternal", false, "")
@@ -190,8 +194,11 @@ func manageUsers(args []string, storage UserEmailManager, readPassword func() (s
 			return fmt.Errorf("error reading password: %w", err)
 		}
 		if err := storage.AddUser(args[1], password, opts.fullName); err != nil {
-			if opts.skipExisting && mongo.IsDuplicateKeyError(err) {
-				fmt.Fprintf(out, "User %s already exists, the password is left unchanged\n", args[1])
+			if opts.updateExisting && errors.Is(err, db.ErrUserExists) {
+				if err := storage.UpdateUser(args[1], password, opts.fullName); err != nil {
+					return fmt.Errorf("error updating user: %w", err)
+				}
+				fmt.Fprintf(out, "User %s already existed and was updated\n", args[1])
 				return nil
 			}
 			return fmt.Errorf("error adding user: %w", err)
