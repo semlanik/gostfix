@@ -1,0 +1,85 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2025 Alexey Edelev <semlanik@gmail.com>
+ *
+ * This file is part of gostfix project https://git.semlanik.org/semlanik/gostfix
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ * software and associated documentation files (the "Software"), to deal in the Software
+ * without restriction, including without limitation the rights to use, copy, modify,
+ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following
+ * conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies
+ * or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+ * PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+ * FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const defaultPostfixDir = "/postfix"
+
+func deliver(baseDir, mailbox string, r io.Reader) error {
+	if mailbox == "" || strings.Contains(mailbox, "/") || strings.Contains(mailbox, "\\") || mailbox == "." || mailbox == ".." {
+		return fmt.Errorf("invalid mailbox name %q", mailbox)
+	}
+
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("failed reading input: %w", err)
+	}
+
+	target := filepath.Join(baseDir, mailbox)
+	output, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return fmt.Errorf("can't open mailbox %s: %w", target, err)
+	}
+
+	bytesWritten, writeErr := output.Write(data)
+	closeErr := output.Close()
+	if writeErr != nil {
+		return fmt.Errorf("failed writing mailbox %s: %w", target, writeErr)
+	}
+	if bytesWritten != len(data) {
+		return errors.New("invalid number of bytes written")
+	}
+	if closeErr != nil {
+		return fmt.Errorf("failed closing mailbox %s: %w", target, closeErr)
+	}
+	return nil
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "Usage: transport <mailbox>")
+		os.Exit(1)
+	}
+
+	baseDir := os.Getenv("GOSTFIX_POSTFIX_DIR")
+	if baseDir == "" {
+		baseDir = defaultPostfixDir
+	}
+
+	if err := deliver(baseDir, args[0], os.Stdin); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

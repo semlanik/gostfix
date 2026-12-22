@@ -30,26 +30,40 @@ import (
 	"strings"
 )
 
+var (
+	htmlTagRe = regexp.MustCompile(`(?i)</?html[^<>]*>`)
+	bodyTagRe = regexp.MustCompile(`(?i)</?body[^<>]*>`)
+)
+
 func StartsWith(s, key string) bool {
-	return strings.Index(s, key) == 0
+	return strings.HasPrefix(s, key)
 }
 
 func RemoveSubString(text *string, begin string, end string) {
-	headIndex := strings.Index(*text, begin)
-	if headIndex >= 0 {
-		headEndIndex := strings.Index(*text, end)
-		runes := []rune(*text)
-		runes = append(runes[0:headIndex], runes[headEndIndex+len(end):]...)
-		*text = string(runes)
+	if text == nil || begin == "" || end == "" {
+		return
+	}
+	for {
+		headIndex := strings.Index(*text, begin)
+		if headIndex < 0 {
+			return
+		}
+		searchStart := headIndex + len(begin)
+		relEnd := strings.Index((*text)[searchStart:], end)
+		if relEnd < 0 {
+			return
+		}
+		endIndex := searchStart + relEnd + len(end)
+		*text = (*text)[:headIndex] + (*text)[endIndex:]
 	}
 }
 
 func SanitizeTags(text *string) {
-	re := regexp.MustCompile(`</?html[^<>]*>`)
-	*text = string(re.ReplaceAll([]byte(*text), []byte{}))
-
-	re = regexp.MustCompile(`</?body[^<>]*>`)
-	*text = string(re.ReplaceAll([]byte(*text), []byte{}))
+	if text == nil {
+		return
+	}
+	*text = htmlTagRe.ReplaceAllString(*text, "")
+	*text = bodyTagRe.ReplaceAllString(*text, "")
 
 	RemoveSubString(text, "<head", "/head>")
 	RemoveSubString(text, "<style", "/style>")

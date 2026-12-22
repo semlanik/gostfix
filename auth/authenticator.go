@@ -31,9 +31,10 @@ import (
 	"log"
 	"time"
 
-	"git.semlanik.org/semlanik/gostfix/config"
-	utils "git.semlanik.org/semlanik/gostfix/utils"
-	uuid "github.com/google/uuid"
+	"gostfix/config"
+	"gostfix/utils"
+
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -44,6 +45,7 @@ type Authenticator struct {
 	db               *mongo.Database
 	usersCollection  *mongo.Collection
 	tokensCollection *mongo.Collection
+	sessionExpire    time.Duration
 }
 
 const (
@@ -51,38 +53,32 @@ const (
 	SendMailPrivilege
 )
 
-func NewAuthenticator() (*Authenticator, error) {
-	fullUrl := "mongodb://"
-	if config.ConfigInstance().MongoUser != "" {
-		fullUrl += config.ConfigInstance().MongoUser
-		if config.ConfigInstance().MongoPassword != "" {
-			fullUrl += ":" + config.ConfigInstance().MongoPassword
-		}
-		fullUrl += "@"
-	}
-
-	fullUrl += config.ConfigInstance().MongoAddress
-
-	client, err := mongo.NewClient(options.Client().ApplyURI(fullUrl))
-	if err != nil {
-		return nil, err
-	}
-
+// NewAuthenticator connects to MongoDB using cfg and creates an Authenticator.
+func NewAuthenticator(cfg config.DatabaseConfig, sessionExpire ...time.Duration) (*Authenticator, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	err = client.Connect(ctx)
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.GetURI()))
 	if err != nil {
 		return nil, err
 	}
 
-	db := client.Database("gostfix")
-	a := &Authenticator{
-		db:               db,
-		usersCollection:  db.Collection("users"),
-		tokensCollection: db.Collection("tokens"),
+	expire := 24 * time.Hour
+	if len(sessionExpire) > 0 {
+		expire = sessionExpire[0]
 	}
-	return a, nil
+
+	return NewAuthenticatorFromDatabase(client.Database("gostfix"), expire), nil
+}
+
+// NewAuthenticatorFromDatabase constructs an Authenticator on an existing mongo.Database.
+func NewAuthenticatorFromDatabase(database *mongo.Database, sessionExpire time.Duration) *Authenticator {
+	return &Authenticator{
+		db:               database,
+		usersCollection:  database.Collection("users"),
+		tokensCollection: database.Collection("tokens"),
+		sessionExpire:    sessionExpire,
+	}
 }
 
 func (a *Authenticator) CheckUser(user, password string) error {
@@ -93,28 +89,35 @@ func (a *Authenticator) CheckUser(user, password string) error {
 	}{}
 	err := a.usersCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(&result)
 	if err != nil {
-		return errors.New("Invalid user or password")
+		return errors.New("invalid user or password")
 	}
 
 	if bcrypt.CompareHashAndPassword([]byte(result.Password), []byte(password)) != nil {
-		return errors.New("Invalid user or password")
+		return errors.New("invalid user or password")
 	}
 	return nil
 }
 
 func (a *Authenticator) addToken(user, token string) error {
 	log.Printf("Add token: %s", user)
-	a.tokensCollection.UpdateOne(context.Background(),
+	expireDuration := a.sessionExpire
+	if expireDuration <= 0 {
+		expireDuration = 24 * time.Hour
+	}
+	_, err := a.tokensCollection.UpdateOne(context.Background(),
 		bson.M{"user": user},
 		bson.M{
 			"$addToSet": bson.M{
 				"token": bson.M{
 					"token":  token,
-					"expire": time.Now().Add(time.Hour * 24).Unix(),
+					"expire": time.Now().Add(expireDuration).Unix(),
 				},
 			},
 		},
 		options.Update().SetUpsert(true))
+	if err != nil {
+		return err
+	}
 	a.cleanupTokens(user)
 	return nil
 }
@@ -131,10 +134,11 @@ func (a *Authenticator) cleanupTokens(user string) {
 			bson.M{"$match": bson.M{"user": user}},
 			bson.M{"$unwind": "$token"},
 		})
-
 	if err != nil {
-		log.Fatalln(err)
+		log.Printf("Unable to aggregate tokens for cleanup (%s): %v", user, err)
+		return
 	}
+	defer cur.Close(context.Background())
 
 	type tokenMetadata struct {
 		Expire int64
@@ -142,7 +146,7 @@ func (a *Authenticator) cleanupTokens(user string) {
 	}
 
 	tokensToKeep := bson.A{}
-	defer cur.Close(context.Background())
+	now := time.Now().Unix()
 	for cur.Next(context.Background()) {
 		result := struct {
 			Token *tokenMetadata
@@ -151,15 +155,16 @@ func (a *Authenticator) cleanupTokens(user string) {
 		}
 
 		err = cur.Decode(&result)
-		if err == nil && result.Token.Expire >= time.Now().Unix() {
+		if err == nil && result.Token != nil && result.Token.Expire >= now {
 			tokensToKeep = append(tokensToKeep, result.Token)
-		} else {
+		} else if result.Token != nil {
 			log.Printf("Expired token found for %s : %d", user, result.Token.Expire)
 		}
 	}
 
-	_, err = a.tokensCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": bson.M{"token": tokensToKeep}})
-	return
+	if _, err = a.tokensCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": bson.M{"token": tokensToKeep}}); err != nil {
+		log.Printf("Unable to persist cleaned tokens for %s: %v", user, err)
+	}
 }
 
 func (a *Authenticator) Login(user, password string) (string, bool) {
@@ -172,7 +177,10 @@ func (a *Authenticator) Login(user, password string) (string, bool) {
 	}
 
 	token := uuid.New().String()
-	a.addToken(user, token)
+	if err := a.addToken(user, token); err != nil {
+		log.Printf("Unable to store login token for %s: %v", user, err)
+		return "", false
+	}
 	return token, true
 }
 
@@ -189,7 +197,7 @@ func (a *Authenticator) Logout(user, token string) error {
 
 func (a *Authenticator) checkToken(user, token string) error {
 	if token == "" {
-		return errors.New("Invalid token")
+		return errors.New("invalid token")
 	}
 
 	cur, err := a.tokensCollection.Aggregate(context.Background(),
@@ -198,14 +206,13 @@ func (a *Authenticator) checkToken(user, token string) error {
 			bson.M{"$unwind": "$token"},
 			bson.M{"$match": bson.M{"token.token": token}},
 		})
-
 	if err != nil {
-		log.Fatalln(err)
+		log.Printf("Unable to check token for %s: %v", user, err)
 		return err
 	}
+	defer cur.Close(context.Background())
 
 	ok := false
-	defer cur.Close(context.Background())
 	if cur.Next(context.Background()) {
 		result := struct {
 			Token struct {
@@ -214,12 +221,11 @@ func (a *Authenticator) checkToken(user, token string) error {
 		}{}
 
 		err = cur.Decode(&result)
-
-		ok = err == nil && (config.ConfigInstance().WebSessionExpireTime <= 0 || result.Token.Expire >= time.Now().Unix())
+		ok = err == nil && (a.sessionExpire <= 0 || result.Token.Expire >= time.Now().Unix())
 	}
 
 	if ok {
-		if config.ConfigInstance().WebSessionExpireTime > 0 {
+		if a.sessionExpire > 0 {
 			opts := options.Update().SetArrayFilters(options.ArrayFilters{
 				Registry: bson.DefaultRegistry,
 				Filters: bson.A{
@@ -231,7 +237,7 @@ func (a *Authenticator) checkToken(user, token string) error {
 				},
 				bson.M{
 					"$set": bson.M{
-						"token.$[element].expire": time.Now().Add(config.ConfigInstance().WebSessionExpireTime).Unix(),
+						"token.$[element].expire": time.Now().Add(a.sessionExpire).Unix(),
 					},
 				},
 				opts)
@@ -242,7 +248,7 @@ func (a *Authenticator) checkToken(user, token string) error {
 		return nil
 	}
 
-	return errors.New("Token expired")
+	return errors.New("token expired")
 }
 
 func (a *Authenticator) Verify(user, token string) bool {
@@ -253,15 +259,14 @@ func (a *Authenticator) Verify(user, token string) bool {
 	return a.checkToken(user, token) == nil
 }
 
-func (a *Authenticator) CheckPrivileges(user string, privilege int) (error, bool) {
-	// TODO: check if privelege is a signle value but not bitmask already
+func (a *Authenticator) CheckPrivileges(user string, privilege int) (bool, error) {
 	log.Printf("Check privileges %d for user %s", privilege, user)
 	result := struct {
 		Privileges int
 	}{}
 	err := a.usersCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(&result)
 	if err != nil {
-		return errors.New("Invalid user"), false
+		return false, errors.New("invalid user")
 	}
-	return nil, result.Privileges&privilege != 0
+	return result.Privileges&privilege != 0, nil
 }

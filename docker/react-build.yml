@@ -1,0 +1,11 @@
+version: "3.9"
+services:
+  react-build:
+    container_name: react-build
+    build:
+      context: ../..
+      dockerfile: deployment/docker/react-build.Dockerfile
+    volumes:
+      - type: bind
+        source: ${OHOME_DATA_DIR}/WebUI
+        target: /out

@@ -1,0 +1,20 @@
+services:
+  database:
+    container_name: gostfixmongo
+    image: mongo
+    restart: always
+    ports:
+      - 127.0.0.1:63017:27017
+    environment:
+      MONGO_INITDB_ROOT_USERNAME_FILE: /run/secrets/dbuser
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/dbpassword
+    secrets:
+      - dbuser
+      - dbpassword
+    volumes:
+      - ${GOSTFIX_DATADIR}/db:/data/db:rw
+secrets:
+  dbuser:
+    file: ${GOSTFIX_DATADIR}/secrets/dbuser
+  dbpassword:
+    file: ${GOSTFIX_DATADIR}/secrets/dbpassword

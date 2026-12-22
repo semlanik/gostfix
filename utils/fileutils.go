@@ -33,18 +33,12 @@ import (
 
 func FileExists(filename string) bool {
 	info, err := os.Stat(filename)
-	if os.IsNotExist(err) {
-		return false
-	}
-	return err == nil && !info.IsDir() && info != nil
+	return err == nil && info != nil && !info.IsDir()
 }
 
 func DirectoryExists(filename string) bool {
 	info, err := os.Stat(filename)
-	if os.IsNotExist(err) {
-		return false
-	}
-	return err == nil && info.IsDir() && info != nil
+	return err == nil && info != nil && info.IsDir()
 }
 
 type LockedFile struct {
@@ -52,27 +46,28 @@ type LockedFile struct {
 	lock *unix.Flock_t
 }
 
-func OpenAndLockWait(path string) (file *LockedFile, err error) {
-	file = &LockedFile{}
-	file.file, err = os.OpenFile(path, os.O_RDWR, 0)
+func OpenAndLockWait(path string) (*LockedFile, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
 
-	file.lock = &unix.Flock_t{
+	lock := &unix.Flock_t{
 		Type: unix.F_WRLCK,
 	}
-	err = unix.FcntlFlock(file.file.Fd(), unix.F_SETLKW, file.lock)
-	file.lock.Type = unix.F_UNLCK
-
-	if err != nil {
+	if err := unix.FcntlFlock(f.Fd(), unix.F_SETLKW, lock); err != nil {
+		f.Close()
 		return nil, err
 	}
+	lock.Type = unix.F_UNLCK
 
-	return
+	return &LockedFile{
+		file: f,
+		lock: lock,
+	}, nil
 }
 
-func (f *LockedFile) Read(p []byte) (n int, err error) {
+func (f *LockedFile) Read(p []byte) (int, error) {
 	return f.file.Read(p)
 }
 

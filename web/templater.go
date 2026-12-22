@@ -27,9 +27,11 @@ package web
 
 import (
 	"bytes"
+	"fmt"
 	template "html/template"
-	ioutil "io/ioutil"
 	"log"
+	"os"
+	"path/filepath"
 )
 
 const (
@@ -57,152 +59,142 @@ type Templater struct {
 	signupTemplate     *template.Template
 	registerTemplate   *template.Template
 	statusLineTemplate *template.Template
-	foldersTemaplate   *template.Template
+	foldersTemplate    *template.Template
 	mailNewTemplate    *template.Template
 	mailTemplate       *template.Template
 	settingsTemplate   *template.Template
 }
 
-func NewTemplater(templatesPath string) (t *Templater) {
-	t = nil
-	index, err := parseTemplate(templatesPath + "/" + IndexTemplateName)
-	if err != nil {
-		log.Fatal(err)
+func NewTemplater(templatesPath string) (*Templater, error) {
+	load := func(name string) (*template.Template, error) {
+		return parseTemplate(filepath.Join(templatesPath, name))
 	}
 
-	maillist, err := parseTemplate(templatesPath + "/" + MailListTemplateName)
+	index, err := load(IndexTemplateName)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
+	}
+	maillist, err := load(MailListTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	details, err := load(DetailsTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	errorTmpl, err := load(ErrorTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	login, err := load(LoginTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	statusLine, err := load(StatusLineTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	folders, err := load(FoldersTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	mailNew, err := load(MailNewTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	mailTmpl, err := load(MailTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	signup, err := load(SignupTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	register, err := load(RegisterTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := load(SettingsTemplateName)
+	if err != nil {
+		return nil, err
 	}
 
-	details, err := parseTemplate(templatesPath + "/" + DetailsTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	errors, err := parseTemplate(templatesPath + "/" + ErrorTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	login, err := parseTemplate(templatesPath + "/" + LoginTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	statusLine, err := parseTemplate(templatesPath + "/" + StatusLineTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	folders, err := parseTemplate(templatesPath + "/" + FoldersTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	mailNew, err := parseTemplate(templatesPath + "/" + MailNewTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	mail, err := parseTemplate(templatesPath + "/" + MailTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	signup, err := parseTemplate(templatesPath + "/" + SignupTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	register, err := parseTemplate(templatesPath + "/" + RegisterTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	settings, err := parseTemplate(templatesPath + "/" + SettingsTemplateName)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	t = &Templater{
+	return &Templater{
 		indexTemplate:      index,
 		mailListTemplate:   maillist,
 		detailsTemplate:    details,
-		errorTemplate:      errors,
+		errorTemplate:      errorTmpl,
 		loginTemplate:      login,
 		statusLineTemplate: statusLine,
-		foldersTemaplate:   folders,
+		foldersTemplate:    folders,
 		mailNewTemplate:    mailNew,
-		mailTemplate:       mail,
+		mailTemplate:       mailTmpl,
 		signupTemplate:     signup,
 		registerTemplate:   register,
 		settingsTemplate:   settings,
-	}
-	return
+	}, nil
 }
 
 func parseTemplate(path string) (*template.Template, error) {
-	content, err := ioutil.ReadFile(path)
+	content, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatal(err)
+		return nil, fmt.Errorf("unable to read template %s: %w", path, err)
 	}
 
-	return template.New("Index").Parse(string(content))
+	return template.New(filepath.Base(path)).Parse(string(content))
 }
 
-func (t *Templater) ExecuteIndex(data interface{}) string {
+func (t *Templater) ExecuteIndex(data any) string {
 	return executeTemplateCommon(t.indexTemplate, data)
 }
 
-func (t *Templater) ExecuteMailList(data interface{}) string {
+func (t *Templater) ExecuteMailList(data any) string {
 	return executeTemplateCommon(t.mailListTemplate, data)
 }
 
-func (t *Templater) ExecuteDetails(data interface{}) string {
+func (t *Templater) ExecuteDetails(data any) string {
 	return executeTemplateCommon(t.detailsTemplate, data)
 }
 
-func (t *Templater) ExecuteError(data interface{}) string {
+func (t *Templater) ExecuteError(data any) string {
 	return executeTemplateCommon(t.errorTemplate, data)
 }
 
-func (t *Templater) ExecuteLogin(data interface{}) string {
+func (t *Templater) ExecuteLogin(data any) string {
 	return executeTemplateCommon(t.loginTemplate, data)
 }
 
-func (t *Templater) ExecuteSignup(data interface{}) string {
+func (t *Templater) ExecuteSignup(data any) string {
 	return executeTemplateCommon(t.signupTemplate, data)
 }
 
-func (t *Templater) ExecuteRegister(data interface{}) string {
+func (t *Templater) ExecuteRegister(data any) string {
 	return executeTemplateCommon(t.registerTemplate, data)
 }
 
-func (t *Templater) ExecuteStatusLine(data interface{}) string {
+func (t *Templater) ExecuteStatusLine(data any) string {
 	return executeTemplateCommon(t.statusLineTemplate, data)
 }
 
-func (t *Templater) ExecuteFolders(data interface{}) string {
-	return executeTemplateCommon(t.foldersTemaplate, data)
+func (t *Templater) ExecuteFolders(data any) string {
+	return executeTemplateCommon(t.foldersTemplate, data)
 }
 
-func (t *Templater) ExecuteNewMail(data interface{}) string {
+func (t *Templater) ExecuteNewMail(data any) string {
 	return executeTemplateCommon(t.mailNewTemplate, data)
 }
 
-func (t *Templater) ExecuteMail(data interface{}) string {
+func (t *Templater) ExecuteMail(data any) string {
 	return executeTemplateCommon(t.mailTemplate, data)
 }
 
-func (t *Templater) ExecuteSettings(data interface{}) string {
+func (t *Templater) ExecuteSettings(data any) string {
 	return executeTemplateCommon(t.settingsTemplate, data)
 }
 
-func executeTemplateCommon(t *template.Template, values interface{}) string {
+func executeTemplateCommon(t *template.Template, values any) string {
 	buffer := &bytes.Buffer{}
-	err := t.Execute(buffer, values)
-	if err != nil {
+	if err := t.Execute(buffer, values); err != nil {
 		log.Printf("Could not execute template: %s", err)
 	}
 	return buffer.String()

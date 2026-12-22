@@ -26,85 +26,168 @@
 package web
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 
-	auth "git.semlanik.org/semlanik/gostfix/auth"
-	common "git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/config"
-	db "git.semlanik.org/semlanik/gostfix/db"
-	service "git.semlanik.org/semlanik/gostfix/service"
+	"gostfix/auth"
+	"gostfix/common"
+	"gostfix/config"
+	"gostfix/db"
+	"gostfix/service"
 
-	sessions "github.com/gorilla/sessions"
-)
-
-const (
-	StateHeaderScan = iota
-	StateBodyScan
-	StateContentScan
-)
-
-const (
-	AtLeastOneHeaderMask = 1 << iota
-	FromHeaderMask
-	DateHeaderMask
-	ToHeaderMask
-	AllHeaderMask = 15
+	"github.com/gorilla/sessions"
 )
 
 const (
 	CookieSessionToken = "gostfix_session"
 )
 
+// WebStorage is the subset of db.Storage required by the web server.
+type WebStorage interface {
+	AddUser(user, password, fullName string) error
+	UpdateUser(user, password, fullName string) error
+	GetUserInfo(user string) (*common.UserInfo, error)
+	GetEmails(user string) ([]string, error)
+	CheckEmailExists(email string) bool
+	GetFolders(email string) []*common.Folder
+	GetEmailStats(user, email, folder string) (*common.FolderStat, error)
+	GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error)
+	GetMail(user, id string) (*common.MailMetadata, error)
+	SaveMail(email, folder string, m *common.Mail, read bool) error
+	SetRead(user, id string, read bool) error
+	UpdateMail(user, id string, mailMap any) error
+	DeleteMail(user, mailId string) error
+	CheckAttachment(user, attachment string) bool
+	RegisterNotifier(notifier common.Notifier)
+}
+
+// WebAuthenticator is the subset of auth.Authenticator required by the web server.
+type WebAuthenticator interface {
+	CheckUser(user, password string) error
+	Login(user, password string) (string, bool)
+	Logout(user, token string) error
+	Verify(user, token string) bool
+	CheckPrivileges(user string, privilege int) (bool, error)
+}
+
+// ServerDeps holds injectable dependencies for constructing a Server.
+type ServerDeps struct {
+	Config        *config.GostfixConfig
+	Storage       WebStorage
+	Authenticator WebAuthenticator
+	Scanner       common.Scanner
+	Watcher       service.NanoServiceWatcher
+	TemplatesDir  string
+	StaticDir     string
+	SessionKey    []byte
+	MailSender    func(host, user, token, from string, to []string, rawMessage string) error
+}
+
 type Server struct {
-	authenticator     *auth.Authenticator
+	cfg               *config.GostfixConfig
+	authenticator     WebAuthenticator
 	fileServer        http.Handler
 	attachmentsServer http.Handler
 	templater         *Templater
 	sessionStore      *sessions.CookieStore
-	storage           *db.Storage
+	storage           WebStorage
 	notifier          *webNotifier
 	scanner           common.Scanner
 	watcher           service.NanoServiceWatcher
 	httpServer        *http.Server
+	mailSender        func(host, user, token, from string, to []string, rawMessage string) error
+
+	mu      sync.Mutex
+	lastErr string
 }
 
-func NewServer(scanner common.Scanner, watcher service.NanoServiceWatcher) *Server {
-
-	storage, err := db.NewStorage()
-
+func NewServer(dbCfg config.DatabaseConfig, scanner common.Scanner, watcher service.NanoServiceWatcher) (*Server, error) {
+	cfg := config.ConfigInstance()
+	storage, err := db.NewStorage(dbCfg,
+		db.WithAttachmentsPath(cfg.AttachmentsPath),
+		db.WithVMailboxBase(cfg.VMailboxBase),
+	)
 	if err != nil {
-		log.Fatalf("Unable to intialize mail storage %s", err)
-		return nil
+		return nil, fmt.Errorf("unable to initialize mail storage: %w", err)
 	}
 
-	authenticator, err := auth.NewAuthenticator()
+	authenticator, err := auth.NewAuthenticator(dbCfg, cfg.WebSessionExpireTime)
 	if err != nil {
-		log.Fatalf("Unable to intialize authenticator %s", err)
-		return nil
+		return nil, fmt.Errorf("unable to initialize authenticator: %w", err)
 	}
+
+	return NewServerWithDeps(ServerDeps{
+		Config:        cfg,
+		Storage:       storage,
+		Authenticator: authenticator,
+		Scanner:       scanner,
+		Watcher:       watcher,
+		TemplatesDir:  "data/templates",
+		StaticDir:     "data",
+	})
+}
+
+func NewServerWithDeps(deps ServerDeps) (*Server, error) {
+	cfg := deps.Config
+	if cfg == nil {
+		cfg = config.ConfigInstance()
+	}
+
+	templatesDir := deps.TemplatesDir
+	if templatesDir == "" {
+		templatesDir = "data/templates"
+	}
+	staticDir := deps.StaticDir
+	if staticDir == "" {
+		staticDir = "data"
+	}
+
+	templater, err := NewTemplater(templatesDir)
+	if err != nil {
+		return nil, fmt.Errorf("unable to initialize templater: %w", err)
+	}
+
+	sessionKey := deps.SessionKey
+	if len(sessionKey) == 0 {
+		sessionKey = make([]byte, 32)
+		_, _ = rand.Read(sessionKey)
+	}
+
 	s := &Server{
-		authenticator:     authenticator,
-		templater:         NewTemplater("data/templates"),
-		fileServer:        http.FileServer(http.Dir("data")),
-		attachmentsServer: http.StripPrefix("/attachment/", http.FileServer(http.Dir(config.ConfigInstance().AttachmentsPath))),
-		sessionStore:      sessions.NewCookieStore(make([]byte, 32)),
-		storage:           storage,
+		cfg:               cfg,
+		authenticator:     deps.Authenticator,
+		templater:         templater,
+		fileServer:        http.FileServer(http.Dir(staticDir)),
+		attachmentsServer: http.StripPrefix("/attachment/", http.FileServer(http.Dir(cfg.AttachmentsPath))),
+		sessionStore:      sessions.NewCookieStore(sessionKey),
+		storage:           deps.Storage,
 		notifier:          NewWebNotifier(),
-		scanner:           scanner,
-		watcher:           watcher,
+		scanner:           deps.Scanner,
+		watcher:           deps.Watcher,
+		mailSender:        deps.MailSender,
 	}
 
 	s.notifier.server = s
-	s.storage.RegisterNotifier(s.notifier)
+	if s.storage != nil {
+		s.storage.RegisterNotifier(s.notifier)
+	}
 	s.httpServer = &http.Server{
-		Addr:    ":" + config.ConfigInstance().WebPort,
+		Addr:    ":" + cfg.WebPort,
 		Handler: s,
 	}
 
-	return s
+	return s, nil
+}
+
+func (s *Server) activeConfig() *config.GostfixConfig {
+	if s.cfg != nil {
+		return s.cfg
+	}
+	return config.ConfigInstance()
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -116,11 +199,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch urlParts[0] {
-	case "css":
-		fallthrough
-	case "assets":
-		fallthrough
-	case "js":
+	case "css", "assets", "js":
 		s.fileServer.ServeHTTP(w, r)
 	case "login":
 		s.handleLogin(w, r)
@@ -138,7 +217,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts []string) {
 	user, token := s.extractAuth(w, r)
 	if !s.authenticator.Verify(user, token) {
-		if r.Method == "GET" && urlParts[0] == "m" {
+		if r.Method == http.MethodGet && urlParts[0] == "m" {
 			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
 		} else {
 			s.error(http.StatusUnauthorized, "You are not allowed to access this function", w)
@@ -158,12 +237,12 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 	case "mail":
 		if len(urlParts) == 2 {
 			s.handleMailRequest(w, r, user, urlParts[1])
+		} else {
+			s.error(http.StatusBadRequest, "Invalid mail request", w)
 		}
 	case "settings":
 		s.handleSettings(w, r, user)
-	case "admin":
-		s.handleSecureZone(w, r, user)
-	case "s":
+	case "admin", "s":
 		s.handleSecureZone(w, r, user)
 	default:
 		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
@@ -172,11 +251,12 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 
 func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, user, attachment string) {
 	if user == "" {
-		log.Printf("User could not be empty. Invalid usage of handleMailRequest")
-		panic(nil)
+		log.Printf("User could not be empty. Invalid usage of handleAttachment")
+		s.error(http.StatusUnauthorized, "Unauthorized", w)
+		return
 	}
 
-	if r.Method != "GET" {
+	if r.Method != http.MethodGet {
 		s.error(http.StatusNotImplemented, "You only may download attachments", w)
 		return
 	}
@@ -193,12 +273,11 @@ func (s *Server) extractAuth(w http.ResponseWriter, r *http.Request) (user, toke
 	session, err := s.sessionStore.Get(r, CookieSessionToken)
 	if err != nil {
 		log.Printf("Unable to read user session %s\n", err)
-		return
+		return "", ""
 	}
 	user, _ = session.Values["user"].(string)
 	token, _ = session.Values["token"].(string)
-
-	return
+	return user, token
 }
 
 func (s *Server) error(code int, text string, w http.ResponseWriter) {

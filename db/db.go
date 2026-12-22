@@ -33,30 +33,47 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	common "git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/utils"
-	"github.com/semlanik/berkeleydb"
-	bcrypt "golang.org/x/crypto/bcrypt"
+	"gostfix/common"
+	"gostfix/config"
+	"gostfix/utils"
+	"gostfix/vmailbox"
 
-	bson "go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
-	mongo "go.mongodb.org/mongo-driver/mongo"
-	options "go.mongodb.org/mongo-driver/mongo/options"
-
-	config "git.semlanik.org/semlanik/gostfix/config"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/protobuf/proto"
 )
 
-type StuctNotifiers struct {
-	notifiers     []common.Notifier
-	notifiersLock sync.Mutex
+// StorageOption configures optional integrations on Storage.
+type StorageOption func(*Storage)
+
+// WithVMailbox attaches a VMailboxUtil (e.g. LMDB map) so email mutations and ReadEmailMaps stay in sync.
+func WithVMailbox(vm vmailbox.VMailboxUtil) StorageOption {
+	return func(s *Storage) {
+		s.vmailbox = vm
+	}
 }
 
-var notifiers StuctNotifiers = StuctNotifiers{
-	notifiers: []common.Notifier{},
+// WithVMailboxBase configures the directory where virtual mailbox spool files live.
+func WithVMailboxBase(base string) StorageOption {
+	return func(s *Storage) {
+		s.vmailboxBase = base
+	}
+}
+
+// WithAttachmentsPath configures the directory where mail attachments are stored on disk.
+func WithAttachmentsPath(path string) StorageOption {
+	return func(s *Storage) {
+		s.attachmentsPath = path
+	}
 }
 
 type Storage struct {
@@ -65,6 +82,13 @@ type Storage struct {
 	tokensCollection    *mongo.Collection
 	emailsCollection    *mongo.Collection
 	allEmailsCollection *mongo.Collection
+
+	vmailbox        vmailbox.VMailboxUtil
+	vmailboxBase    string
+	attachmentsPath string
+
+	notifiers     []common.Notifier
+	notifiersLock sync.Mutex
 }
 
 func qualifiedMailCollection(user string) string {
@@ -72,78 +96,77 @@ func qualifiedMailCollection(user string) string {
 	return "mb" + hex.EncodeToString(sum[:])
 }
 
-func NewStorage() (s *Storage, err error) {
-	fullUrl := "mongodb://"
-	if config.ConfigInstance().MongoUser != "" {
-		fullUrl += config.ConfigInstance().MongoUser
-		if config.ConfigInstance().MongoPassword != "" {
-			fullUrl += ":" + config.ConfigInstance().MongoPassword
-		}
-		fullUrl += "@"
-	}
-
-	fullUrl += config.ConfigInstance().MongoAddress
-
-	client, err := mongo.NewClient(options.Client().ApplyURI(fullUrl))
-	if err != nil {
-		return nil, err
-	}
-
+func NewStorage(cfg config.DatabaseConfig, opts ...StorageOption) (*Storage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	err = client.Connect(ctx)
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.GetURI()))
 	if err != nil {
 		return nil, err
 	}
 
-	db := client.Database("gostfix")
+	return NewStorageFromDatabase(client.Database("gostfix"), opts...)
+}
+
+// NewStorageFromDatabase initializes Storage on an already-connected mongo.Database.
+func NewStorageFromDatabase(database *mongo.Database, opts ...StorageOption) (*Storage, error) {
+	collections, err := database.ListCollectionNames(context.Background(), bson.D{})
+	if err != nil {
+		return nil, err
+	}
+
+	if !slices.Contains(collections, "allEmails") {
+		unwindStage := bson.D{{Key: "$unwind", Value: bson.D{{Key: "path", Value: "$email"}}}}
+		groupStage := bson.D{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "null"},
+			{Key: "emails", Value: bson.D{{Key: "$addToSet", Value: "$email"}}},
+		}}}
+		pipeline := mongo.Pipeline{unwindStage, groupStage}
+		if err := database.CreateView(context.Background(), "allEmails", "emails", pipeline); err != nil {
+			return nil, err
+		}
+	}
+
+	s := &Storage{
+		db:                  database,
+		usersCollection:     database.Collection("users"),
+		tokensCollection:    database.Collection("tokens"),
+		emailsCollection:    database.Collection("emails"),
+		allEmailsCollection: database.Collection("allEmails"),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 
 	index := mongo.IndexModel{
-		Keys: bson.M{
-			"user": 1,
-		},
+		Keys:    bson.M{"user": 1},
 		Options: options.Index().SetUnique(true),
 	}
+	// Initial database setup
+	_, _ = s.usersCollection.Indexes().CreateOne(context.Background(), index)
+	_, _ = s.tokensCollection.Indexes().CreateOne(context.Background(), index)
+	_, _ = s.emailsCollection.Indexes().CreateOne(context.Background(), index)
 
-	collections, err := db.ListCollectionNames(context.Background(), bson.D{})
+	return s, nil
+}
 
-	if err != nil {
-		log.Fatal(err)
+// NewStorageForTesting constructs a Storage handle without running collection/index DDL.
+func NewStorageForTesting(database *mongo.Database, opts ...StorageOption) *Storage {
+	s := &Storage{
+		db:                  database,
+		usersCollection:     database.Collection("users"),
+		tokensCollection:    database.Collection("tokens"),
+		emailsCollection:    database.Collection("emails"),
+		allEmailsCollection: database.Collection("allEmails"),
 	}
-
-	createAllEmails := true
-	for _, collection := range collections {
-		if collection == "allEmails" {
-			createAllEmails = false
-		}
-		log.Println(collection)
-	}
-
-	if createAllEmails {
-		unwindStage := bson.D{{"$unwind", bson.D{{"path", "$email"}}}}
-		groupStage := bson.D{{"$group", bson.D{{"_id", "null"}, {"emails", bson.D{{"$addToSet", "$email"}}}}}}
-		pipeline := mongo.Pipeline{unwindStage, groupStage}
-		err = db.CreateView(context.Background(), "allEmails", "emails", pipeline)
-		if err != nil {
-			log.Fatal(err)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
 		}
 	}
-
-	s = &Storage{
-		db:                  db,
-		usersCollection:     db.Collection("users"),
-		tokensCollection:    db.Collection("tokens"),
-		emailsCollection:    db.Collection("emails"),
-		allEmailsCollection: db.Collection("allEmails"),
-	}
-
-	//Initial database setup
-	s.usersCollection.Indexes().CreateOne(context.Background(), index)
-	s.tokensCollection.Indexes().CreateOne(context.Background(), index)
-	s.emailsCollection.Indexes().CreateOne(context.Background(), index)
-
-	return
+	return s
 }
 
 func (s *Storage) AddUser(user, password, fullName string) error {
@@ -152,23 +175,41 @@ func (s *Storage) AddUser(user, password, fullName string) error {
 		return err
 	}
 
-	hashString := string(hash)
 	userInfo := bson.M{
 		"user":     user,
-		"password": hashString,
+		"password": string(hash),
 		"fullName": fullName,
 	}
-	_, err = s.usersCollection.InsertOne(context.Background(), userInfo)
+	if _, err = s.usersCollection.InsertOne(context.Background(), userInfo); err != nil {
+		return err
+	}
+
+	if err = s.addEmail(user, user, true); err != nil {
+		_, _ = s.usersCollection.DeleteOne(context.Background(), bson.M{"user": user})
+		return err
+	}
+
+	return nil
+}
+
+func (s *Storage) RemoveUser(user string) error {
+	userFilter := bson.M{"user": user}
+	emails, err := s.GetEmails(user)
 	if err != nil {
 		return err
 	}
 
-	err = s.addEmail(user, user, true)
-	if err != nil {
-		s.usersCollection.DeleteOne(context.Background(), bson.M{"user": user})
+	if err := s.RemoveEmails(user, emails); err != nil {
 		return err
 	}
 
+	if _, err := s.emailsCollection.DeleteOne(context.Background(), userFilter); err != nil {
+		return err
+	}
+
+	if _, err := s.usersCollection.DeleteOne(context.Background(), userFilter); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -180,8 +221,7 @@ func (s *Storage) UpdateUser(user, password, fullName string) error {
 		if err != nil {
 			return err
 		}
-		hashString := string(hash)
-		userInfo["password"] = hashString
+		userInfo["password"] = string(hash)
 	}
 
 	if len(fullName) > 0 && len(fullName) < 128 && utils.RegExpUtilsInstance().FullNameChecker.MatchString(fullName) {
@@ -189,8 +229,7 @@ func (s *Storage) UpdateUser(user, password, fullName string) error {
 	}
 
 	if len(userInfo) > 0 {
-		_, err := s.usersCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": userInfo})
-		if err != nil {
+		if _, err := s.usersCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": userInfo}); err != nil {
 			return err
 		}
 	}
@@ -206,94 +245,78 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 	result := struct {
 		User string
 	}{}
-	err := s.usersCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(&result)
-
-	if err != nil {
+	if err := s.usersCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(&result); err != nil {
 		return err
 	}
 
 	emails, err := s.GetAllEmails()
-
 	if err != nil {
 		return err
 	}
 
-	for _, existingEmail := range emails {
-		if existingEmail == email {
-			return errors.New("Email exists")
-		}
+	if slices.Contains(emails, email) {
+		return errors.New("email exists")
 	}
 
 	emailParts := strings.Split(email, "@")
-
-	if len(emailParts) != 2 {
-		return errors.New("Invalid email format")
+	if len(emailParts) != 2 || emailParts[0] == "" || emailParts[1] == "" {
+		return errors.New("invalid email format")
 	}
 
-	db, err := berkeleydb.NewDB()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	err = db.Open(config.ConfigInstance().VMailboxMaps, berkeleydb.DbHash, 0)
-	if err != nil {
-		log.Fatalf("Unable to open virtual mailbox maps %s %s\n", config.ConfigInstance().VMailboxMaps, err)
-	}
-	defer db.Close()
-
-	err = db.Put(email, emailParts[1]+"/"+emailParts[0])
-	if err != nil {
-		return errors.New("Unable to add email to maps" + err.Error())
+	if s.vmailbox != nil {
+		if err := s.vmailbox.Add(email); err != nil {
+			return fmt.Errorf("unable to add email to virtual mailbox map: %w", err)
+		}
 	}
 
 	_, err = s.emailsCollection.UpdateOne(context.Background(),
 		bson.M{"user": user},
 		bson.M{"$addToSet": bson.M{"email": email}},
 		options.Update().SetUpsert(upsert))
+	if err != nil && s.vmailbox != nil {
+		_ = s.vmailbox.Remove(email)
+	}
 
 	return err
 }
 
+func (s *Storage) RemoveEmails(user string, emails []string) error {
+	for _, email := range emails {
+		if err := s.cleanupAttachments(user, email); err != nil {
+			return err
+		}
+
+		if res := s.emailsCollection.FindOne(context.Background(),
+			bson.M{"user": user, "email": email}); res.Err() != nil {
+			return fmt.Errorf("email %s doesn't belong to user %s", email, user)
+		}
+
+		if s.vmailbox != nil {
+			if err := s.vmailbox.Remove(email); err != nil {
+				log.Printf("Unable to remove email %s from virtual mailbox map: %v", email, err)
+			}
+		}
+
+		mailsCollection := s.db.Collection(qualifiedMailCollection(user))
+		if _, err := mailsCollection.DeleteMany(context.Background(),
+			bson.M{"email": email}); err != nil {
+			return err
+		}
+
+		if _, err := s.emailsCollection.UpdateOne(context.Background(),
+			bson.M{"user": user},
+			bson.M{"$pull": bson.M{"email": email}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Storage) RemoveEmail(user string, email string) error {
-	log.Printf("User %s removes email %s", user, email)
-
-	result := s.emailsCollection.FindOne(context.Background(), bson.M{
-		"user":  user,
-		"email": email,
-	})
-
-	if result.Err() != nil {
-		return result.Err()
+	if user == email {
+		return fmt.Errorf("can't remove email %s, since it's the user's main email", email)
 	}
-
-	db, err := berkeleydb.NewDB()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	err = db.Open(config.ConfigInstance().VMailboxMaps, berkeleydb.DbHash, 0)
-	if err != nil {
-		log.Fatalf("Unable to open virtual mailbox maps %s %s\n", config.ConfigInstance().VMailboxMaps, err)
-	}
-	defer db.Close()
-
-	err = db.Delete(email)
-	if err != nil {
-		return errors.New("Unable to remove email from maps" + err.Error())
-	}
-
-	err = s.cleanupAttachments(user, email)
-	if err != nil {
-		log.Printf("Unable to cleanup attachments for %s %s\n", email, err)
-	}
-
-	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
-	mailsCollection.DeleteMany(context.Background(), bson.M{"email": email})
-
-	_, err = s.emailsCollection.UpdateOne(context.Background(),
-		bson.M{"user": user},
-		bson.M{"$pull": bson.M{"email": email}})
-	return err
+	return s.RemoveEmails(user, []string{email})
 }
 
 func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) error {
@@ -301,7 +324,9 @@ func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) erro
 		User string
 	}{}
 
-	s.emailsCollection.FindOne(context.Background(), bson.M{"email": email}).Decode(user)
+	if err := s.emailsCollection.FindOne(context.Background(), bson.M{"email": email}).Decode(user); err != nil {
+		return err
+	}
 
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user.User))
 	result, err := mailsCollection.InsertOne(context.Background(), &struct {
@@ -317,24 +342,32 @@ func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) erro
 		Read:   read,
 		Trash:  false,
 	}, options.InsertOne().SetBypassDocumentValidation(true))
-
 	if err != nil {
 		return err
 	}
 
-	mail := *m //deep copy for multithreading
+	var insertedID string
+	if oid, ok := result.InsertedID.(primitive.ObjectID); ok {
+		insertedID = oid.Hex()
+	}
+
+	var mailCopy *common.Mail
+	if m != nil {
+		mailCopy, _ = proto.Clone(m).(*common.Mail)
+	}
 	s.notifyNewMail(email, common.MailMetadata{
-		Id:     result.InsertedID.(primitive.ObjectID).Hex(),
-		Read:   false,
+		Id:     insertedID,
+		Email:  email,
+		Read:   read,
 		Trash:  false,
 		Folder: folder,
 		User:   user.User,
-		Mail:   &mail,
+		Mail:   mailCopy,
 	})
 
 	stats, err := s.GetEmailStats(user.User, email, folder)
 	if err == nil {
-		s.notifyMailboxUpdate(email, []common.FolderStat{stats})
+		s.notifyMailboxUpdate(email, []*common.FolderStat{stats})
 	}
 
 	return nil
@@ -349,39 +382,40 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 	}
 
 	var result common.MailMetadata
-	err = mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(&result)
-	if err != nil {
+	if err := mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(&result); err != nil {
 		return err
 	}
 
-	for _, attachment := range result.Mail.Body.Attachments {
-		removeAttachment(attachment.Id)
+	if result.Mail != nil && result.Mail.Body != nil {
+		for _, attachment := range result.Mail.Body.Attachments {
+			_ = s.removeAttachment(attachment.Id)
+		}
 	}
 
 	_, err = mailsCollection.DeleteOne(context.Background(), bson.M{"_id": oId})
 
 	stats, errTemp := s.GetEmailStats(user, result.Email, common.Trash)
 	if errTemp == nil {
-		s.notifyMailboxUpdate(result.Email, []common.FolderStat{stats})
+		s.notifyMailboxUpdate(result.Email, []*common.FolderStat{stats})
 	}
 
 	return err
 }
 
-func (s *Storage) GetMailList(user, email, folder string, frame common.Frame) ([]*common.MailMetadata, error) {
+func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
 	matchFilter := bson.M{"email": email}
 	if folder == common.Trash {
 		matchFilter["$or"] = bson.A{
 			bson.M{"trash": true},
-			bson.M{"folder": folder}, //TODO: Legacy for old databases remove soon
+			bson.M{"folder": folder}, // Legacy for old databases
 		}
 	} else {
 		matchFilter["folder"] = folder
 		matchFilter["$or"] = bson.A{
 			bson.M{"trash": false},
-			bson.M{"trash": bson.M{"$exists": false}}, //TODO: Legacy for old databases remove soon
+			bson.M{"trash": bson.M{"$exists": false}}, // Legacy for old databases
 		}
 	}
 
@@ -390,36 +424,31 @@ func (s *Storage) GetMailList(user, email, folder string, frame common.Frame) ([
 		bson.M{"$sort": bson.M{"mail.header.date": -1}},
 	}
 
-	if frame.Skip > 0 {
+	if frame != nil && frame.Skip > 0 {
 		request = append(request, bson.M{"$skip": frame.Skip})
 	}
 
-	fmt.Printf("Trying limit number of mails: %v\n", frame)
-	if frame.Limit > 0 {
-		fmt.Printf("Limit number of mails: %v\n", frame)
+	if frame != nil && frame.Limit > 0 {
 		request = append(request, bson.M{"$limit": frame.Limit})
 	}
 
 	cur, err := mailsCollection.Aggregate(context.Background(), request)
-
 	if err != nil {
 		log.Println(err.Error())
 		return nil, err
 	}
+	defer cur.Close(context.Background())
 
 	var headers []*common.MailMetadata
 	for cur.Next(context.Background()) {
 		result := &common.MailMetadata{}
-		err = cur.Decode(result)
-		if err != nil {
+		if err := cur.Decode(result); err != nil {
 			log.Printf("Unable to read database mail record: %s", err)
 			continue
 		}
-		// fmt.Printf("Add mail: %s", result.Id)
 		headers = append(headers, result)
 	}
 
-	// fmt.Printf("Mails read from database: %v", headers)
 	return headers, nil
 }
 
@@ -429,8 +458,8 @@ func (s *Storage) GetUserInfo(user string) (*common.UserInfo, error) {
 	return result, err
 }
 
-func (s *Storage) GetEmailStats(user string, email string, folder string) (stat common.FolderStat, err error) {
-	stat = common.FolderStat{
+func (s *Storage) GetEmailStats(user string, email string, folder string) (*common.FolderStat, error) {
+	stat := &common.FolderStat{
 		Folder: folder,
 	}
 
@@ -440,35 +469,40 @@ func (s *Storage) GetEmailStats(user string, email string, folder string) (stat 
 	if folder == common.Trash {
 		matchFilter["$or"] = bson.A{
 			bson.M{"trash": true},
-			bson.M{"folder": folder}, //TODO: Legacy for old databases remove soon
+			bson.M{"folder": folder}, // Legacy for old databases
 		}
 	} else {
 		matchFilter["folder"] = folder
 		matchFilter["$or"] = bson.A{
 			bson.M{"trash": false},
-			bson.M{"trash": bson.M{"$exists": false}}, //TODO: Legacy for old databases remove soon
+			bson.M{"trash": bson.M{"$exists": false}}, // Legacy for old databases
 		}
 	}
 
 	cur, err := mailsCollection.Aggregate(context.Background(), bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "total"}})
-	if err == nil && cur.Next(context.Background()) {
-		cur.Decode(&stat)
-	} else {
-		return
+	if err != nil {
+		return stat, err
 	}
+	if cur.Next(context.Background()) {
+		_ = cur.Decode(stat)
+	}
+	_ = cur.Close(context.Background())
 
 	matchFilter["read"] = false
 
 	cur, err = mailsCollection.Aggregate(context.Background(), bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "unread"}})
-	if err == nil && cur.Next(context.Background()) {
-		cur.Decode(&stat)
-	} else {
-		return
+	if err != nil {
+		return stat, err
 	}
-	return
+	if cur.Next(context.Background()) {
+		_ = cur.Decode(stat)
+	}
+	_ = cur.Close(context.Background())
+
+	return stat, nil
 }
 
-func (s *Storage) GetMail(user string, id string) (metadata *common.MailMetadata, err error) {
+func (s *Storage) GetMail(user string, id string) (*common.MailMetadata, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
 	oId, err := primitive.ObjectIDFromHex(id)
@@ -476,12 +510,11 @@ func (s *Storage) GetMail(user string, id string) (metadata *common.MailMetadata
 		return nil, err
 	}
 
-	metadata = &common.MailMetadata{
+	metadata := &common.MailMetadata{
 		Mail: common.NewMail(),
 	}
 
-	err = mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(metadata)
-	if err != nil {
+	if err := mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(metadata); err != nil {
 		return nil, err
 	}
 	return metadata, nil
@@ -501,7 +534,7 @@ func (s *Storage) SetRead(user string, id string, read bool) error {
 	return err
 }
 
-func (s *Storage) UpdateMail(user string, id string, mailMap interface{}) error {
+func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
 	oId, err := primitive.ObjectIDFromHex(id)
@@ -528,33 +561,55 @@ func (s *Storage) UpdateMail(user string, id string, mailMap interface{}) error 
 	return err
 }
 
-func (s *Storage) GetUsers() (users []string, err error) {
-	return nil, nil
+func (s *Storage) GetUsers() ([]string, error) {
+	cur, err := s.usersCollection.Find(context.Background(), bson.M{})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(context.Background())
+
+	var users []string
+	for cur.Next(context.Background()) {
+		var result struct {
+			User string `bson:"user"`
+		}
+		if err := cur.Decode(&result); err != nil {
+			continue
+		}
+		if result.User != "" {
+			users = append(users, result.User)
+		}
+	}
+	return users, cur.Err()
 }
 
-func (s *Storage) GetEmails(user string) (emails []string, err error) {
+func (s *Storage) GetEmails(user string) ([]string, error) {
 	result := &struct {
 		Email []string
 	}{}
-	err = s.emailsCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(result)
-	if err != nil {
+	if err := s.emailsCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(result); err != nil {
 		return nil, err
 	}
 	return result.Email, nil
 }
 
-func (s *Storage) GetAllEmails() (emails []string, err error) {
+func (s *Storage) GetAllEmails() ([]string, error) {
 	cur, err := s.allEmailsCollection.Find(context.Background(), bson.M{})
-	if cur.Next(context.Background()) {
-		result := struct {
-			Emails []string
-		}{}
-		err = cur.Decode(&result)
-		if err == nil {
-			return result.Emails, nil
-		}
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+	defer cur.Close(context.Background())
+
+	if cur.Next(context.Background()) {
+		var result struct {
+			Emails []string
+		}
+		if err := cur.Decode(&result); err != nil {
+			return nil, err
+		}
+		return result.Emails, nil
+	}
+	return nil, cur.Err()
 }
 
 func (s *Storage) CheckEmailExists(email string) bool {
@@ -562,83 +617,49 @@ func (s *Storage) CheckEmailExists(email string) bool {
 	return result.Err() == nil
 }
 
-func (s *Storage) GetFolders(email string) (folders []*common.Folder) {
-	folders = []*common.Folder{
+func (s *Storage) GetFolders(email string) []*common.Folder {
+	return []*common.Folder{
 		{Name: common.Inbox, Custom: false},
 		{Name: common.Sent, Custom: false},
 		{Name: common.Trash, Custom: false},
 		{Name: common.Spam, Custom: false},
 	}
-	return
 }
 
 func (s *Storage) ReadEmailMaps() (map[string]string, error) {
-	registredEmails, err := s.GetAllEmails()
+	registeredEmails, err := s.GetAllEmails()
 	if err != nil {
 		return nil, err
 	}
 
-	mailPath := config.ConfigInstance().VMailboxBase
-
-	mapsFile := config.ConfigInstance().VMailboxMaps
-
-	db, err := berkeleydb.NewDB()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	if !utils.FileExists(config.ConfigInstance().VMailboxMaps) {
-		err = db.Open(config.ConfigInstance().VMailboxMaps, berkeleydb.DbHash, berkeleydb.DbCreate)
-	} else {
-		err = db.Open(config.ConfigInstance().VMailboxMaps, berkeleydb.DbHash, berkeleydb.DbRdOnly)
-	}
-
-	if err != nil {
-		return nil, errors.New("Unable to open virtual mailbox maps " + mapsFile + " " + err.Error())
-	}
-	defer db.Close()
-
-	cursor, err := db.Cursor()
-	if err != nil {
-		return nil, errors.New("Unable to read virtual mailbox maps " + mapsFile + " " + err.Error())
-	}
-
-	emailMaps := make(map[string]string)
-
-	for true {
-		email, path, dberr := cursor.GetNext()
-		if dberr != nil {
-			break
-		}
-		found := false
-		for _, registredEmail := range registredEmails {
-			if email == registredEmail {
-				found = true
-			}
-		}
-		if !found {
-			return nil, errors.New("Found non-registred mailbox <" + email + "> in mail maps. Database has inconsistancy")
-		}
-		emailMaps[email] = mailPath + "/" + path
-	}
-
-	for _, registredEmail := range registredEmails {
-		if _, exists := emailMaps[registredEmail]; !exists {
-			return nil, errors.New("Found existing mailbox <" + registredEmail + "> in database. Mail maps has inconsistancy")
+	if s.vmailbox != nil {
+		if err := s.vmailbox.EnsureConsistency(registeredEmails); err != nil {
+			return nil, fmt.Errorf("unable to synchronize virtual mailbox map: %w", err)
 		}
 	}
 
+	base := s.vmailboxBase
+	if base == "" {
+		base = "/postfix"
+	}
+
+	emailMaps := make(map[string]string, len(registeredEmails))
+	for _, email := range registeredEmails {
+		emailMaps[email] = filepath.Join(base, email)
+	}
 	return emailMaps, nil
 }
 
-func removeAttachment(attachmentId string) error {
-	attachmentPath := config.ConfigInstance().AttachmentsPath + "/" + attachmentId
-	err := os.Remove(attachmentPath)
-	if err != nil {
-		log.Printf("Unable to remove attachment file: %s. Database inconsistency", attachmentPath)
+func (s *Storage) removeAttachment(attachmentId string) error {
+	if s.attachmentsPath == "" || attachmentId == "" {
+		return nil
 	}
-
-	return err
+	attachmentPath := filepath.Join(s.attachmentsPath, filepath.Base(attachmentId))
+	if err := os.Remove(attachmentPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("Unable to remove attachment file: %s. Database inconsistency: %v", attachmentPath, err)
+		return err
+	}
+	return nil
 }
 
 func (s *Storage) cleanupAttachments(user, email string) error {
@@ -650,18 +671,18 @@ func (s *Storage) cleanupAttachments(user, email string) error {
 		bson.M{"$unwind": "$mail.body.attachments"},
 		bson.M{"$replaceRoot": bson.M{"newRoot": "$mail.body.attachments"}},
 	})
-
 	if err != nil {
 		return err
 	}
+	defer cur.Close(context.Background())
 
 	for cur.Next(context.Background()) {
 		var attachment common.AttachmentHeader
-		err = cur.Decode(&attachment)
-		if err != nil {
-			log.Printf("Unable to decode attachment")
+		if err := cur.Decode(&attachment); err != nil {
+			log.Printf("Unable to decode attachment: %v", err)
+			continue
 		}
-		removeAttachment(attachment.Id)
+		_ = s.removeAttachment(attachment.Id)
 	}
 
 	return nil
@@ -675,31 +696,32 @@ func (s *Storage) CheckAttachment(user, attachment string) bool {
 
 func (s *Storage) RegisterNotifier(notifier common.Notifier) {
 	if notifier != nil {
-		notifiers.notifiersLock.Lock()
-		defer notifiers.notifiersLock.Unlock()
-		notifiers.notifiers = append(notifiers.notifiers, notifier)
+		s.notifiersLock.Lock()
+		defer s.notifiersLock.Unlock()
+		s.notifiers = append(s.notifiers, notifier)
 	}
 }
 
 func (s *Storage) notifyNewMail(email string, mail common.MailMetadata) {
-	notifiers.notifiersLock.Lock()
-	defer notifiers.notifiersLock.Unlock()
-	for _, notifier := range notifiers.notifiers {
+	s.notifiersLock.Lock()
+	notifiersCopy := slices.Clone(s.notifiers)
+	s.notifiersLock.Unlock()
+	for _, notifier := range notifiersCopy {
 		notifier.NotifyNewMail(email, mail)
 	}
 }
 
-func (s *Storage) notifyMailboxUpdate(email string, stats []common.FolderStat) {
-	notifiers.notifiersLock.Lock()
-	defer notifiers.notifiersLock.Unlock()
-	for _, notifier := range notifiers.notifiers {
+func (s *Storage) notifyMailboxUpdate(email string, stats []*common.FolderStat) {
+	s.notifiersLock.Lock()
+	notifiersCopy := slices.Clone(s.notifiers)
+	s.notifiersLock.Unlock()
+	for _, notifier := range notifiersCopy {
 		notifier.NotifyMaiboxUpdate(email, stats)
 	}
 }
 
 func (s *Storage) notifyMailboxUpdateForMail(user, id string, folders ...string) {
 	metadata, err := s.GetMail(user, id)
-
 	if err != nil {
 		log.Printf("Unable to get mail metadata to update mailbox stat %v\n", err)
 		return
@@ -709,11 +731,13 @@ func (s *Storage) notifyMailboxUpdateForMail(user, id string, folders ...string)
 		folders = append(folders, common.Trash)
 	}
 
-	var stats []common.FolderStat
+	var stats []*common.FolderStat
 	stat, err := s.GetEmailStats(user, metadata.Email, metadata.Folder)
-	stats = append(stats, stat)
+	if err == nil {
+		stats = append(stats, stat)
+	}
 	for _, folder := range folders {
-		if folder == metadata.Folder {
+		if folder == "" || folder == metadata.Folder {
 			continue
 		}
 
@@ -724,5 +748,7 @@ func (s *Storage) notifyMailboxUpdateForMail(user, id string, folders ...string)
 			log.Printf("Unable to update mailbox stat %v\n", err)
 		}
 	}
-	s.notifyMailboxUpdate(metadata.Email, stats)
+	if len(stats) > 0 {
+		s.notifyMailboxUpdate(metadata.Email, stats)
+	}
 }

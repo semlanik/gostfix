@@ -31,19 +31,19 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"log"
 	"mime/quotedprintable"
+	"net/mail"
 	"os"
+	"path/filepath"
 	"strings"
 
-	"net/mail"
+	"gostfix/common"
+	"gostfix/utils"
 
-	"git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/config"
-	utils "git.semlanik.org/semlanik/gostfix/utils"
 	"github.com/google/uuid"
-	enmime "github.com/jhillyerd/enmime"
+	"github.com/jhillyerd/enmime"
 )
 
 const (
@@ -68,32 +68,36 @@ type parseData struct {
 	bodyContentType         string
 	bodyData                string
 	activeBoundary          string
+	attachmentsPath         string
 }
 
 func (pd *parseData) reset() {
+	attachmentsPath := pd.attachmentsPath
 	*pd = parseData{
 		state:            StateHeaderScan,
 		previousHeader:   nil,
 		mandatoryHeaders: 0,
 		email:            common.NewMail(),
-		bodyContentType:  "plain/text",
+		bodyContentType:  "text/plain",
 		bodyData:         "",
 		activeBoundary:   "",
+		attachmentsPath:  attachmentsPath,
 	}
 }
 
-func parseFile(file *utils.LockedFile) []*common.Mail {
+func parseReader(r io.Reader, attachmentsPath string) []*common.Mail {
 	log.Println("Parse file")
 	defer log.Println("Exit parse")
 
 	var emails []*common.Mail
 
-	pd := &parseData{}
+	pd := &parseData{attachmentsPath: attachmentsPath}
 	pd.reset()
 
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		currentText := scanner.Text()
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	for sc.Scan() {
+		currentText := sc.Text()
 		if utils.RegExpUtilsInstance().MailIndicator.MatchString(currentText) {
 			if pd.mandatoryHeaders == AllHeaderMask {
 				pd.parseBody()
@@ -106,7 +110,7 @@ func parseFile(file *utils.LockedFile) []*common.Mail {
 		switch pd.state {
 		case StateHeaderScan:
 			if currentText == "" {
-				if pd.mandatoryHeaders&AtLeastOneHeaderMask == AtLeastOneHeaderMask { //Cause we read at least one header
+				if pd.mandatoryHeaders&AtLeastOneHeaderMask == AtLeastOneHeaderMask {
 					pd.previousHeader = nil
 					boundaryCapture := utils.RegExpUtilsInstance().BoundaryFinder.FindStringSubmatch(pd.bodyContentType)
 					if len(boundaryCapture) == 2 {
@@ -115,16 +119,15 @@ func parseFile(file *utils.LockedFile) []*common.Mail {
 						pd.activeBoundary = ""
 					}
 					pd.state = StateBodyScan
-					//Header postprocessing
+					// Header postprocessing
 					address, err := mail.ParseAddress(pd.email.Header.From)
 					if err == nil {
 						pd.email.Header.From = address.Address
-
 						if len(address.Name) > 0 {
 							pd.email.Header.From = fmt.Sprintf("\"%s\" <%s>", address.Name, address.Address)
 						}
 					} else {
-						fmt.Printf("Unable to parse from email: %s", err)
+						log.Printf("Unable to parse from email: %s", err)
 					}
 				}
 			} else {
@@ -153,9 +156,7 @@ func parseFile(file *utils.LockedFile) []*common.Mail {
 func (pd *parseData) parseHeader(headerRaw string) {
 	capture := utils.RegExpUtilsInstance().HeaderFinder.FindStringSubmatch(headerRaw)
 	encoded := false
-	//Parse header
 	if len(capture) == 3 {
-		// fmt.Printf("capture Header %s : %s\n", strings.ToLower(capture[0]), strings.ToLower(capture[1]))
 		header := strings.ToLower(capture[1])
 		pd.mandatoryHeaders |= AtLeastOneHeaderMask
 		switch header {
@@ -186,7 +187,7 @@ func (pd *parseData) parseHeader(headerRaw string) {
 				pd.email.Header.Date = unixTime.Unix()
 				pd.mandatoryHeaders |= DateHeaderMask
 			} else {
-				log.Printf("Unable to parse message: %s\n", err)
+				log.Printf("Unable to parse date header: %s\n", err)
 			}
 		case "content-transfer-encoding":
 			pd.previousHeader = &pd.contentTransferEncoding
@@ -205,7 +206,7 @@ func (pd *parseData) parseHeader(headerRaw string) {
 		return
 	}
 
-	//Parse folding
+	// Parse folding
 	capture = utils.RegExpUtilsInstance().FoldingFinder.FindStringSubmatch(headerRaw)
 	if len(capture) == 2 && pd.previousHeader != nil {
 		*pd.previousHeader += decodeEncoded(strings.Trim(capture[1], " \t"))
@@ -213,25 +214,44 @@ func (pd *parseData) parseHeader(headerRaw string) {
 }
 
 func (pd *parseData) parseBody() {
-	buffer := bytes.NewBufferString("content-transfer-encoding: " + pd.contentTransferEncoding + "\ncontent-type: " + pd.bodyContentType + "\n\n" + pd.bodyData)
-	en, err := enmime.ReadEnvelope(buffer)
+	var raw strings.Builder
+	if pd.contentTransferEncoding != "" {
+		raw.WriteString("Content-Transfer-Encoding: ")
+		raw.WriteString(pd.contentTransferEncoding)
+		raw.WriteString("\n")
+	}
+	raw.WriteString("Content-Type: ")
+	raw.WriteString(pd.bodyContentType)
+	raw.WriteString("\n\n")
+	raw.WriteString(pd.bodyData)
+
+	en, err := enmime.ReadEnvelope(bytes.NewBufferString(raw.String()))
 	if err != nil {
 		log.Printf("Unable to read mail body %s\n\nBody content: %s\n\n", err, pd.bodyData)
 		return
 	}
 
-	pd.email.Body = &common.MailBody{}
-
-	pd.email.Body.PlainText = en.Text
-	pd.email.Body.RichText = en.HTML
+	pd.email.Body = &common.MailBody{
+		PlainText: en.Text,
+		RichText:  en.HTML,
+	}
 
 	for _, attachment := range en.Attachments {
-		uuid := uuid.New()
-		fileName := hex.EncodeToString(uuid[:])
-		attachmentFile, err := os.Create(config.ConfigInstance().AttachmentsPath + "/" + fileName)
+		id := uuid.New()
+		fileName := hex.EncodeToString(id[:])
+		if pd.attachmentsPath == "" {
+			continue
+		}
+		attachmentFile, err := os.Create(filepath.Join(pd.attachmentsPath, fileName))
 		log.Printf("Attachment found %s\n", fileName)
 		if err != nil {
 			log.Printf("Unable to save attachment %s %s\n", fileName, err)
+			continue
+		}
+		_, writeErr := attachmentFile.Write(attachment.Content)
+		closeErr := attachmentFile.Close()
+		if writeErr != nil || closeErr != nil {
+			log.Printf("Unable to write attachment %s: %v %v\n", fileName, writeErr, closeErr)
 			continue
 		}
 		pd.email.Body.Attachments = append(pd.email.Body.Attachments, &common.AttachmentHeader{
@@ -239,13 +259,12 @@ func (pd *parseData) parseBody() {
 			FileName:    attachment.FileName,
 			ContentType: attachment.ContentType,
 		})
-		attachmentFile.Write(attachment.Content)
 	}
 }
 
 func decodeEncoded(dataEncoded string) string {
 	dataParts := utils.RegExpUtilsInstance().EncodedStringFinder.FindAllString(dataEncoded, -1)
-	if len(dataParts) <= 0 {
+	if len(dataParts) == 0 {
 		return dataEncoded
 	}
 
@@ -256,23 +275,22 @@ func decodeEncoded(dataEncoded string) string {
 		if len(headerPartParts) == 3 {
 			switch strings.ToLower(headerPartParts[1]) {
 			case "b":
-				fmt.Printf("Decode base64: %s\n", headerPartParts[2])
 				decodedBase64, err := base64.StdEncoding.DecodeString(headerPartParts[2])
 				if err == nil {
 					decodedBuffer = append(decodedBuffer, decodedBase64...)
 				}
 			case "q":
-				decodedQuotedPrintable, err := ioutil.ReadAll(quotedprintable.NewReader(strings.NewReader(headerPartParts[2])))
+				// RFC 2047 Q-encoding treats '_' as space
+				qText := strings.ReplaceAll(headerPartParts[2], "_", " ")
+				decodedQuotedPrintable, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(qText)))
 				if err == nil {
 					decodedBuffer = append(decodedBuffer, decodedQuotedPrintable...)
 				}
-			default:
 			}
 		}
 	}
 
 	if len(decodedBuffer) > 0 {
-		//TODO: check encoding here
 		return string(decodedBuffer)
 	}
 	return dataEncoded

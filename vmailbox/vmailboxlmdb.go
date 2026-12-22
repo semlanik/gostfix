@@ -27,7 +27,6 @@ package vmailbox
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/PowerDNS/lmdb-go/lmdb"
 )
@@ -46,27 +45,29 @@ func (v *vMailboxLMDB) Open(mailbox string) error {
 		return errors.New("environment already initialized")
 	}
 
-	var err error
-	v.env, err = lmdb.NewEnv()
+	env, err := lmdb.NewEnv()
 	if err != nil {
-		fmt.Printf("%s", err)
-	}
-
-	if err = v.env.Open(mailbox, lmdb.NoSubdir, 0644); err != nil {
-		v.env.Close()
 		return err
 	}
 
-	err = v.env.Update(func(txn *lmdb.Txn) (err error) {
-		v.dbi, err = txn.OpenRoot(0)
+	if err = env.Open(mailbox, lmdb.NoSubdir, 0644); err != nil {
+		_ = env.Close()
 		return err
+	}
+
+	var dbi lmdb.DBI
+	err = env.Update(func(txn *lmdb.Txn) error {
+		var openErr error
+		dbi, openErr = txn.OpenRoot(0)
+		return openErr
 	})
-
 	if err != nil {
-		v.env.Close()
+		_ = env.Close()
 		return err
 	}
 
+	v.env = env
+	v.dbi = dbi
 	return nil
 }
 
@@ -75,7 +76,7 @@ func (v *vMailboxLMDB) Remove(email string) error {
 		return errors.New("environment is not initialized")
 	}
 
-	return v.env.Update(func(txn *lmdb.Txn) (err error) {
+	return v.env.Update(func(txn *lmdb.Txn) error {
 		return txn.Del(v.dbi, []byte(email), nil)
 	})
 }
@@ -85,18 +86,18 @@ func (v *vMailboxLMDB) Add(email string) error {
 		return errors.New("environment is not initialized")
 	}
 
-	return v.env.Update(func(txn *lmdb.Txn) (err error) {
+	return v.env.Update(func(txn *lmdb.Txn) error {
 		return txn.Put(v.dbi, []byte(email), []byte("noop"), 0)
 	})
 }
 
-func (v *vMailboxLMDB) EnsureConsistency(knownEmails []string) error {
+func (v *vMailboxLMDB) ReadAll() ([]string, error) {
 	if v.env == nil {
-		return errors.New("environment is not initialized")
+		return nil, errors.New("environment is not initialized")
 	}
 
 	var emails []string
-	err := v.env.View(func(txn *lmdb.Txn) (err error) {
+	err := v.env.View(func(txn *lmdb.Txn) error {
 		cur, err := txn.OpenCursor(v.dbi)
 		if err != nil {
 			return err
@@ -114,30 +115,35 @@ func (v *vMailboxLMDB) EnsureConsistency(knownEmails []string) error {
 			emails = append(emails, string(k))
 		}
 	})
+	if err != nil {
+		return nil, err
+	}
+	return emails, nil
+}
 
+func (v *vMailboxLMDB) EnsureConsistency(knownEmails []string) error {
+	emails, err := v.ReadAll()
 	if err != nil {
 		return err
 	}
 
+	existing := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		existing[email] = struct{}{}
+	}
+
 	for _, known := range knownEmails {
-		index := -1
-		for i, existing := range emails {
-			if existing == known {
-				index = i
-				break
-			}
-		}
-		if index < 0 {
-			if err = v.Add(known); err != nil {
+		if _, ok := existing[known]; ok {
+			delete(existing, known)
+		} else {
+			if err := v.Add(known); err != nil {
 				return err
 			}
-		} else {
-			emails = append(emails[:index], emails[index+1:]...)
 		}
 	}
 
-	for _, email := range emails {
-		if err = v.Remove(email); err != nil {
+	for email := range existing {
+		if err := v.Remove(email); err != nil {
 			return err
 		}
 	}
@@ -151,6 +157,5 @@ func (v *vMailboxLMDB) Close() error {
 
 	err := v.env.Close()
 	v.env = nil
-
 	return err
 }

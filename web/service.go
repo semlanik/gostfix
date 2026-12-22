@@ -25,21 +25,33 @@
 
 package web
 
-import "context"
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+)
 
 func (s *Server) ServiceName() string {
 	return "Web Server"
 }
 
 func (s *Server) Run() {
-	s.httpServer.ListenAndServe()
+	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		s.mu.Lock()
+		s.lastErr = err.Error()
+		s.mu.Unlock()
+	}
 }
 
 func (s *Server) Stop() {
-	s.httpServer.Shutdown(context.Background())
-	// TODO: terminate the service
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.httpServer.Shutdown(ctx)
 }
 
 func (s *Server) Error() string {
-	return "" // TODO: return last error from "ListenAndServe" call
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastErr
 }

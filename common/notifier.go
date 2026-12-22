@@ -26,6 +26,6 @@
 package common
 
 type Notifier interface {
-	NotifyMaiboxUpdate(email string, stats []FolderStat)
+	NotifyMaiboxUpdate(email string, stats []*FolderStat)
 	NotifyNewMail(email string, m MailMetadata)
 }
