@@ -38,17 +38,32 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	"git.semlanik.org/semlanik/gostfix/auth"
+	"gostfix/auth"
+	"gostfix/config"
+
 	"github.com/google/uuid"
 )
 
+// Authenticator verifies user credentials and session tokens for SASL authentication.
+type Authenticator interface {
+	CheckUser(user, password string) error
+	Verify(user, token string) bool
+}
+
 type SaslServer struct {
 	pid           int
-	cuid          int
-	authenticator *auth.Authenticator
-	listener      net.Listener
+	cuid          atomic.Int64
+	authenticator Authenticator
+	addr          string
+
+	mu       sync.Mutex
+	listener net.Listener
+	stopped  bool
+	lastErr  string
 }
 
 const (
@@ -70,38 +85,44 @@ const (
 	ContinueStateCredentials
 )
 
-func NewSaslServer() (*SaslServer, error) {
-	authenticator, err := auth.NewAuthenticator()
+func NewSaslServer(cfg config.DatabaseConfig, listenAddr ...string) (*SaslServer, error) {
+	authenticator, err := auth.NewAuthenticator(cfg)
 	if err != nil {
 		return nil, err
 	}
+	addr := ""
+	if len(listenAddr) > 0 {
+		addr = listenAddr[0]
+	}
+	return NewSaslServerWithAuth(authenticator, addr), nil
+}
+
+// NewSaslServerWithAuth constructs a SaslServer using a custom Authenticator and listen address.
+func NewSaslServerWithAuth(authenticator Authenticator, addr string) *SaslServer {
 	return &SaslServer{
 		pid:           os.Getpid(),
-		cuid:          0,
 		authenticator: authenticator,
-	}, nil
+		addr:          addr,
+	}
 }
 
 func (s *SaslServer) handleRequest(conn net.Conn) {
-	conn.SetReadDeadline(time.Time{})
+	_ = conn.SetReadDeadline(time.Time{})
 	defer conn.Close()
 
 	connectionReader := bufio.NewReader(conn)
 	continueState := ContinueStateNone
 	for {
 		fullbuf, err := connectionReader.ReadString('\n')
-
 		if err == io.EOF {
 			break
 		}
-
 		if err != nil {
 			log.Printf("Read error %s\n", err)
 			break
 		}
 
-		currentMessage := fullbuf
-
+		currentMessage := strings.TrimRight(fullbuf, "\r\n")
 		ids := strings.Split(currentMessage, "\t")
 		if len(ids) < 2 {
 			break
@@ -123,26 +144,30 @@ func (s *SaslServer) handleRequest(conn net.Conn) {
 			fmt.Fprintf(conn, "%s\t%s\t%s\n", Mech, "LOGIN", "plaintext")
 
 			fmt.Fprintf(conn, "%s\t%d\n", SPid, s.pid)
-			fmt.Fprintf(conn, "%s\t%d\n", Cuid, s.cuid)
+			fmt.Fprintf(conn, "%s\t%d\n", Cuid, s.cuid.Load())
 
 			fmt.Fprintf(conn, "%s\t%s\n", Cookie, hex.EncodeToString(cookieUuid[:]))
 			fmt.Fprintf(conn, "%s\n", Done)
 		case Auth:
+			handled := false
 			for _, authId := range ids {
-				if strings.Index(authId, "resp=") == 0 {
-					login, err := s.checkCredentials(authId[5:])
+				if resp, ok := strings.CutPrefix(authId, "resp="); ok {
+					login, err := s.checkCredentials(resp)
 					if err != nil {
 						fmt.Fprintf(conn, "%s\t%s\treason=%s\n", Fail, ids[1], err.Error())
 					} else {
 						fmt.Fprintf(conn, "%s\t%s\tuser=%s\n", Ok, ids[1], login)
 					}
 					continueState = ContinueStateNone
-					continue
+					handled = true
+					break
 				}
 			}
 
-			fmt.Fprintf(conn, "%s\t%s\t%s\n", Cont, ids[1], base64.StdEncoding.EncodeToString([]byte("Username:")))
-			continueState = ContinueStateCredentials
+			if !handled {
+				fmt.Fprintf(conn, "%s\t%s\t%s\n", Cont, ids[1], base64.StdEncoding.EncodeToString([]byte("Username:")))
+				continueState = ContinueStateCredentials
+			}
 		case Cont:
 			if len(ids) < 2 {
 				break

@@ -1,0 +1,34 @@
+{
+    "useExternal": false,
+    "databases": {
+        "gostfix": {
+            "type": "mongodb",
+            "internal": {
+                "host": "gostfixmongo",
+                "port": 27017
+            },
+            "external": {
+                "host": "localhost",
+                "port": 63017
+            }
+        }
+    },
+    "services": {
+        "someservice": {
+            "SomeInterface": {
+                "internal": {
+                    "host": "someinterface",
+                    "port": 65000,
+                    "proxyHost": "someinterface",
+                    "proxyPort": 65001
+                },
+                "external": {
+                    "host": "someinterface",
+                    "port": 64000,
+                    "proxyHost": "someinterface",
+                    "proxyPort": 64001
+                }
+            }
+        }
+    }
+}

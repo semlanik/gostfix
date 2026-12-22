@@ -29,12 +29,13 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
+	"sync"
 
-	"git.semlanik.org/semlanik/gostfix/common"
-	config "git.semlanik.org/semlanik/gostfix/config"
-	db "git.semlanik.org/semlanik/gostfix/db"
-	utils "git.semlanik.org/semlanik/gostfix/utils"
-	fsnotify "github.com/fsnotify/fsnotify"
+	"gostfix/common"
+	"gostfix/utils"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 const (
@@ -42,69 +43,68 @@ const (
 	SignalStop
 )
 
-type MailScanner struct {
-	watcher       *fsnotify.Watcher
-	emailMaps     map[string]string
-	storage       *db.Storage
-	signalChannel chan int
+// MailStorage is the subset of db.Storage required by MailScanner.
+type MailStorage interface {
+	GetAllEmails() ([]string, error)
+	ReadEmailMaps() (map[string]string, error)
+	SaveMail(email, folder string, m *common.Mail, read bool) error
 }
 
-func NewMailScanner() (ms *MailScanner) {
+type MailScanner struct {
+	watcher         *fsnotify.Watcher
+	emailMaps       map[string]string
+	storage         MailStorage
+	attachmentsPath string
+	signalChannel   chan int
+
+	mu      sync.Mutex
+	lastErr string
+}
+
+func NewMailScanner(storage MailStorage, attachmentsPath string) (*MailScanner, error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Fatal(err)
-		return
-	}
-	storage, err := db.NewStorage()
-	if err != nil {
-		log.Fatal(err)
-		return
+		return nil, err
 	}
 
-	if !utils.DirectoryExists(config.ConfigInstance().AttachmentsPath) {
-		err = os.Mkdir(config.ConfigInstance().AttachmentsPath, 0755)
-		if err != nil {
-			log.Fatal(err)
-			return
+	if attachmentsPath != "" && !utils.DirectoryExists(attachmentsPath) {
+		if err := os.MkdirAll(attachmentsPath, 0755); err != nil {
+			_ = watcher.Close()
+			return nil, err
 		}
 	}
 
-	ms = &MailScanner{
-		watcher:       watcher,
-		storage:       storage,
-		signalChannel: make(chan int),
-	}
-
-	return
+	return &MailScanner{
+		watcher:         watcher,
+		storage:         storage,
+		attachmentsPath: attachmentsPath,
+		signalChannel:   make(chan int, 4),
+	}, nil
 }
 
 func (ms *MailScanner) Reconfigure() {
-	ms.signalChannel <- SignalReconfigure
+	select {
+	case ms.signalChannel <- SignalReconfigure:
+	default:
+	}
 }
 
-func (ms *MailScanner) checkEmailRegistred(email string) bool {
+func (ms *MailScanner) checkEmailRegistered(email string) bool {
 	emails, err := ms.storage.GetAllEmails()
-
 	if err != nil {
 		return false
 	}
-
-	for _, e := range emails {
-		if email == e {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(emails, email)
 }
 
-func (ms *MailScanner) reconfigure() {
+func (ms *MailScanner) reconfigure() error {
 	log.Printf("Reconfiguring mail scanner")
-	var err error
-	ms.emailMaps, err = ms.storage.ReadEmailMaps()
+	emailMaps, err := ms.storage.ReadEmailMaps()
 	if err != nil {
-		log.Fatal(err.Error())
+		ms.setError(err)
+		return err
 	}
+	ms.emailMaps = emailMaps
 
 	for mailbox, mailPath := range ms.emailMaps {
 		if !utils.FileExists(mailPath) {
@@ -113,32 +113,27 @@ func (ms *MailScanner) reconfigure() {
 				fmt.Printf("Unable to create mailbox for watching %s\n", err)
 				continue
 			}
-			file.Close()
+			_ = file.Close()
 		}
 
 		mails := ms.readMailFile(mailPath)
 		for _, mail := range mails {
-			ms.storage.SaveMail(mailbox, common.Inbox, mail, false)
+			if err := ms.storage.SaveMail(mailbox, common.Inbox, mail, false); err != nil {
+				log.Printf("Unable to save mail for %s: %v", mailbox, err)
+			}
 		}
 		log.Printf("New email for %s, emails read %d", mailPath, len(mails))
 
-		err := ms.watcher.Add(mailPath)
-		if err != nil {
-			fmt.Printf("Unable to add mailbox for watching\n")
+		if err := ms.watcher.Add(mailPath); err != nil {
+			fmt.Printf("Unable to add mailbox for watching: %v\n", err)
 		} else {
 			fmt.Printf("Add mail file %s for watching\n", mailPath)
 		}
 	}
+	return nil
 }
 
-func (ms *MailScanner) handleSignal(signal int) {
-	switch signal {
-	case SignalReconfigure:
-		ms.reconfigure()
-	}
-}
-
-func (ms *MailScanner) readMailFile(mailPath string) (mails []*common.Mail) {
+func (ms *MailScanner) readMailFile(mailPath string) []*common.Mail {
 	log.Println("Read mail file")
 	defer log.Println("Exit read mail file")
 	if !utils.FileExists(mailPath) {
@@ -151,10 +146,19 @@ func (ms *MailScanner) readMailFile(mailPath string) (mails []*common.Mail) {
 	}
 	defer file.CloseAndUnlock()
 
-	mails = parseFile(file)
+	mails := parseReader(file, ms.attachmentsPath)
 	if len(mails) > 0 {
-		file.Truncate(0)
+		_ = file.Truncate(0)
 	}
 
 	return mails
+}
+
+func (ms *MailScanner) setError(err error) {
+	if err == nil {
+		return
+	}
+	ms.mu.Lock()
+	ms.lastErr = err.Error()
+	ms.mu.Unlock()
 }

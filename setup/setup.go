@@ -26,63 +26,111 @@
 package setup
 
 import (
-	config "git.semlanik.org/semlanik/gostfix/config"
+	"crypto/rand"
+	"crypto/subtle"
+	"log"
+	"net/http"
+	"strings"
+
+	"gostfix/config"
+
+	"github.com/gorilla/sessions"
 )
 
+const setupSessionCookie = "gostfix_setup_session"
+
 type Setup struct {
-	sessionStore      *sessions.CookieStore
+	cfg          *config.GostfixConfig
+	sessionStore *sessions.CookieStore
 }
 
-func NewSetup() *Setup {
-	s := &Setup{
-		sessionStore:      sessions.NewCookieStore(make([]byte, 32)),
+func NewSetup(cfg ...*config.GostfixConfig) *Setup {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+
+	var c *config.GostfixConfig
+	if len(cfg) > 0 {
+		c = cfg[0]
 	}
-	return s
+
+	return &Setup{
+		cfg:          c,
+		sessionStore: sessions.NewCookieStore(key),
+	}
+}
+
+func (s *Setup) activeConfig() *config.GostfixConfig {
+	if s.cfg != nil {
+		return s.cfg
+	}
+	return config.ConfigInstance()
 }
 
 func (s *Setup) Run() {
-	if !config.ConfigInstance().SetupEnabled {
+	cfg := s.activeConfig()
+	if !cfg.SetupEnabled {
 		return
 	}
-	http.Handle("/", s)
-	log.Fatal(http.ListenAndServe(":"+config.ConfigInstance().WebPort, nil))
+	mux := http.NewServeMux()
+	mux.Handle("/", s)
+	log.Fatal(http.ListenAndServe(":"+cfg.WebPort, mux))
 }
 
 func (s *Setup) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	urlParts := strings.Split(r.URL.Path, "/")[1:]
+	urlParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if len(urlParts) == 0 || urlParts[0] == "" {
-		// TODO: Welcome page with password
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Gostfix Setup"))
 		return
 	}
-	
-	if !checkPassword(r) {
+
+	if !s.checkPassword(w, r) {
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
-	
-	switch urlParts[1] {
+
+	switch urlParts[0] {
 	case "config":
-		// TODO: Configure values
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte("Setup config not implemented"))
 	case "save":
-		// TODO: Confirm storing new config and reload server
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte("Setup save not implemented"))
 	case "recovery":
-		// TODO: Recovery mode, where user can resolve system inconsistency
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte("Setup recovery not implemented"))
 	case "admin":
-		// TODO: Admin panel handling
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte("Setup admin not implemented"))
+	default:
+		http.NotFound(w, r)
 	}
 }
 
-func (s *Server) checkPassword(r *http.Request) bool {
+func (s *Setup) checkPassword(w http.ResponseWriter, r *http.Request) bool {
+	var setupPassword string
 	switch r.Method {
-	case "GET":
-		session, err := s.sessionStore.Get(r, CookieSessionToken)
+	case http.MethodGet:
+		session, err := s.sessionStore.Get(r, setupSessionCookie)
 		if err != nil {
-			log.Printf("Unable to read user session %s\n", err)
+			log.Printf("Unable to read setup session %s\n", err)
 			return false
 		}
 		setupPassword, _ = session.Values["setupPassword"].(string)
-	case "POST":
-		setupPassword := r.FormValue("setupPassword")
+	case http.MethodPost:
+		setupPassword = r.FormValue("setupPassword")
+		if subtle.ConstantTimeCompare([]byte(setupPassword), []byte(s.activeConfig().SetupPassword)) == 1 {
+			if session, err := s.sessionStore.Get(r, setupSessionCookie); err == nil {
+				session.Values["setupPassword"] = setupPassword
+				_ = session.Save(r, w)
+			}
+			return true
+		}
+		return false
+	default:
+		return false
 	}
-	return masterPassword == config.ConfigInstance().SetupPassword;
+
+	expected := s.activeConfig().SetupPassword
+	return expected != "" && subtle.ConstantTimeCompare([]byte(setupPassword), []byte(expected)) == 1
 }

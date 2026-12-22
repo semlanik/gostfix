@@ -30,45 +30,48 @@ import (
 	"log"
 	"net/http"
 
-	"git.semlanik.org/semlanik/gostfix/auth"
-	"git.semlanik.org/semlanik/gostfix/common"
+	"gostfix/auth"
+	"gostfix/common"
 )
 
 func (s *Server) handleSecureZone(w http.ResponseWriter, r *http.Request, user string) {
 	if user == "" {
-		log.Printf("User could not be empty. Invalid usage of handleMailRequest")
-		panic(nil)
+		log.Printf("User could not be empty. Invalid usage of handleSecureZone")
+		s.error(http.StatusUnauthorized, "Unauthorized", w)
+		return
 	}
 
-	err, ok := s.authenticator.CheckPrivileges(user, auth.AdminPrivilege)
+	ok, err := s.authenticator.CheckPrivileges(user, auth.AdminPrivilege)
 	if err != nil {
-		log.Printf("Unable to fetch priveleges %s for user %s", err, user)
+		log.Printf("Unable to fetch privileges %s for user %s", err, user)
 	}
 
 	if !ok {
 		s.error(http.StatusUnauthorized, "Administrator permissions required", w)
+		return
 	}
 	s.error(http.StatusNotImplemented, "Admin panel is not implemented", w)
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, user string) {
 	if user == "" {
-		log.Printf("User could not be empty. Invalid usage of handleMailRequest")
-		panic(nil)
+		log.Printf("User could not be empty. Invalid usage of handleSettings")
+		s.error(http.StatusUnauthorized, "Unauthorized", w)
+		return
 	}
 
 	switch r.Method {
-	case "GET":
+	case http.MethodGet:
 		info, err := s.storage.GetUserInfo(user)
 		if err != nil {
 			s.error(http.StatusInternalServerError, "Unable to obtain user information", w)
 			return
 		}
-		fmt.Fprintf(w, s.templater.ExecuteSettings(&struct {
+		fmt.Fprint(w, s.templater.ExecuteSettings(&struct {
 			Version  string
 			FullName string
 		}{common.Version, info.FullName}))
-	case "PATCH":
+	case http.MethodPatch:
 		s.handleSettingsUpdate(w, r, user)
 	}
 }
@@ -94,5 +97,5 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request, us
 		s.error(http.StatusInternalServerError, "Unable to update user data", w)
 		return
 	}
-	w.Write([]byte{0})
+	_, _ = w.Write([]byte{0})
 }

@@ -40,9 +40,8 @@ import (
 	"strings"
 	"time"
 
-	common "git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/config"
-	"git.semlanik.org/semlanik/gostfix/utils"
+	"gostfix/common"
+	"gostfix/utils"
 )
 
 func (s *Server) handleMailbox(w http.ResponseWriter, user, email string) {
@@ -60,12 +59,12 @@ func (s *Server) handleMailbox(w http.ResponseWriter, user, email string) {
 func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, user string, urlParts []string) {
 	if user == "" {
 		log.Printf("User could not be empty. Invalid usage of handleMailboxRequest")
-		panic(nil)
+		s.error(http.StatusUnauthorized, "Unauthorized", w)
+		return
 	}
 
 	emails, err := s.storage.GetEmails(user)
-
-	if err != nil || len(emails) <= 0 {
+	if err != nil || len(emails) == 0 {
 		s.error(http.StatusInternalServerError, "Unable to access mailbox", w)
 		return
 	}
@@ -109,27 +108,28 @@ func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, us
 func (s *Server) handleFolders(w http.ResponseWriter, user, email string) {
 	folders := s.storage.GetFolders(email)
 
-	var stats []interface{}
+	var stats []*common.FolderStat
 	for _, folder := range folders {
 		stat, _ := s.storage.GetEmailStats(user, email, folder.Name)
 		stats = append(stats, stat)
 	}
 
 	out, err := json.Marshal(&struct {
-		Folders []*common.Folder `json:"folders"`
-		Html    string           `json:"html"`
-		Stats   []interface{}    `json:"stats"`
+		Folders []*common.Folder     `json:"folders"`
+		Html    string               `json:"html"`
+		Stats   []*common.FolderStat `json:"stats"`
 	}{
 		Folders: folders,
-		Html:    s.templater.ExecuteFolders(s.storage.GetFolders(email)),
+		Html:    s.templater.ExecuteFolders(folders),
 		Stats:   stats,
 	})
 
 	if err != nil {
 		s.error(http.StatusInternalServerError, "Could not fetch folder list", w)
+		return
 	}
 
-	w.Write(out)
+	_, _ = w.Write(out)
 }
 
 func (s *Server) handleFolderStat(w http.ResponseWriter, r *http.Request, user, email string) {
@@ -140,20 +140,18 @@ func (s *Server) handleFolderStat(w http.ResponseWriter, r *http.Request, user, 
 	}
 
 	out, err := json.Marshal(stat)
-
 	if err != nil {
 		s.error(http.StatusInternalServerError, "Couldn't parse mailbox stat", w)
 		return
 	}
 
-	w.Write(out)
+	_, _ = w.Write(out)
 }
 
 func (s *Server) handleMailList(w http.ResponseWriter, r *http.Request, user, email string) {
 	folder := s.extractFolder(email, r)
 	page, err := strconv.Atoi(r.FormValue("page"))
-
-	if err != nil {
+	if err != nil || page < 0 {
 		page = 0
 	}
 
@@ -163,8 +161,7 @@ func (s *Server) handleMailList(w http.ResponseWriter, r *http.Request, user, em
 		return
 	}
 
-	mailList, err := s.storage.GetMailList(user, email, folder, common.Frame{Skip: int32(50 * page), Limit: 50})
-
+	mailList, err := s.storage.GetMailList(user, email, folder, &common.Frame{Skip: int32(50 * page), Limit: 50})
 	if err != nil {
 		s.error(http.StatusInternalServerError, "Couldn't read email database", w)
 		return
@@ -181,7 +178,7 @@ func (s *Server) handleMailList(w http.ResponseWriter, r *http.Request, user, em
 		s.error(http.StatusInternalServerError, "Could not perform maillist", w)
 		return
 	}
-	w.Write(out)
+	_, _ = w.Write(out)
 }
 
 func (s *Server) handleStatusLine(w http.ResponseWriter, user, email string) {
@@ -191,26 +188,22 @@ func (s *Server) handleStatusLine(w http.ResponseWriter, user, email string) {
 		return
 	}
 
+	emails, err := s.storage.GetEmails(user)
+	if err != nil {
+		s.error(http.StatusInternalServerError, "Could not read user info", w)
+		return
+	}
+
 	type EmailIndexes struct {
 		Index int
 		Email string
 	}
-	emails, err := s.storage.GetEmails(user)
-	emailsIndexes := []EmailIndexes{}
-
-	k := 0
+	emailsIndexes := make([]EmailIndexes, 0, len(emails))
 	for i, existingEmail := range emails {
-		emailsIndexes = append(emailsIndexes, EmailIndexes{i, existingEmail})
-
 		if existingEmail == email {
-			k = i
+			continue
 		}
-	}
-
-	emailsIndexes = emailsIndexes[:k+copy(emailsIndexes[k:], emailsIndexes[k+1:])]
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Could not read user info", w)
-		return
+		emailsIndexes = append(emailsIndexes, EmailIndexes{i, existingEmail})
 	}
 
 	emailHash := md5.Sum([]byte(strings.Trim(email, "\t ")))
@@ -230,19 +223,63 @@ func (s *Server) handleStatusLine(w http.ResponseWriter, user, email string) {
 func (s *Server) extractFolder(email string, r *http.Request) string {
 	folder := r.FormValue("folder")
 	folders := s.storage.GetFolders(email)
-	ok := false
 	for _, existFolder := range folders {
 		if folder == existFolder.Name {
-			ok = true
-			break
+			return folder
+		}
+	}
+	return common.Inbox
+}
+
+func defaultSendMail(host, user, token, from string, toList []string, rawMessage string) error {
+	server := host + ":25"
+	smtpAuth := smtp.PlainAuth("token", user, token, host)
+
+	tlsconfig := &tls.Config{
+		InsecureSkipVerify: true,
+		ServerName:         host,
+	}
+
+	client, err := smtp.Dial(server)
+	if err != nil {
+		return fmt.Errorf("dial: %w", err)
+	}
+	defer client.Close()
+
+	if err := client.StartTLS(tlsconfig); err != nil {
+		return fmt.Errorf("starttls: %w", err)
+	}
+
+	if err := client.Auth(smtpAuth); err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("mail: %w", err)
+	}
+
+	for _, to := range toList {
+		if err := client.Rcpt(to); err != nil {
+			log.Println(err)
+			continue
 		}
 	}
 
-	if !ok {
-		folder = common.Inbox
+	mailWriter, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("data: %w", err)
 	}
 
-	return folder
+	if _, err := mailWriter.Write([]byte(rawMessage)); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+
+	if err := mailWriter.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
+	}
+
+	_ = client.Quit()
+	return nil
 }
 
 func (s *Server) handleNewMail(w http.ResponseWriter, r *http.Request, user, email string) {
@@ -274,82 +311,30 @@ func (s *Server) handleNewMail(w http.ResponseWriter, r *http.Request, user, ema
 		Body:    template.HTML(rawMail.Body.PlainText),
 	})
 
-	host := config.ConfigInstance().MyDomain
-	server := host + ":25"
+	host := s.activeConfig().MyDomain
 	_, token := s.extractAuth(w, r)
-	auth := smtp.PlainAuth("token", user, token, host)
 
-	tlsconfig := &tls.Config{
-		InsecureSkipVerify: true,
-		ServerName:         host,
-	}
-
-	client, err := smtp.Dial(server)
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Printf("Dial %s \n", err)
-		return
-	}
-
-	err = client.StartTLS(tlsconfig)
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Printf("StartTLS %s \n", err)
-		return
-	}
-
-	err = client.Auth(auth)
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Printf("Auth %s \n", err)
-		return
-	}
-
-	err = client.Mail(email)
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Printf("Mail %s \n", err)
-		return
-	}
-
-	toList := strings.Split(rawMail.Header.To, ",")
-	for _, to := range toList {
+	var recipients []string
+	for _, to := range strings.Split(rawMail.Header.To, ",") {
+		to = strings.TrimSpace(to)
 		if !utils.RegExpUtilsInstance().EmailChecker.MatchString(to) {
 			log.Println("Skip email " + to)
 			continue
 		}
-		err = client.Rcpt(to)
-		if err != nil {
-			// s.error(http.StatusInternalServerError, "Unable to send message", w)
-			log.Println(err)
-			continue
-		}
+		recipients = append(recipients, to)
 	}
 
-	mailWriter, err := client.Data()
-	if err != nil {
+	sendFn := s.mailSender
+	if sendFn == nil {
+		sendFn = defaultSendMail
+	}
+	if err := sendFn(host, user, token, email, recipients, resultEmail); err != nil {
 		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Println(err)
+		log.Printf("Send mail failed: %s\n", err)
 		return
 	}
 
-	_, err = mailWriter.Write([]byte(resultEmail))
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Println(err)
-		return
-	}
-
-	err = mailWriter.Close()
-	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to send message", w)
-		log.Println(err)
-		return
-	}
-
-	client.Quit()
-
-	s.storage.SaveMail(email, common.Sent, rawMail, true)
+	_ = s.storage.SaveMail(email, common.Sent, rawMail, true)
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte{0})
+	_, _ = w.Write([]byte{0})
 }

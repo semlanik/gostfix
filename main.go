@@ -26,81 +26,224 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 
-	sasl "git.semlanik.org/semlanik/gostfix/sasl"
-	scanner "git.semlanik.org/semlanik/gostfix/scanner"
-	service "git.semlanik.org/semlanik/gostfix/service"
-	web "git.semlanik.org/semlanik/gostfix/web"
+	"gostfix/auth"
+	"gostfix/config"
+	"gostfix/db"
+	"gostfix/sasl"
+	"gostfix/scanner"
+	"gostfix/service"
+	"gostfix/vmailbox"
+	"gostfix/web"
+
 	"github.com/pkg/profile"
 )
 
 type GostfixEngine struct {
+	mu       sync.RWMutex
 	services []service.NanoService
 	stats    []*service.NanoServiceStats
+	cleanup  func()
 }
 
-func NewGostfixEngine() (e *GostfixEngine) {
-	mailScanner := scanner.NewMailScanner()
-	saslService, err := sasl.NewSaslServer()
-	if err != nil {
-		log.Fatalf("Unable to intialize sasl server %s\n", err)
-	}
-
-	webServer := web.NewServer(mailScanner, e)
-
-	e = &GostfixEngine{}
-	e.services = append(e.services, saslService, mailScanner, webServer)
-	e.stats = make([]*service.NanoServiceStats, len(e.services))
-	return
-}
-
-func (e *GostfixEngine) Run() {
-	for i, s := range e.services {
-		if e.stats[i] == nil {
-			e.stats[i] = &service.NanoServiceStats{}
+// NewGostfixEngineWithServices creates an engine managing the supplied NanoServices.
+func NewGostfixEngineWithServices(services ...service.NanoService) *GostfixEngine {
+	stats := make([]*service.NanoServiceStats, len(services))
+	for i, s := range services {
+		stats[i] = &service.NanoServiceStats{
+			Name:   s.ServiceName(),
+			Status: service.NanoServiceStatus_NanoServiceStopped,
 		}
-		go func(s service.NanoService, stats *service.NanoServiceStats) {
-			stats.Name = s.ServiceName()
-			stats.Status = service.NanoServiceStatus_NanoServiceRunning
-			log.Printf("Running %s", s.ServiceName())
-			s.Run()
-			stats.Status = service.NanoServiceStatus_NanoServiceStopped
-			log.Printf("%s is stopped", s.ServiceName())
-		}(s, e.stats[i])
+	}
+	return &GostfixEngine{
+		services: services,
+		stats:    stats,
+	}
+}
+
+func NewGostfixEngine() (*GostfixEngine, error) {
+	cfg := config.ConfigInstance()
+	serviceCfg, err := config.LoadServiceConfig(cfg.ServiceConfigPath, os.Args)
+	if err != nil {
+		return nil, fmt.Errorf("unable to load service config: %w", err)
 	}
 
+	dbCfg, ok := serviceCfg.Databases["gostfix"]
+	if !ok {
+		return nil, fmt.Errorf("database config 'gostfix' not found in %s", cfg.ServiceConfigPath)
+	}
+
+	var storageOpts []db.StorageOption
+	storageOpts = append(storageOpts,
+		db.WithAttachmentsPath(cfg.AttachmentsPath),
+		db.WithVMailboxBase(cfg.VMailboxBase),
+	)
+
+	var vm vmailbox.VMailboxUtil
+	if strings.HasSuffix(cfg.VMailboxMaps, ".lmdb") {
+		vm = vmailbox.NewVMailboxLMDB()
+		if err := vm.Open(cfg.VMailboxMaps); err != nil {
+			return nil, fmt.Errorf("unable to open virtual mailbox map %s: %w", cfg.VMailboxMaps, err)
+		}
+		storageOpts = append(storageOpts, db.WithVMailbox(vm))
+	}
+
+	storage, err := db.NewStorage(dbCfg, storageOpts...)
+	if err != nil {
+		if vm != nil {
+			_ = vm.Close()
+		}
+		return nil, fmt.Errorf("unable to initialize storage: %w", err)
+	}
+
+	authenticator, err := auth.NewAuthenticator(dbCfg, cfg.WebSessionExpireTime)
+	if err != nil {
+		if vm != nil {
+			_ = vm.Close()
+		}
+		return nil, fmt.Errorf("unable to initialize authenticator: %w", err)
+	}
+
+	mailScanner, err := scanner.NewMailScanner(storage, cfg.AttachmentsPath)
+	if err != nil {
+		if vm != nil {
+			_ = vm.Close()
+		}
+		return nil, fmt.Errorf("unable to initialize mail scanner: %w", err)
+	}
+
+	saslService := sasl.NewSaslServerWithAuth(authenticator, "127.0.0.1:"+cfg.SASLPort)
+
+	e := &GostfixEngine{}
+	if vm != nil {
+		e.cleanup = func() { _ = vm.Close() }
+	}
+
+	webServer, err := web.NewServerWithDeps(web.ServerDeps{
+		Config:        cfg,
+		Storage:       storage,
+		Authenticator: authenticator,
+		Scanner:       mailScanner,
+		Watcher:       e,
+		TemplatesDir:  "data/templates",
+		StaticDir:     "data",
+	})
+	if err != nil {
+		if vm != nil {
+			_ = vm.Close()
+		}
+		return nil, fmt.Errorf("unable to initialize web server: %w", err)
+	}
+
+	e.services = []service.NanoService{saslService, mailScanner, webServer}
+	e.stats = make([]*service.NanoServiceStats, len(e.services))
+	for i, s := range e.services {
+		e.stats[i] = &service.NanoServiceStats{
+			Name:   s.ServiceName(),
+			Status: service.NanoServiceStatus_NanoServiceStopped,
+		}
+	}
+	return e, nil
+}
+
+// Run starts all services and blocks until a SIGINT/SIGTERM is received.
+func (e *GostfixEngine) Run() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	done := make(chan bool, 1)
+	defer signal.Stop(sigs)
+
+	stopCh := make(chan struct{})
 	go func() {
 		sig := <-sigs
 		log.Printf("Exit by signal %v", sig)
-		done <- true
+		close(stopCh)
 	}()
 
-	log.Printf("Server is running succesfully")
-	<-done
+	e.RunUntil(stopCh)
+}
+
+// RunUntil starts all services and shuts them down cleanly when stopCh is closed.
+func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
+	var wg sync.WaitGroup
+	for i, s := range e.services {
+		wg.Add(1)
+		go func(idx int, svc service.NanoService) {
+			defer wg.Done()
+			e.setServiceStatus(idx, svc.ServiceName(), service.NanoServiceStatus_NanoServiceRunning, "")
+			log.Printf("Running %s", svc.ServiceName())
+			svc.Run()
+			errMsg := svc.Error()
+			status := service.NanoServiceStatus_NanoServiceStopped
+			if errMsg != "" {
+				status = service.NanoServiceStatus_NanoServiceError
+			}
+			e.setServiceStatus(idx, svc.ServiceName(), status, errMsg)
+			log.Printf("%s is stopped", svc.ServiceName())
+		}(i, s)
+	}
+
+	log.Printf("Server is running successfully")
+	<-stopCh
 
 	log.Printf("Server is stopping")
-	for i, s := range e.services {
-		if e.stats[i] != nil && e.stats[i].Status == service.NanoServiceStatus_NanoServiceRunning {
-			e.stats[i] = &service.NanoServiceStats{}
-			s.Stop()
-		}
+	for _, s := range e.services {
+		s.Stop()
+	}
+	wg.Wait()
+	if e.cleanup != nil {
+		e.cleanup()
 	}
 	log.Printf("Server shutdown")
 }
 
+func (e *GostfixEngine) setServiceStatus(idx int, name string, status service.NanoServiceStatus, errMsg string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if idx >= 0 && idx < len(e.stats) {
+		e.stats[idx] = &service.NanoServiceStats{
+			Name:   name,
+			Status: status,
+			Error:  errMsg,
+		}
+	}
+}
+
 func (e *GostfixEngine) ReadStats() []*service.NanoServiceStats {
-	return e.stats
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	result := make([]*service.NanoServiceStats, len(e.stats))
+	for i, st := range e.stats {
+		if st != nil {
+			result[i] = &service.NanoServiceStats{
+				Name:   st.Name,
+				Status: st.Status,
+				Error:  st.Error,
+				UpTime: st.UpTime,
+			}
+		}
+	}
+	return result
 }
 
 func main() {
-	defer profile.Start().Stop()
-	engine := NewGostfixEngine()
+	enableProfile := flag.Bool("profile", false, "enable CPU profiling")
+	flag.Parse()
+
+	if *enableProfile {
+		defer profile.Start().Stop()
+	}
+
+	engine, err := NewGostfixEngine()
+	if err != nil {
+		log.Fatalf("Unable to initialize gostfix engine: %v", err)
+	}
 	engine.Run()
 }

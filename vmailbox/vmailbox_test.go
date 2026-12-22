@@ -22,76 +22,29 @@
  * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
+
 package vmailbox
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"reflect"
+	"path/filepath"
+	"slices"
 	"testing"
-
-	"github.com/PowerDNS/lmdb-go/lmdb"
 )
 
 const LMDBDriverName = "LMDB"
 
-// Debug method for internal testing
-func (v *vMailboxLMDB) readAll() ([]string, error) {
-	if v.env == nil {
-		return nil, errors.New("environment is not initialized")
-	}
-
-	var result []string
-	err := v.env.View(func(txn *lmdb.Txn) (err error) {
-		cur, err := txn.OpenCursor(v.dbi)
-		if err != nil {
-			return err
-		}
-		defer cur.Close()
-
-		for {
-			k, _, err := cur.Get(nil, nil, lmdb.Next)
-			if lmdb.IsNotFound(err) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			result = append(result, string(k))
-		}
-	})
-
-	return result, err
-}
-
 func compareData(v VMailboxUtil, expectedData []string) error {
-	l := v.(*vMailboxLMDB)
-	if l != nil {
-		data, err := l.readAll()
-		if err != nil {
-			errStr := fmt.Sprintf("Failed to read data, %v", err)
-			return errors.New(errStr)
-		}
-
-		if data == nil {
-			data = []string{}
-		}
-
-		if expectedData == nil {
-			expectedData = []string{}
-		}
-
-		if !reflect.DeepEqual(data, expectedData) {
-			errStr := fmt.Sprintf("TestAdd expected: %v, actual: %v are not equal",
-				expectedData, data)
-			return errors.New(errStr)
-		}
-		return nil
+	data, err := v.ReadAll()
+	if err != nil {
+		return fmt.Errorf("failed to read data: %w", err)
 	}
-
-	return errors.New("Unknown implementation")
+	if !slices.Equal(data, expectedData) {
+		return fmt.Errorf("expected: %v, actual: %v", expectedData, data)
+	}
+	return nil
 }
 
 func copyFile(from, to string) error {
@@ -99,265 +52,190 @@ func copyFile(from, to string) error {
 	if err != nil {
 		return err
 	}
-
 	defer fileFrom.Close()
 
 	fileTo, err := os.Create(to)
 	if err != nil {
 		return err
 	}
-
 	defer fileTo.Close()
 
-	buf := make([]byte, 1024*1024*1024)
-	for {
-		n, err := fileFrom.Read(buf)
-		if err != nil && err != io.EOF {
-			return err
-		}
-		if n == 0 {
-			break
-		}
-
-		if _, err := fileTo.Write(buf[:n]); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	_, err = io.Copy(fileTo, fileFrom)
+	return err
 }
 
-func copyReferenceData(v VMailboxUtil, testFile string) error {
+func copyReferenceData(t *testing.T, v VMailboxUtil, testFile string) {
+	t.Helper()
 	testFileInitial := "testdata/testreference.lmdb"
 
 	if err := v.Open(testFileInitial); err != nil {
-		return err
+		t.Fatalf("Open reference failed: %v", err)
 	}
-	defer v.Close()
-
 	if err := compareData(v, []string{"test1", "test2", "test3"}); err != nil {
-		return err
+		_ = v.Close()
+		t.Fatalf("reference data mismatch: %v", err)
+	}
+	if err := v.Close(); err != nil {
+		t.Fatalf("Close reference failed: %v", err)
 	}
 
 	if err := copyFile(testFileInitial, testFile); err != nil {
-		return err
+		t.Fatalf("copyFile failed: %v", err)
 	}
-	return nil
 }
 
 func TestOpen(t *testing.T) {
-	testOpen(t, NewVMailboxLMDB(), LMDBDriverName)
-}
-
-func testOpen(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testopen.lmdb"
-	if _, err := os.Stat(testFile); err == nil {
-		os.Remove(testFile)
-	}
+	v := NewVMailboxLMDB()
+	testFile := filepath.Join(t.TempDir(), "testopen.lmdb")
 
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("%s: Open(%s) failed: %v", LMDBDriverName, testFile, err)
 	}
 	defer v.Close()
 
-	if _, err := os.Stat(testFile); err == nil {
-		defer os.Remove(testFile)
-	} else {
-		t.Fatalf(`%s: Failed, resulting file %s do not exist %v`, driverName, testFile, err)
-	}
-}
-func TestOpenExisting(t *testing.T) {
-	testOpenExisting(t, NewVMailboxLMDB(), LMDBDriverName)
-}
-
-func testOpenExisting(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testopenexising.lmdb"
 	if _, err := os.Stat(testFile); err != nil {
-		t.Fatalf("%s: Missing test data file %v", driverName, testFile)
+		t.Fatalf("%s: resulting file %s does not exist: %v", LMDBDriverName, testFile, err)
+	}
+}
+
+func TestOpenExisting(t *testing.T) {
+	v := NewVMailboxLMDB()
+	testFile := filepath.Join(t.TempDir(), "existing.lmdb")
+	if err := copyFile("testdata/testopenexising.lmdb", testFile); err != nil {
+		t.Fatalf("copyFile failed: %v", err)
 	}
 
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("%s: Open(%s) failed: %v", LMDBDriverName, testFile, err)
 	}
 	defer v.Close()
 }
+
 func TestAdd(t *testing.T) {
-	testAdd(t, NewVMailboxLMDB(), LMDBDriverName)
-}
-
-func testAdd(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testadd.lmdb"
-
-	if _, err := os.Stat(testFile); err == nil {
-		os.Remove(testFile)
-	}
-
+	v := NewVMailboxLMDB()
+	testFile := filepath.Join(t.TempDir(), "testadd.lmdb")
 	testData := []string{"test3", "test1", "test2", "test2"}
 
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("%s: Open(%s) failed: %v", LMDBDriverName, testFile, err)
 	}
 	defer v.Close()
 
 	for _, data := range testData {
 		if err := v.Add(data); err != nil {
-			t.Errorf("%s: Add(%s) failed, %v", driverName, data, err)
+			t.Errorf("%s: Add(%s) failed: %v", LMDBDriverName, data, err)
 		}
 	}
 
 	if err := compareData(v, []string{"test1", "test2", "test3"}); err != nil {
-		t.Errorf("%s: Add failed: %s", driverName, err)
-	}
-
-	if _, err := os.Stat(testFile); err == nil {
-		defer os.Remove(testFile)
-	} else {
-		t.Fatalf(`%s: Failed, resulting file %s do not exist %v`, driverName, testFile, err)
+		t.Errorf("%s: Add failed: %s", LMDBDriverName, err)
 	}
 }
 
 func TestRemove(t *testing.T) {
-	testRemove(t, NewVMailboxLMDB(), LMDBDriverName)
-}
-
-func testRemove(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testremove.lmdb"
-
-	if err := copyReferenceData(v, testFile); err != nil {
-		t.Fatalf("%s: Unable to copy the test data: %s", driverName, err)
-	}
+	v := NewVMailboxLMDB()
+	testFile := filepath.Join(t.TempDir(), "testremove.lmdb")
+	copyReferenceData(t, v, testFile)
 
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("%s: Open(%s) failed: %v", LMDBDriverName, testFile, err)
 	}
 	defer v.Close()
 
 	if err := v.Remove("test2"); err != nil {
-		t.Errorf(`%s: Remove("test2") failed, %v`, driverName, err)
+		t.Errorf(`%s: Remove("test2") failed: %v`, LMDBDriverName, err)
 	} else if err := compareData(v, []string{"test1", "test3"}); err != nil {
-		t.Errorf("%s: Remove failed: %s", driverName, err)
+		t.Errorf("%s: Remove failed: %s", LMDBDriverName, err)
 	}
 
 	if err := v.Remove("test2"); err == nil {
-		t.Errorf(`%s: Remove("test2") 2nd time should fail but it didn't`, driverName)
+		t.Errorf(`%s: Remove("test2") 2nd time should fail`, LMDBDriverName)
 	} else if err := compareData(v, []string{"test1", "test3"}); err != nil {
-		t.Errorf("%s: Remove failed: %s", driverName, err)
+		t.Errorf("%s: Remove failed: %s", LMDBDriverName, err)
 	}
 
 	if err := v.Remove("test3"); err != nil {
-		t.Errorf(`%s: Remove("test3") failed, %v`, driverName, err)
+		t.Errorf(`%s: Remove("test3") failed: %v`, LMDBDriverName, err)
 	} else if err := compareData(v, []string{"test1"}); err != nil {
-		t.Errorf("%s: Remove failed: %s", driverName, err)
-	}
-
-	if _, err := os.Stat(testFile); err == nil {
-		defer os.Remove(testFile)
-	} else {
-		t.Errorf(`%s: Failed, resulting file %s do not exist %v`, driverName, testFile, err)
+		t.Errorf("%s: Remove failed: %s", LMDBDriverName, err)
 	}
 }
 
 func TestEnsureConsistency(t *testing.T) {
-	testEnsureConsistency(t, NewVMailboxLMDB(), LMDBDriverName)
-}
-
-func testEnsureConsistency(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testensureconsistency.lmdb"
-
-	if err := copyReferenceData(v, testFile); err != nil {
-		t.Fatalf("%s: Unable to copy the test data: %s", driverName, err)
-	}
+	v := NewVMailboxLMDB()
+	testFile := filepath.Join(t.TempDir(), "testensureconsistency.lmdb")
+	copyReferenceData(t, v, testFile)
 
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("%s: Open(%s) failed: %v", LMDBDriverName, testFile, err)
 	}
 	defer v.Close()
 
-	consistentSet := []string{"test1", "test2", "test3", "test4"}
-	if err := v.EnsureConsistency(consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-	if err := compareData(v, consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-
-	consistentSet = []string{"test1", "test3", "test4"}
-	if err := v.EnsureConsistency(consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-	if err := compareData(v, consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
+	cases := [][]string{
+		{"test1", "test2", "test3", "test4"},
+		{"test1", "test3", "test4"},
+		{"test3", "test6", "test7"},
+		{},
+		nil,
 	}
 
-	consistentSet = []string{"test3", "test6", "test7"}
-	if err := v.EnsureConsistency(consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-	if err := compareData(v, consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-
-	consistentSet = []string{}
-	if err := v.EnsureConsistency(consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-	if err := compareData(v, consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-
-	consistentSet = nil
-	if err := v.EnsureConsistency(consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-	if err := compareData(v, consistentSet); err != nil {
-		t.Errorf("%s: %v", driverName, err)
-	}
-
-	if _, err := os.Stat(testFile); err == nil {
-		defer os.Remove(testFile)
-	} else {
-		t.Errorf(`%s: Failed, resulting file %s do not exist %v`, driverName, testFile, err)
+	for _, consistentSet := range cases {
+		if err := v.EnsureConsistency(consistentSet); err != nil {
+			t.Errorf("%s: EnsureConsistency(%v): %v", LMDBDriverName, consistentSet, err)
+		}
+		if err := compareData(v, consistentSet); err != nil {
+			t.Errorf("%s: %v", LMDBDriverName, err)
+		}
 	}
 }
 
-func TestInvalidOpen(t *testing.T) {
-	testInvalidOpen(t, NewVMailboxLMDB(), "LMDB")
-}
+func TestInvalidOpenAndUninitialized(t *testing.T) {
+	v := NewVMailboxLMDB()
 
-func testInvalidOpen(t *testing.T, v VMailboxUtil, driverName string) {
-	testFile := "testdata/testopenexising.lmdb"
+	// Operations before Open must error
+	if err := v.Add("a@b.com"); err == nil {
+		t.Error("Add before Open should fail")
+	}
+	if err := v.Remove("a@b.com"); err == nil {
+		t.Error("Remove before Open should fail")
+	}
+	if _, err := v.ReadAll(); err == nil {
+		t.Error("ReadAll before Open should fail")
+	}
+	if err := v.EnsureConsistency([]string{"a@b.com"}); err == nil {
+		t.Error("EnsureConsistency before Open should fail")
+	}
+
+	// Failed Open must leave instance clean so subsequent Open succeeds
+	if err := v.Open(filepath.Join(t.TempDir(), "missing-dir", "db.lmdb")); err == nil {
+		t.Fatal("Open in missing directory should fail")
+	}
+
+	testFile := filepath.Join(t.TempDir(), "ok.lmdb")
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("Open after failed Open should succeed: %v", err)
 	}
-	if err := v.Open(testFile); err == nil {
-		t.Fatalf("%s: Open(%s) should fail second time but it didn't", driverName,
-			testFile)
-	}
+	defer v.Close()
 
-	testFile = "testdata/testopen.lmdb"
 	if err := v.Open(testFile); err == nil {
-		t.Fatalf("%s: Open(%s) should fail time but it didn't", driverName, testFile)
+		t.Fatalf("Open(%s) should fail second time", testFile)
 	}
 }
 
 func TestInvalidClose(t *testing.T) {
-	testInvalidClose(t, NewVMailboxLMDB(), "LMDB")
-}
-
-func testInvalidClose(t *testing.T, v VMailboxUtil, driverName string) {
+	v := NewVMailboxLMDB()
 	if err := v.Close(); err == nil {
-		t.Fatalf("%s: Close should fail, but it didn't", driverName)
+		t.Fatal("Close before Open should fail")
 	}
 
-	testFile := "testdata/testopenexising.lmdb"
+	testFile := filepath.Join(t.TempDir(), "close.lmdb")
 	if err := v.Open(testFile); err != nil {
-		t.Fatalf("%s: Open(%s) failed, %v", driverName, testFile, err)
+		t.Fatalf("Open(%s) failed: %v", testFile, err)
 	}
 	if err := v.Close(); err != nil {
-		t.Fatalf("%s: Close failed, %v", driverName, err)
+		t.Fatalf("Close failed: %v", err)
 	}
-
 	if err := v.Close(); err == nil {
-		t.Fatalf("%s: Close should fail second time, but it didn't", driverName)
+		t.Fatal("Close should fail second time")
 	}
 }

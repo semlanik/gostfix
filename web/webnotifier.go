@@ -32,18 +32,28 @@ import (
 	"net/http"
 	"sync"
 
-	"git.semlanik.org/semlanik/gostfix/common"
+	"gostfix/common"
+
 	"github.com/gorilla/websocket"
 )
 
 type webNotification struct {
-	Type string      `json:"type"`
-	Data interface{} `json:"data"`
+	Type string `json:"type"`
+	Data any    `json:"data"`
 }
 
 type websocketChannel struct {
 	connection *websocket.Conn
-	channel    chan interface{}
+	channel    chan any
+	done       chan struct{}
+	closeOnce  sync.Once
+}
+
+func (c *websocketChannel) close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.connection.Close()
+	})
 }
 
 type webNotifier struct {
@@ -58,17 +68,24 @@ func NewWebNotifier() *webNotifier {
 	}
 }
 
-func (wn *webNotifier) NotifyMaiboxUpdate(email string, stats []common.FolderStat) {
+func (wn *webNotifier) NotifyMaiboxUpdate(email string, stats []*common.FolderStat) {
 	if channel, ok := wn.getNotifier(email); ok {
-		channel.channel <- stats
+		select {
+		case channel.channel <- stats:
+		case <-channel.done:
+		default:
+		}
 	}
 }
 
 func (wn *webNotifier) NotifyNewMail(email string, m common.MailMetadata) {
 	if channel, ok := wn.getNotifier(email); ok {
-		channel.channel <- &m
+		select {
+		case channel.channel <- &m:
+		case <-channel.done:
+		default:
+		}
 	}
-	//TODO: this functionality needs JS support to create new mails from templates
 }
 
 var upgrader = websocket.Upgrader{
@@ -81,59 +98,80 @@ func (wn *webNotifier) handleNotifierRequest(w http.ResponseWriter, r *http.Requ
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("Could not upgrade websocket %s\n", err)
-		http.Error(w, "Could not open websocket connection", http.StatusBadRequest)
 		return
 	}
 
 	c := &websocketChannel{
 		connection: conn,
-		channel:    make(chan interface{}, 10),
+		channel:    make(chan any, 10),
+		done:       make(chan struct{}),
 	}
 	wn.addNotifier(email, c)
 
 	conn.SetCloseHandler(func(code int, text string) error {
 		fmt.Printf("Web socket session end %s\n", email)
 		wn.removeNotifier(email)
-		conn.Close()
+		c.close()
 		return nil
 	})
 
-	go wn.handleNotifications(c)
+	// Read loop so control/close frames from client are processed.
+	go func() {
+		defer func() {
+			wn.removeNotifier(email)
+			c.close()
+		}()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	go wn.handleNotifications(email, c)
 }
 
-func (wn *webNotifier) handleNotifications(c *websocketChannel) {
+func (wn *webNotifier) handleNotifications(email string, c *websocketChannel) {
+	defer func() {
+		wn.removeNotifier(email)
+		c.close()
+	}()
+
 	for {
 		select {
+		case <-c.done:
+			return
 		case data := <-c.channel:
-			var err error = nil
+			var err error
 			var out []byte
-			if newMail, ok := data.(*common.MailMetadata); ok {
+			switch payload := data.(type) {
+			case *common.MailMetadata:
 				out, err = json.Marshal(&webNotification{
 					Type: "mail",
 					Data: &struct {
 						Folder string `json:"folder"`
 						HTML   string `json:"html"`
 					}{
-						Folder: newMail.Folder,
-						HTML:   wn.server.templater.ExecuteMailList([]*common.MailMetadata{newMail}),
+						Folder: payload.Folder,
+						HTML:   wn.server.templater.ExecuteMailList([]*common.MailMetadata{payload}),
 					},
 				})
-
-			} else if stats, ok := data.([]common.FolderStat); ok {
+			case []*common.FolderStat:
 				out, err = json.Marshal(&webNotification{
 					Type: "stats",
-					Data: stats,
+					Data: payload,
 				})
+			default:
+				continue
 			}
 
 			if err != nil {
 				log.Printf("Unable to marshal notification data %v\n", err)
-			} else {
-				err = c.connection.WriteMessage(websocket.TextMessage, out)
-				if err != nil {
-					log.Println(err.Error())
-					return
-				}
+				continue
+			}
+			if err = c.connection.WriteMessage(websocket.TextMessage, out); err != nil {
+				log.Println(err.Error())
+				return
 			}
 		}
 	}

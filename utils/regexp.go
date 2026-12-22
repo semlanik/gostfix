@@ -1,4 +1,3 @@
-
 /*
  * MIT License
  *
@@ -27,44 +26,27 @@
 package utils
 
 import (
-	"log"
 	"regexp"
 	"sync"
 )
 
 const (
-	NewMailIndicator    = "^(From\\s).*"
-	HeaderRegExp        = "^([\x21-\x7E^:]+):(.*)"
-	FoldingRegExp       = "^\\s+(.*)"
-	BoundaryStartRegExp = "^--(.*)"
-	BoundaryEndRegExp   = "^--(.*)--$"
-	BoundaryRegExp      = "boundary=\"(.*)\""
-	FullNameRegExp      = "^[\\w]+[\\w ]*$"
-	EncodedStringRegExp = "=\\?.+\\?="
+	NewMailIndicator    = `^(From\s).*`
+	HeaderRegExp        = `^([\x21-\x39\x3b-\x7E]+):(.*)`
+	FoldingRegExp       = `^\s+(.*)`
+	BoundaryStartRegExp = `^--(.*)`
+	BoundaryEndRegExp   = `^--(.*)--$`
+	BoundaryRegExp      = `boundary="([^"]*)"`
+	FullNameRegExp      = `^[\w]+[\w ]*$`
+	EncodedStringRegExp = `=\?[^?\s]+\?[bBqQ]\?[^?\s]*\?=`
 )
 
 const (
-	DomainRegExp = "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]"
-	EmailRegExp  = "(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|\"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*\")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\\[(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\\])"
+	DomainRegExp = `^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`
+	EmailRegExp  = `^(?:[a-z0-9!#$%&'*+/=?^_` + "`" + `{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_` + "`" + `{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$`
 )
 
-type RegExpUtils regExpUtils
-
-var (
-	once     sync.Once
-	instance *regExpUtils
-)
-
-func RegExpUtilsInstance() *RegExpUtils {
-
-	once.Do(func() {
-		instance, _ = newRegExpUtils()
-	})
-
-	return (*RegExpUtils)(instance)
-}
-
-type regExpUtils struct {
+type RegExpUtils struct {
 	MailIndicator       *regexp.Regexp
 	DomainChecker       *regexp.Regexp
 	EmailChecker        *regexp.Regexp
@@ -77,79 +59,25 @@ type regExpUtils struct {
 	EncodedStringFinder *regexp.Regexp
 }
 
-func newRegExpUtils() (*regExpUtils, error) {
-	mailIndicator, err := regexp.Compile(NewMailIndicator)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
+var (
+	regExpOnce     sync.Once
+	regExpInstance *RegExpUtils
+)
 
-	headerFinder, err := regexp.Compile(HeaderRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	foldingFinder, err := regexp.Compile(FoldingRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	boundaryStartFinder, err := regexp.Compile(BoundaryStartRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	boundaryEndFinder, err := regexp.Compile(BoundaryEndRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	boundaryFinder, err := regexp.Compile(BoundaryRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	domainChecker, err := regexp.Compile(DomainRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	emailChecker, err := regexp.Compile(EmailRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	fullNameChecker, err := regexp.Compile(FullNameRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	encodedString, err := regexp.Compile(EncodedStringRegExp)
-	if err != nil {
-		log.Fatalf("Invalid regexp %s\n", err)
-		return nil, err
-	}
-
-	ru := &regExpUtils{
-		MailIndicator:       mailIndicator,
-		EmailChecker:        emailChecker,
-		HeaderFinder:        headerFinder,
-		FoldingFinder:       foldingFinder,
-		BoundaryStartFinder: boundaryStartFinder,
-		BoundaryEndFinder:   boundaryEndFinder,
-		BoundaryFinder:      boundaryFinder,
-		DomainChecker:       domainChecker,
-		FullNameChecker:     fullNameChecker,
-		EncodedStringFinder: encodedString,
-	}
-
-	return ru, nil
+func RegExpUtilsInstance() *RegExpUtils {
+	regExpOnce.Do(func() {
+		regExpInstance = &RegExpUtils{
+			MailIndicator:       regexp.MustCompile(NewMailIndicator),
+			HeaderFinder:        regexp.MustCompile(HeaderRegExp),
+			FoldingFinder:       regexp.MustCompile(FoldingRegExp),
+			BoundaryStartFinder: regexp.MustCompile(BoundaryStartRegExp),
+			BoundaryEndFinder:   regexp.MustCompile(BoundaryEndRegExp),
+			BoundaryFinder:      regexp.MustCompile(BoundaryRegExp),
+			DomainChecker:       regexp.MustCompile(DomainRegExp),
+			EmailChecker:        regexp.MustCompile(EmailRegExp),
+			FullNameChecker:     regexp.MustCompile(FullNameRegExp),
+			EncodedStringFinder: regexp.MustCompile(EncodedStringRegExp),
+		}
+	})
+	return regExpInstance
 }

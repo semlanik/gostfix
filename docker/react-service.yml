@@ -1,0 +1,14 @@
+version: "3.9"
+services:
+  react-service:
+    image: nginx:alpine
+    volumes:
+      - type: bind
+        source: ${OHOME_DATA_DIR}/nginx/nginx.conf
+        target: /etc/nginx/conf.d/default.conf
+      - type: bind
+        source: ${OHOME_DATA_DIR}/WebUI/build
+        target: /app/bin
+    ports:
+      - 80:80
+      - 443:443

@@ -26,34 +26,35 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"strings"
 	"sync"
 	"time"
 
-	utils "git.semlanik.org/semlanik/gostfix/utils"
+	"gostfix/utils"
+
 	ini "gopkg.in/go-ini/ini.v1"
 )
 
-const configPath = "data/main.ini"
-
 const (
-	KeyWebPort              = "web_port"
-	KeySASLPort             = "sasl_port"
-	KeyPostfixConfig        = "postfix_config"
-	KeyMongoAddress         = "mongo_address"
-	KeyMongoUser            = "mongo_user"
-	KeyMongoPassword        = "mongo_password"
-	KeyAttachmentsPath      = "attachments_path"
-	KeyAttachmentsUser      = "attachments_user"
-	KeyAttachmentsPassword  = "attachments_password"
-	KeyRegistrationEnabled  = "registration_enabled"
+	defaultConfigPath        = "data/main.ini"
+	defaultServiceConfigPath = "data/gostfix.json"
 )
 
 const (
-	SetupSection            = "intial_setup"
-	SetupKeyEnabled         = "enabled"
-	SetupKeyPassword        = "password"
+	KeyWebPort             = "web_port"
+	KeySASLPort            = "sasl_port"
+	KeyPostfixConfig       = "postfix_config"
+	KeyServiceConfig       = "service_config"
+	KeyAttachmentsPath     = "attachments_path"
+	KeyRegistrationEnabled = "registration_enabled"
+)
+
+const (
+	SetupSection     = "intial_setup"
+	SetupKeyEnabled  = "enabled"
+	SetupKeyPassword = "password"
 )
 
 const (
@@ -68,32 +69,15 @@ const (
 	PostfixKeyVirtualMailboxDomains = "virtual_mailbox_domains"
 )
 
-type GostfixConfig gostfixConfig
-
-var (
-	once     sync.Once
-	instance *gostfixConfig
-)
-
-func ConfigInstance() *GostfixConfig {
-
-	once.Do(func() {
-		instance, _ = newConfig()
-	})
-
-	return (*GostfixConfig)(instance)
-}
-
-type gostfixConfig struct {
+// GostfixConfig holds the runtime configuration loaded from main.ini and Postfix main.cf.
+type GostfixConfig struct {
 	WebPort              string
 	SASLPort             string
 	MyDomain             string
 	VMailboxMaps         string
 	VMailboxBase         string
 	VMailboxDomains      []string
-	MongoUser            string
-	MongoPassword        string
-	MongoAddress         string
+	ServiceConfigPath    string
 	AttachmentsPath      string
 	RegistrationEnabled  bool
 	WebSessionExpireTime time.Duration
@@ -101,11 +85,45 @@ type gostfixConfig struct {
 	SetupPassword        string
 }
 
-func newConfig() (config *gostfixConfig, err error) {
-	cfg, err := ini.Load(configPath)
+var (
+	instanceMu sync.RWMutex
+	instance   *GostfixConfig
+)
+
+// ConfigInstance returns the global GostfixConfig singleton, loading it from
+// data/main.ini on first access.
+func ConfigInstance() *GostfixConfig {
+	instanceMu.RLock()
+	cfg := instance
+	instanceMu.RUnlock()
+	if cfg != nil {
+		return cfg
+	}
+
+	instanceMu.Lock()
+	defer instanceMu.Unlock()
+	if instance == nil {
+		loaded, err := LoadConfig(defaultConfigPath)
+		if err != nil {
+			log.Fatalf("Unable to load config %s: %v", defaultConfigPath, err)
+		}
+		instance = loaded
+	}
+	return instance
+}
+
+// SetConfigInstance overrides the global GostfixConfig singleton (useful for tests or custom config paths).
+func SetConfigInstance(cfg *GostfixConfig) {
+	instanceMu.Lock()
+	defer instanceMu.Unlock()
+	instance = cfg
+}
+
+// LoadConfig parses a gostfix INI configuration file and the referenced Postfix main.cf.
+func LoadConfig(path string) (*GostfixConfig, error) {
+	cfg, err := ini.Load(path)
 	if err != nil {
-		log.Fatalf("Unable to load %s\n", configPath)
-		return
+		return nil, fmt.Errorf("unable to load %s: %w", path, err)
 	}
 
 	webPort := cfg.Section("").Key(KeyWebPort).String()
@@ -113,83 +131,83 @@ func newConfig() (config *gostfixConfig, err error) {
 		log.Printf("Web server port is not specified in configuration file, use default 65200")
 		webPort = "65200"
 	}
-	
+
 	initialSetup, _ := cfg.Section(SetupSection).Key(SetupKeyEnabled).Bool()
 	initialPassword := cfg.Section(SetupSection).Key(SetupKeyPassword).String()
-	if initialSetup {
-		if len(initialPassword) < 8 {
-			log.Fatalf("Initial setup requires a temporary master password in the configuration file. The minimum lenght is 8 symbols.")
-			return
-		}
+	if initialSetup && len(initialPassword) < 8 {
+		return nil, fmt.Errorf("initial setup requires a temporary master password of at least 8 characters")
 	}
 
 	postfixConfigPath := cfg.Section("").Key(KeyPostfixConfig).String()
 	if !utils.FileExists(postfixConfigPath) {
-		log.Fatalf("Unable to find postfix config %s\n", postfixConfigPath)
-		return
+		return nil, fmt.Errorf("unable to find postfix config %s", postfixConfigPath)
 	}
 
 	postfixCfg, err := ini.Load(postfixConfigPath)
-
 	if err != nil {
-		log.Fatalf("Unable to load %s: %s\n", postfixConfigPath, err)
-		return
-	}
-
-	baseDir := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxBase).String()
-
-	if !utils.DirectoryExists(baseDir) {
-		log.Fatalf("Base dir %s doesn't exist, postfix is not configured proper way, check %s in %s\n", baseDir, PostfixKeyVirtualMailboxBase, postfixConfigPath)
-		return
+		return nil, fmt.Errorf("unable to load %s: %w", postfixConfigPath, err)
 	}
 
 	maps := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxMaps).String()
-	mapsList := strings.Split(maps, ":")
-
-	if len(mapsList) != 2 || mapsList[0] != "hash" {
-		log.Fatalf("%s is not set proper way in %s. Should be hash:<path/to/virtualmailbox/map>, but %s provided\n", PostfixKeyVirtualMailboxMaps, postfixConfigPath, maps)
-		return
+	mapType, mapPath, ok := strings.Cut(maps, ":")
+	if !ok || (mapType != "lmdb" && mapType != "hash") || mapPath == "" {
+		return nil, fmt.Errorf("%s is not set properly in %s: expected lmdb:<path> or hash:<path>, got %q", PostfixKeyVirtualMailboxMaps, postfixConfigPath, maps)
 	}
 
-	if !utils.FileExists(mapsList[1] + ".db") {
-		log.Fatalf("Virtual mailbox map %s doesn't exist, postfix is not configured proper way, check %s in %s\n", mapsList[1], PostfixKeyVirtualMailboxMaps, postfixConfigPath)
-		return
+	var resolvedMapPath string
+	switch mapType {
+	case "lmdb":
+		if strings.HasSuffix(mapPath, ".lmdb") {
+			resolvedMapPath = mapPath
+		} else {
+			resolvedMapPath = mapPath + ".lmdb"
+		}
+	case "hash":
+		if strings.HasSuffix(mapPath, ".db") {
+			resolvedMapPath = mapPath
+		} else {
+			resolvedMapPath = mapPath + ".db"
+		}
+	}
+
+	if !utils.FileExists(resolvedMapPath) {
+		return nil, fmt.Errorf("virtual mailbox map %s does not exist, check %s in %s", resolvedMapPath, PostfixKeyVirtualMailboxMaps, postfixConfigPath)
+	}
+
+	baseDir := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxBase).String()
+	if baseDir != "" {
+		if !utils.DirectoryExists(baseDir) {
+			return nil, fmt.Errorf("base dir %s does not exist, check %s in %s", baseDir, PostfixKeyVirtualMailboxBase, postfixConfigPath)
+		}
+	} else if mapType == "hash" {
+		return nil, fmt.Errorf("base dir is empty, check %s in %s", PostfixKeyVirtualMailboxBase, postfixConfigPath)
 	}
 
 	domains := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxDomains).String()
-	domainsList := strings.Split(domains, " ")
 	var validDomains []string
-	for _, domain := range domainsList {
+	for _, domain := range strings.Fields(domains) {
 		if utils.RegExpUtilsInstance().DomainChecker.MatchString(domain) {
 			validDomains = append(validDomains, domain)
 		}
 	}
 
-	if len(validDomains) <= 0 {
-		log.Fatalf("Virtual mailbox domains %s are not configured proper way, check %s in %s\n", domains, PostfixKeyVirtualMailboxDomains, postfixConfigPath)
-		return
+	if len(validDomains) == 0 {
+		return nil, fmt.Errorf("virtual mailbox domains %q are not configured properly, check %s in %s", domains, PostfixKeyVirtualMailboxDomains, postfixConfigPath)
 	}
 
 	myDomain := postfixCfg.Section("").Key(PostfixKeyMyDomain).String()
-
-	if len(myDomain) <= 0 {
+	if myDomain == "" {
 		myDomain = "localhost"
 	}
 
-	mongoUser := cfg.Section("").Key(KeyMongoUser).String()
-
-	mongoPassword := cfg.Section("").Key(KeyMongoPassword).String()
-
-	mongoAddress := cfg.Section("").Key(KeyMongoAddress).String()
-
-	if mongoAddress == "" {
-		mongoAddress = "localhost:27017"
-	}
-
 	attachmentsPath := cfg.Section("").Key(KeyAttachmentsPath).String()
-
 	if attachmentsPath == "" {
 		attachmentsPath = "attachments"
+	}
+
+	serviceConfigPath := cfg.Section("").Key(KeyServiceConfig).String()
+	if serviceConfigPath == "" {
+		serviceConfigPath = defaultServiceConfigPath
 	}
 
 	registrationEnabled := cfg.Section("").Key(KeyRegistrationEnabled).String()
@@ -202,25 +220,22 @@ func newConfig() (config *gostfixConfig, err error) {
 
 	webSessionExpireTime, err := time.ParseDuration(cfg.Section(WebSection).Key(WebKeySessionExpireTime).String())
 	if err != nil {
-		webSessionExpireTime = time.Hour * 24
-		log.Printf("Unable to read web session expire time. 24h by default.");
+		webSessionExpireTime = 24 * time.Hour
+		log.Printf("Unable to read web session expire time. 24h by default.")
 	}
 
-	config = &gostfixConfig{
+	return &GostfixConfig{
 		WebPort:              webPort,
 		SASLPort:             saslPort,
 		MyDomain:             myDomain,
 		VMailboxBase:         baseDir,
-		VMailboxMaps:         mapsList[1] + ".db",
+		VMailboxMaps:         resolvedMapPath,
 		VMailboxDomains:      validDomains,
-		MongoUser:            mongoUser,
-		MongoPassword:        mongoPassword,
-		MongoAddress:         mongoAddress,
+		ServiceConfigPath:    serviceConfigPath,
 		AttachmentsPath:      attachmentsPath,
 		RegistrationEnabled:  registrationEnabled == "true",
-		WebSessionExpireTime: webSessionExpireTime * 1000,
+		WebSessionExpireTime: webSessionExpireTime,
 		SetupEnabled:         initialSetup,
 		SetupPassword:        initialPassword,
-	}
-	return
+	}, nil
 }

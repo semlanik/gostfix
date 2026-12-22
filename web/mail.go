@@ -32,14 +32,15 @@ import (
 	"net/http"
 	"strings"
 
-	"git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/utils"
+	"gostfix/common"
+	"gostfix/utils"
 )
 
 func (s *Server) handleMailRequest(w http.ResponseWriter, r *http.Request, user, mailId string) {
 	if user == "" {
 		log.Printf("User could not be empty. Invalid usage of handleMailRequest")
-		panic(nil)
+		s.error(http.StatusUnauthorized, "Unauthorized", w)
+		return
 	}
 
 	if mailId == "" {
@@ -48,11 +49,11 @@ func (s *Server) handleMailRequest(w http.ResponseWriter, r *http.Request, user,
 	}
 
 	switch r.Method {
-	case "GET":
+	case http.MethodGet:
 		s.handleMailDetails(w, user, mailId)
-	case "DELETE":
+	case http.MethodDelete:
 		s.handleMailDelete(w, user, mailId)
-	case "PATCH":
+	case http.MethodPatch:
 		s.handleMailUpdate(w, r, user, mailId)
 	}
 }
@@ -66,12 +67,12 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 
 	text := mail.Mail.Body.RichText
 	if text == "" {
-		text = strings.Replace(mail.Mail.Body.PlainText, "\n", "</br>", -1)
+		text = strings.ReplaceAll(mail.Mail.Body.PlainText, "\n", "</br>")
 	} else {
 		utils.SanitizeTags(&text)
 	}
 
-	s.storage.SetRead(user, mailId, true)
+	_ = s.storage.SetRead(user, mailId, true)
 	fmt.Fprint(w, s.templater.ExecuteDetails(&struct {
 		From        string
 		To          string
@@ -89,13 +90,13 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 		MailId:  mailId,
 		Read:    false,
 		Trash: mail.Trash ||
-			mail.Folder == common.Trash, //TODO: Legacy for old databases remove soon
+			mail.Folder == common.Trash, // Legacy for old databases
 		Attachments: mail.Mail.Body.Attachments,
 	}))
 }
 
 func (s *Server) handleMailUpdate(w http.ResponseWriter, r *http.Request, user, mailId string) {
-	updateMap := map[string]interface{}{}
+	updateMap := map[string]any{}
 
 	if r.FormValue("read") == "true" {
 		updateMap["read"] = true
@@ -110,17 +111,17 @@ func (s *Server) handleMailUpdate(w http.ResponseWriter, r *http.Request, user, 
 	}
 
 	if len(updateMap) == 0 {
-		s.error(http.StatusBadRequest, "Unable to proccess mail", w)
+		s.error(http.StatusBadRequest, "Unable to process mail", w)
 		return
 	}
 
 	err := s.storage.UpdateMail(user, mailId, &updateMap)
 	if err != nil {
-		s.error(http.StatusInternalServerError, "Unable to proccess mail", w)
+		s.error(http.StatusInternalServerError, "Unable to process mail", w)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte{})
+	_, _ = w.Write([]byte{})
 }
 
 func (s *Server) handleMailDelete(w http.ResponseWriter, user, mailId string) {

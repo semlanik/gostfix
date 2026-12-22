@@ -31,31 +31,30 @@ import (
 	"log"
 	"net/http"
 
-	"git.semlanik.org/semlanik/gostfix/common"
-	"git.semlanik.org/semlanik/gostfix/config"
-	"git.semlanik.org/semlanik/gostfix/utils"
+	"gostfix/common"
+	"gostfix/utils"
 )
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !config.ConfigInstance().RegistrationEnabled {
+	if !s.activeConfig().RegistrationEnabled {
 		s.error(http.StatusNotImplemented, "Registration is disabled on this server", w)
 		return
 	}
 
-	//Check if user already logged in and entered register page accidently
+	// Check if user already logged in and entered register page accidentally
 	if s.authenticator.Verify(s.extractAuth(w, r)) {
 		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
 		return
 	}
 
 	switch r.Method {
-	case "GET":
+	case http.MethodGet:
 		fmt.Fprint(w, s.templater.ExecuteRegister(&struct {
 			Version string
 			Domain  string
-		}{common.Version, config.ConfigInstance().MyDomain}))
+		}{common.Version, s.activeConfig().MyDomain}))
 		return
-	case "POST":
+	case http.MethodPost:
 		user := r.FormValue("user")
 		password := r.FormValue("password")
 		fullName := r.FormValue("fullName")
@@ -69,7 +68,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 
-				s.scanner.Reconfigure()
+				if s.scanner != nil {
+					s.scanner.Reconfigure()
+				}
 				token, _ := s.authenticator.Login(email, password)
 				s.login(email, token, w, r)
 				return
@@ -82,14 +83,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
-	case "GET":
-		//Check if user already logged in and entered login page accidently
+	case http.MethodGet:
+		// Check if user already logged in and entered login page accidentally
 		if s.authenticator.Verify(s.extractAuth(w, r)) {
 			http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
 			return
 		}
-	case "POST":
-		//Check passed in form login/password pair first
+	case http.MethodPost:
+		// Check passed in form login/password pair first
 		user := r.FormValue("user")
 		password := r.FormValue("password")
 		token, ok := s.authenticator.Login(user, password)
@@ -100,13 +101,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var signupTemplate template.HTML
-	if config.ConfigInstance().RegistrationEnabled {
+	if s.activeConfig().RegistrationEnabled {
 		signupTemplate = template.HTML(s.templater.ExecuteSignup(""))
-	} else {
-		signupTemplate = ""
 	}
 
-	//Otherwise make sure user logged out and show login page
+	// Otherwise make sure user logged out and show login page
 	s.logout(w, r)
 	fmt.Fprint(w, s.templater.ExecuteLogin(&struct {
 		Version string
@@ -122,30 +121,31 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCheckEmail(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil {
 		if ok, _ := s.checkEmail(r.FormValue("user")); ok {
-			w.Write([]byte{0})
+			_, _ = w.Write([]byte{0})
 			return
 		}
 		s.error(http.StatusNotAcceptable, "Email exists", w)
 		return
 	}
 	s.error(http.StatusBadRequest, "Invalid arguments", w)
-	return
 }
 
 func (s *Server) checkEmail(user string) (bool, string) {
-	email := user + "@" + config.ConfigInstance().MyDomain
+	email := user + "@" + s.activeConfig().MyDomain
 	return utils.RegExpUtilsInstance().EmailChecker.MatchString(email) && !s.storage.CheckEmailExists(email), email
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	session, err := s.sessionStore.Get(r, CookieSessionToken)
 	if err == nil {
-		if session.Values["user"] != nil && session.Values["token"] != nil {
-			s.authenticator.Logout(session.Values["user"].(string), session.Values["token"].(string))
+		if user, ok := session.Values["user"].(string); ok && user != "" {
+			if token, ok := session.Values["token"].(string); ok && token != "" {
+				_ = s.authenticator.Logout(user, token)
+			}
 		}
 		session.Values["user"] = ""
 		session.Values["token"] = ""
-		session.Save(r, w)
+		_ = session.Save(r, w)
 	}
 }
 
@@ -153,6 +153,6 @@ func (s *Server) login(user, token string, w http.ResponseWriter, r *http.Reques
 	session, _ := s.sessionStore.Get(r, CookieSessionToken)
 	session.Values["user"] = user
 	session.Values["token"] = token
-	session.Save(r, w)
+	_ = session.Save(r, w)
 	http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
 }

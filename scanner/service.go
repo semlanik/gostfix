@@ -28,7 +28,8 @@ package scanner
 import (
 	"log"
 
-	"git.semlanik.org/semlanik/gostfix/common"
+	"gostfix/common"
+
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -37,12 +38,24 @@ func (ms *MailScanner) ServiceName() string {
 }
 
 func (ms *MailScanner) Run() {
-	ms.reconfigure()
+	defer ms.watcher.Close()
+
+	if err := ms.reconfigure(); err != nil {
+		log.Printf("Mail scanner initial reconfigure failed: %v", err)
+		return
+	}
 
 	for {
 		select {
 		case signal := <-ms.signalChannel:
-			ms.handleSignal(signal)
+			switch signal {
+			case SignalReconfigure:
+				if err := ms.reconfigure(); err != nil {
+					log.Printf("Mail scanner reconfigure failed: %v", err)
+				}
+			case SignalStop:
+				return
+			}
 		case event, ok := <-ms.watcher.Events:
 			if !ok {
 				log.Printf("Unable to read mail watcher event. Mail scanner restart is needed.")
@@ -56,35 +69,42 @@ func (ms *MailScanner) Run() {
 				for k, v := range ms.emailMaps {
 					if v == mailPath {
 						mailbox = k
+						break
 					}
 				}
 
 				if mailbox != "" {
 					mails := ms.readMailFile(mailPath)
 					for _, mail := range mails {
-						ms.storage.SaveMail(mailbox, common.Inbox, mail, false)
+						if err := ms.storage.SaveMail(mailbox, common.Inbox, mail, false); err != nil {
+							log.Printf("Unable to save mail for %s: %v", mailbox, err)
+						}
 					}
 					log.Printf("New email for %s, emails read %d", mailPath, len(mails))
 				} else {
 					log.Printf("Invalid path update triggered: %s", mailPath)
 				}
-
 			}
 		case err, ok := <-ms.watcher.Errors:
 			if !ok {
 				log.Printf("Unable to read mail watcher errors. Mail scanner restart is needed.")
 				return
 			}
+			ms.setError(err)
 			log.Println("Mail watcher error:", err)
 		}
 	}
-	defer ms.watcher.Close()
 }
 
 func (ms *MailScanner) Stop() {
-	ms.signalChannel <- SignalStop
+	select {
+	case ms.signalChannel <- SignalStop:
+	default:
+	}
 }
 
 func (ms *MailScanner) Error() string {
-	return ""
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return ms.lastErr
 }

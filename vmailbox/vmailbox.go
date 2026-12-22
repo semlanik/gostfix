@@ -29,6 +29,7 @@ type VMailboxUtil interface {
 	Open(mailbox string) error
 	Add(email string) error
 	Remove(email string) error
+	ReadAll() ([]string, error)
 	EnsureConsistency(knownEmails []string) error
 	Close() error
 }

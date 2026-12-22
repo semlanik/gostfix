@@ -26,10 +26,11 @@
 package sasl
 
 import (
+	"errors"
 	"log"
 	"net"
 
-	"git.semlanik.org/semlanik/gostfix/config"
+	"gostfix/config"
 )
 
 func (s *SaslServer) ServiceName() string {
@@ -37,30 +38,80 @@ func (s *SaslServer) ServiceName() string {
 }
 
 func (s *SaslServer) Run() {
-	l, err := net.Listen("tcp", "127.0.0.1:"+config.ConfigInstance().SASLPort)
+	addr := s.addr
+	if addr == "" {
+		addr = "127.0.0.1:" + config.ConfigInstance().SASLPort
+	}
+
+	l, err := net.Listen("tcp", addr)
 	if err != nil {
-		log.Fatalf("Coulf not start SASL server: %s\n", err)
+		s.mu.Lock()
+		s.lastErr = err.Error()
+		s.mu.Unlock()
+		log.Printf("Could not start SASL server: %s\n", err)
 		return
 	}
-	defer l.Close()
+
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		_ = l.Close()
+		return
+	}
+	s.listener = l
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.listener = nil
+		s.mu.Unlock()
+		_ = l.Close()
+	}()
 
 	log.Printf("Listen sasl on: %s\n", l.Addr().String())
 
 	for {
 		conn, err := l.Accept()
-		s.cuid++
 		if err != nil {
-			log.Println("Error accepting: ", err.Error())
+			s.mu.Lock()
+			stopped := s.stopped
+			if !stopped && !errors.Is(err, net.ErrClosed) {
+				s.lastErr = err.Error()
+			}
+			s.mu.Unlock()
+			if stopped || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			log.Println("Error accepting:", err.Error())
 			continue
 		}
+		s.cuid.Add(1)
 		go s.handleRequest(conn)
 	}
 }
 
+// Addr returns the bound listener address while running, or empty string if not listening.
+func (s *SaslServer) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil {
+		return ""
+	}
+	return s.listener.Addr().String()
+}
+
 func (s *SaslServer) Stop() {
-	// TODO: Make possible to stop SASL
+	s.mu.Lock()
+	s.stopped = true
+	l := s.listener
+	s.mu.Unlock()
+	if l != nil {
+		_ = l.Close()
+	}
 }
 
 func (s *SaslServer) Error() string {
-	return "" // TODO: return last error in the service
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastErr
 }
