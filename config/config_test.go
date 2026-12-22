@@ -9,6 +9,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -222,5 +223,64 @@ func TestLoadServiceConfigAndGetURI(t *testing.T) {
 	_ = os.WriteFile(badJSON, []byte("{invalid"), 0644)
 	if _, err := LoadServiceConfig(badJSON, nil); err == nil {
 		t.Error("expected error for invalid JSON")
+	}
+}
+
+func TestMailboxModeAndWebTLS(t *testing.T) {
+	dir := t.TempDir()
+	lmdb := filepath.Join(dir, "vmailbox")
+	postfix := filepath.Join(dir, "main.cf")
+	iniPath := filepath.Join(dir, "main.ini")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(lmdb+".lmdb", "")
+	write(postfix, "virtual_mailbox_maps = lmdb:"+lmdb+"\nvirtual_mailbox_domains = example.com\n")
+
+	for _, tc := range []struct {
+		global, web string
+		mode        string
+		ok          bool
+	}{
+		{"", "", MailboxModeMultiple, true},
+		{"mailbox_mode = single\n", "tls_cert = c.pem\ntls_key = k.pem\n", MailboxModeSingle, true},
+		{"mailbox_mode = multiple\n", "", MailboxModeMultiple, true},
+		{"mailbox_mode = many\n", "", "", false},
+		{"", "tls_cert = c.pem\n", "", false},
+	} {
+		write(iniPath, "postfix_config = "+postfix+"\n"+tc.global+"[web]\n"+tc.web)
+		cfg, err := LoadConfig(iniPath)
+		if (err == nil) != tc.ok {
+			t.Errorf("%q %q: err = %v", tc.global, tc.web, err)
+			continue
+		}
+		if tc.ok && cfg.MailboxMode != tc.mode {
+			t.Errorf("%q: mode = %q", tc.global, cfg.MailboxMode)
+		}
+		if tc.ok && tc.web != "" && (cfg.WebTLSCert != "c.pem" || cfg.WebTLSKey != "k.pem") {
+			t.Errorf("unexpected TLS files %q %q", cfg.WebTLSCert, cfg.WebTLSKey)
+		}
+	}
+
+	if mode, err := LoadMailboxMode(filepath.Join(dir, "missing.ini")); err != nil || mode != MailboxModeMultiple {
+		t.Errorf("missing file: %q, %v", mode, err)
+	}
+}
+
+func TestGetURIEscapesCredentials(t *testing.T) {
+	uri := DatabaseConfig{
+		Type: "mongodb", User: "ro:ot", Password: "p@ss/w%rd:?#",
+		Internal: DatabaseServerConfig{Host: "::1", Port: 27017},
+	}.GetURI()
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("%q: %v", uri, err)
+	}
+	password, _ := parsed.User.Password()
+	if parsed.User.Username() != "ro:ot" || password != "p@ss/w%rd:?#" || parsed.Host != "[::1]:27017" {
+		t.Errorf("credentials don't survive the round trip: %q", uri)
 	}
 }

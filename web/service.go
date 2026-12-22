@@ -27,8 +27,12 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"log"
 	"net/http"
+	"os"
+	"sync"
 	"time"
 )
 
@@ -37,11 +41,60 @@ func (s *Server) ServiceName() string {
 }
 
 func (s *Server) Run() {
-	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := s.listenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.mu.Lock()
 		s.lastErr = err.Error()
 		s.mu.Unlock()
 	}
+}
+
+func (s *Server) listenAndServe() error {
+	cfg := s.activeConfig()
+	if cfg.WebTLSCert == "" {
+		return s.httpServer.ListenAndServe()
+	}
+
+	loader := &certLoader{certFile: cfg.WebTLSCert, keyFile: cfg.WebTLSKey}
+	if _, err := loader.getCertificate(nil); err != nil {
+		return err
+	}
+	s.httpServer.TLSConfig = &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: loader.getCertificate,
+	}
+	return s.httpServer.ListenAndServeTLS("", "")
+}
+
+// certLoader serves a certificate from disk and picks up renewed files.
+type certLoader struct {
+	certFile, keyFile string
+
+	mu      sync.Mutex
+	cert    *tls.Certificate
+	modTime time.Time
+}
+
+func (l *certLoader) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	info, err := os.Stat(l.certFile)
+	if err == nil && l.cert != nil && info.ModTime().Equal(l.modTime) {
+		return l.cert, nil
+	}
+	if err == nil {
+		var cert tls.Certificate
+		if cert, err = tls.LoadX509KeyPair(l.certFile, l.keyFile); err == nil {
+			l.cert, l.modTime = &cert, info.ModTime()
+			return l.cert, nil
+		}
+	}
+	if l.cert != nil {
+		// A renewal may be half written, keep the working certificate.
+		log.Printf("Unable to reload TLS certificate: %v", err)
+		return l.cert, nil
+	}
+	return nil, err
 }
 
 func (s *Server) Stop() {

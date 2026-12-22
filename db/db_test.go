@@ -9,6 +9,7 @@
 package db
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,6 +170,23 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		)
 		if err := s.AddEmail("alice@example.com", "not-an-email"); err == nil {
 			mt.Error("AddEmail should reject invalid email format")
+		}
+	})
+
+	mt.Run("AddEmail is refused in single mailbox mode", func(mt *mtest.T) {
+		s := NewStorageForTesting(mt.DB, WithSingleMailbox(true))
+		if err := s.AddEmail("alice@example.com", "info@example.com"); !errors.Is(err, ErrSingleMailbox) {
+			mt.Errorf("AddEmail = %v, want ErrSingleMailbox", err)
+		}
+
+		mt.AddMockResponses(
+			mtest.CreateSuccessResponse(),
+			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
+			mtest.CreateSuccessResponse(),
+		)
+		if err := s.AddUser("alice@example.com", "secret123", ""); err != nil {
+			mt.Errorf("AddUser must still create the main email: %v", err)
 		}
 	})
 

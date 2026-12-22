@@ -13,6 +13,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type fakeManager struct {
@@ -20,6 +22,7 @@ type fakeManager struct {
 	removedUsers  []string
 	addedEmails   [][2]string
 	removedEmails [][2]string
+	fullName      string
 	err           error
 }
 
@@ -28,6 +31,7 @@ func (f *fakeManager) AddUser(user, password, fullName string) error {
 		return f.err
 	}
 	f.addedUsers = append(f.addedUsers, user+":"+password)
+	f.fullName = fullName
 	return nil
 }
 
@@ -47,6 +51,16 @@ func (f *fakeManager) AddEmail(user, email string) error {
 	return nil
 }
 
+func (f *fakeManager) GetEmails(user string) ([]string, error) {
+	var emails []string
+	for _, pair := range f.addedEmails {
+		if pair[0] == user {
+			emails = append(emails, pair[1])
+		}
+	}
+	return emails, nil
+}
+
 func (f *fakeManager) RemoveEmail(user, email string) error {
 	if f.err != nil {
 		return f.err
@@ -60,14 +74,14 @@ func TestRunUserCommands(t *testing.T) {
 	var out bytes.Buffer
 	pw := func() (string, error) { return "secret123", nil }
 
-	if err := run([]string{"user", "add", "alice@example.com"}, mgr, pw, &out); err != nil {
+	if err := run([]string{"user", "add", "alice@example.com"}, mgr, pw, strings.NewReader(""), &out); err != nil {
 		t.Fatalf("user add failed: %v", err)
 	}
 	if len(mgr.addedUsers) != 1 || mgr.addedUsers[0] != "alice@example.com:secret123" {
 		t.Errorf("addedUsers = %v", mgr.addedUsers)
 	}
 
-	if err := run([]string{"user", "rm", "alice@example.com"}, mgr, pw, &out); err != nil {
+	if err := run([]string{"user", "rm", "alice@example.com"}, mgr, pw, strings.NewReader(""), &out); err != nil {
 		t.Fatalf("user rm failed: %v", err)
 	}
 	if len(mgr.removedUsers) != 1 || mgr.removedUsers[0] != "alice@example.com" {
@@ -77,13 +91,13 @@ func TestRunUserCommands(t *testing.T) {
 	// Password read failure
 	if err := run([]string{"user", "add", "bob@example.com"}, mgr, func() (string, error) {
 		return "", errors.New("tty error")
-	}, &out); err == nil {
+	}, strings.NewReader(""), &out); err == nil {
 		t.Error("expected error when password read fails")
 	}
 
 	// Storage error propagation
 	mgr.err = errors.New("db down")
-	if err := run([]string{"user", "rm", "alice@example.com"}, mgr, pw, &out); err == nil {
+	if err := run([]string{"user", "rm", "alice@example.com"}, mgr, pw, strings.NewReader(""), &out); err == nil {
 		t.Error("expected error when storage fails")
 	}
 }
@@ -92,14 +106,14 @@ func TestRunEmailCommands(t *testing.T) {
 	mgr := &fakeManager{}
 	var out bytes.Buffer
 
-	if err := run([]string{"email", "add", "alice@example.com", "alias@example.com"}, mgr, nil, &out); err != nil {
+	if err := run([]string{"email", "add", "alice@example.com", "alias@example.com"}, mgr, nil, strings.NewReader(""), &out); err != nil {
 		t.Fatalf("email add failed: %v", err)
 	}
 	if len(mgr.addedEmails) != 1 || mgr.addedEmails[0] != [2]string{"alice@example.com", "alias@example.com"} {
 		t.Errorf("addedEmails = %v", mgr.addedEmails)
 	}
 
-	if err := run([]string{"email", "rm", "alice@example.com", "alias@example.com"}, mgr, nil, &out); err != nil {
+	if err := run([]string{"email", "rm", "alice@example.com", "alias@example.com"}, mgr, nil, strings.NewReader(""), &out); err != nil {
 		t.Fatalf("email rm failed: %v", err)
 	}
 	if len(mgr.removedEmails) != 1 || mgr.removedEmails[0] != [2]string{"alice@example.com", "alias@example.com"} {
@@ -107,7 +121,7 @@ func TestRunEmailCommands(t *testing.T) {
 	}
 
 	// Missing email argument
-	if err := run([]string{"email", "add", "alice@example.com"}, mgr, nil, &out); err == nil {
+	if err := run([]string{"email", "add", "alice@example.com"}, mgr, nil, strings.NewReader(""), &out); err == nil {
 		t.Error("expected error for missing email arg")
 	}
 }
@@ -122,11 +136,53 @@ func TestRunInvalidArgs(t *testing.T) {
 		{"email", "nope", "x", "y"},
 	} {
 		var out bytes.Buffer
-		if err := run(args, mgr, nil, &out); err == nil {
+		if err := run(args, mgr, nil, strings.NewReader(""), &out); err == nil {
 			t.Errorf("run(%v) should fail", args)
 		}
 		if !strings.Contains(out.String(), "Usage:") {
 			t.Errorf("run(%v) should print usage, got %q", args, out.String())
 		}
+	}
+}
+
+func TestUserAddNonInteractive(t *testing.T) {
+	mgr := &fakeManager{}
+	var out bytes.Buffer
+	args := []string{"user", "add", "alice@example.com", "-full-name", "Alice A", "-password-stdin", "-skip-existing"}
+	if err := run(args, mgr, nil, strings.NewReader("p@ss word\n"), &out); err != nil {
+		t.Fatalf("user add failed: %v", err)
+	}
+	if len(mgr.addedUsers) != 1 || mgr.addedUsers[0] != "alice@example.com:p@ss word" || mgr.fullName != "Alice A" {
+		t.Errorf("addedUsers = %v, fullName = %q", mgr.addedUsers, mgr.fullName)
+	}
+
+	if err := run(args, mgr, nil, strings.NewReader("\n"), &out); err == nil {
+		t.Error("an empty password should be rejected")
+	}
+	if err := run([]string{"user", "add", "a@b.cd", "-nope"}, mgr, nil, strings.NewReader("x\n"), &out); err == nil {
+		t.Error("an unknown flag should be rejected")
+	}
+
+	mgr.err = mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 11000}}}
+	if err := run(args, mgr, nil, strings.NewReader("secret123\n"), &out); err != nil {
+		t.Errorf("-skip-existing should accept an existing user: %v", err)
+	}
+	if err := run(args[:len(args)-1], mgr, nil, strings.NewReader("secret123\n"), &out); err == nil {
+		t.Error("an existing user should be an error without -skip-existing")
+	}
+}
+
+func TestEmailAddSkipExisting(t *testing.T) {
+	mgr := &fakeManager{addedEmails: [][2]string{{"alice@example.com", "info@example.com"}}}
+	var out bytes.Buffer
+	if err := run([]string{"email", "add", "alice@example.com", "info@example.com", "-skip-existing"}, mgr, nil, strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(mgr.addedEmails) != 1 {
+		t.Errorf("an own email was added again: %v", mgr.addedEmails)
+	}
+	mgr.err = errors.New("email exists")
+	if err := run([]string{"email", "add", "bob@example.com", "info@example.com", "-skip-existing"}, mgr, nil, strings.NewReader(""), &out); err == nil {
+		t.Error("an email of another user should be an error")
 	}
 }

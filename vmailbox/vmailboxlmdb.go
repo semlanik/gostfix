@@ -27,11 +27,17 @@ package vmailbox
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/PowerDNS/lmdb-go/lmdb"
+	unix "golang.org/x/sys/unix"
 )
 
+// vMailboxLMDB follows the locking protocol of the Postfix lmdb_table(5): LMDB's
+// own locks are disabled and every transaction holds a whole-file fcntl lock.
+// fcntl locks don't exclude threads of one process, hence the mutex.
 type vMailboxLMDB struct {
+	mu  sync.Mutex
 	dbi lmdb.DBI
 	env *lmdb.Env
 }
@@ -41,6 +47,9 @@ func NewVMailboxLMDB() VMailboxUtil {
 }
 
 func (v *vMailboxLMDB) Open(mailbox string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	if v.env != nil {
 		return errors.New("environment already initialized")
 	}
@@ -50,16 +59,18 @@ func (v *vMailboxLMDB) Open(mailbox string) error {
 		return err
 	}
 
-	if err = env.Open(mailbox, lmdb.NoSubdir, 0644); err != nil {
+	if err = env.Open(mailbox, lmdb.NoSubdir|lmdb.NoLock, 0644); err != nil {
 		_ = env.Close()
 		return err
 	}
 
 	var dbi lmdb.DBI
-	err = env.Update(func(txn *lmdb.Txn) error {
-		var openErr error
-		dbi, openErr = txn.OpenRoot(0)
-		return openErr
+	err = withFileLock(env, unix.F_WRLCK, func() error {
+		return env.Update(func(txn *lmdb.Txn) error {
+			var openErr error
+			dbi, openErr = txn.OpenRoot(0)
+			return openErr
+		})
 	})
 	if err != nil {
 		_ = env.Close()
@@ -72,48 +83,63 @@ func (v *vMailboxLMDB) Open(mailbox string) error {
 }
 
 func (v *vMailboxLMDB) Remove(email string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	if v.env == nil {
 		return errors.New("environment is not initialized")
 	}
 
-	return v.env.Update(func(txn *lmdb.Txn) error {
-		return txn.Del(v.dbi, []byte(email), nil)
+	return withFileLock(v.env, unix.F_WRLCK, func() error {
+		return v.env.Update(func(txn *lmdb.Txn) error {
+			return txn.Del(v.dbi, []byte(email), nil)
+		})
 	})
 }
 
 func (v *vMailboxLMDB) Add(email string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	if v.env == nil {
 		return errors.New("environment is not initialized")
 	}
 
-	return v.env.Update(func(txn *lmdb.Txn) error {
-		return txn.Put(v.dbi, []byte(email), []byte("noop"), 0)
+	return withFileLock(v.env, unix.F_WRLCK, func() error {
+		return v.env.Update(func(txn *lmdb.Txn) error {
+			return txn.Put(v.dbi, []byte(email), []byte("noop"), 0)
+		})
 	})
 }
 
 func (v *vMailboxLMDB) ReadAll() ([]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	if v.env == nil {
 		return nil, errors.New("environment is not initialized")
 	}
 
 	var emails []string
-	err := v.env.View(func(txn *lmdb.Txn) error {
-		cur, err := txn.OpenCursor(v.dbi)
-		if err != nil {
-			return err
-		}
-		defer cur.Close()
-
-		for {
-			k, _, err := cur.Get(nil, nil, lmdb.Next)
-			if lmdb.IsNotFound(err) {
-				return nil
-			}
+	err := withFileLock(v.env, unix.F_RDLCK, func() error {
+		return v.env.View(func(txn *lmdb.Txn) error {
+			cur, err := txn.OpenCursor(v.dbi)
 			if err != nil {
 				return err
 			}
-			emails = append(emails, string(k))
-		}
+			defer cur.Close()
+
+			for {
+				k, _, err := cur.Get(nil, nil, lmdb.Next)
+				if lmdb.IsNotFound(err) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				emails = append(emails, string(k))
+			}
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -151,6 +177,9 @@ func (v *vMailboxLMDB) EnsureConsistency(knownEmails []string) error {
 }
 
 func (v *vMailboxLMDB) Close() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
 	if v.env == nil {
 		return errors.New("environment is not initialized")
 	}
@@ -158,4 +187,18 @@ func (v *vMailboxLMDB) Close() error {
 	err := v.env.Close()
 	v.env = nil
 	return err
+}
+
+func withFileLock(env *lmdb.Env, lockType int16, f func() error) error {
+	fd, err := env.FD()
+	if err != nil {
+		return err
+	}
+	if err := unix.FcntlFlock(fd, unix.F_SETLKW, &unix.Flock_t{Type: lockType}); err != nil {
+		return err
+	}
+	defer func() {
+		_ = unix.FcntlFlock(fd, unix.F_SETLK, &unix.Flock_t{Type: unix.F_UNLCK})
+	}()
+	return f()
 }

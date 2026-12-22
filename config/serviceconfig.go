@@ -30,8 +30,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type ServiceConfig struct {
@@ -153,19 +156,16 @@ func (dbc DatabaseConfig) GetURI() string {
 		serverCfg = dbc.External
 	}
 
-	var credentials string
-	if dbc.User != "" {
-		credentials = dbc.User
-		if dbc.Password != "" {
-			credentials += ":" + dbc.Password
-		}
-		credentials += "@"
+	uri := url.URL{
+		Scheme: dbc.Type,
+		Host:   net.JoinHostPort(serverCfg.Host, strconv.Itoa(int(serverCfg.Port))),
 	}
-
-	return fmt.Sprintf("%s://%s%s:%d",
-		dbc.Type,
-		credentials,
-		serverCfg.Host,
-		serverCfg.Port,
-	)
+	if dbc.User != "" {
+		if dbc.Password != "" {
+			uri.User = url.UserPassword(dbc.User, dbc.Password)
+		} else {
+			uri.User = url.User(dbc.User)
+		}
+	}
+	return uri.String()
 }
