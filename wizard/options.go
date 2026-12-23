@@ -48,6 +48,21 @@ type Options struct {
 	// Fresh is set if the data directory is moved away before anything is
 	// written: its present content doesn't count.
 	Fresh bool `json:"-"`
+	// Migrate converts the data to the format of the new image before anything
+	// else uses it.
+	Migrate bool `json:"-"`
+
+	// The following describes the deployment instead of answers.
+
+	Installed *Build `json:"installed,omitempty"`
+	// Attempt is the installation before a run that hasn't finished, Previous
+	// the last one with another image.
+	Attempt  *Recovery `json:"attempt,omitempty"`
+	Previous *Recovery `json:"previous,omitempty"`
+	// Generated has the hashes of the configuration files as they were written.
+	Generated map[string]string `json:"generated,omitempty"`
+	// MongoTag is the installed image tag if it isn't the one of this version.
+	MongoTag string `json:"mongoTag,omitempty"`
 }
 
 type MongoOptions struct {
@@ -87,8 +102,20 @@ const (
 	stateFile   = "gostfixwizard.json"
 )
 
+// StateFile is written by SaveState.
+const StateFile = stateFile
+
 // imageTag is the image built from the source directory.
 const imageTag = "gostfix:local"
+
+// Tags of the images that aren't in use.
+const (
+	ImageLocal    = imageTag
+	ImageNew      = "gostfix:new"      // built, not installed yet
+	ImageAttempt  = "gostfix:attempt"  // of Options.Attempt
+	ImagePrevious = "gostfix:previous" // of Options.Previous
+	ImageCheck    = "gostfix:check"    // checks the data on the way back to an image that can't
+)
 
 func DefaultOptions() Options {
 	return Options{

@@ -14,7 +14,22 @@ const (
 	ActionRestore
 	ActionChange
 	ActionClean
+	ActionUpdate
+	ActionGoBack
 )
+
+// Versions compares an installation with the source the wizard deploys.
+type Versions struct {
+	Checked           bool // false: nothing is known, there are no choices about versions
+	Installed, Source Build
+	Back              *Recovery // where the installation can go back to, or nil
+}
+
+// Same tells that both builds are known and equal.
+func (v Versions) Same() bool { return v.Installed.Known() && v.Installed == v.Source }
+
+// Older tells that the source can't read the data of the installation.
+func (v Versions) Older() bool { return v.Source.DataFormat() < v.Installed.DataFormat() }
 
 // Actions returns the possible choices.
 func (i Inspection) Actions() []Action {
@@ -22,12 +37,20 @@ func (i Inspection) Actions() []Action {
 	if i.Locked != "" {
 		return actions
 	}
+	v := i.Versions
 	if i.Blocked == "" {
-		if len(i.Problems) > 0 {
-			actions = append(actions, ActionRestore)
+		if !v.Checked || !v.Older() {
+			if v.Checked && !v.Same() {
+				actions = append(actions, ActionUpdate) // repairs too
+			} else if len(i.Problems) > 0 {
+				actions = append(actions, ActionRestore)
+			}
+			if i.StateOK {
+				actions = append(actions, ActionChange)
+			}
 		}
-		if i.StateOK {
-			actions = append(actions, ActionChange)
+		if v.Back != nil {
+			actions = append(actions, ActionGoBack)
 		}
 	}
 	return append(actions, ActionClean)
@@ -40,6 +63,13 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 		ActionRestore: "Restore what is missing",
 		ActionChange:  "Change the settings",
 		ActionClean:   "Create a new clean installation",
+		ActionUpdate:  "Update gostfix to " + i.Versions.Source.String(),
+	}
+	if back := i.Versions.Back; back != nil {
+		labels[ActionGoBack] = "Go back to " + back.Name()
+		if back.Build.Known() && back.Build == i.Versions.Installed {
+			labels[ActionGoBack] += ", with the settings before the last change"
+		}
 	}
 	var options []huh.Option[Action]
 	for _, action := range i.Actions() {

@@ -13,81 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"gostfix/wizard"
 )
-
-// fakeDocker behaves like Docker with an installation whose containers run.
-type fakeDocker struct {
-	fakeRunner
-	dir     string
-	stopped bool
-	noStop  bool                 // "docker stop" has no effect
-	hook    func(command string) // called before every command
-
-	startErr error // what is wrong with the context of "docker start"
-}
-
-func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, name string, args ...string) error {
-	command := strings.Join(append([]string{name}, args...), " ")
-	if f.hook != nil {
-		f.hook(command)
-	}
-	if f.fail == "" || !strings.Contains(command, f.fail) {
-		switch {
-		case strings.HasPrefix(command, "docker ps "):
-			f.commands = append(f.commands, command)
-			state := "running"
-			if f.stopped {
-				state = "exited"
-			}
-			for i, service := range []string{"gostfix", "mongo"} {
-				_, _ = io.WriteString(out, string(rune('a'+i))+"|"+state+"|gostfix|"+service+"|False|"+f.dir+"\n")
-			}
-			return nil
-		case strings.Contains(command, "cp -a /source/. /backup/"):
-			f.commands = append(f.commands, command)
-			return copyMounts(args)
-		case strings.HasPrefix(command, "docker stop "):
-			f.stopped = !f.noStop
-		case strings.HasPrefix(command, "docker start "):
-			if deadline, ok := ctx.Deadline(); ctx.Err() != nil || !ok || time.Until(deadline) > 2*time.Minute {
-				f.startErr = errors.New("containers have to be started with a context that isn't cancelled and ends within 2 minutes")
-				return f.startErr
-			}
-			f.stopped = false
-		}
-	}
-	return f.fakeRunner.Run(ctx, stdin, out, name, args...)
-}
-
-// copyMounts copies what is mounted at /source to the directory mounted at /backup.
-func copyMounts(args []string) error {
-	mounts := map[string]string{}
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "type=bind,") {
-			continue
-		}
-		fields, err := csv.NewReader(strings.NewReader(arg)).Read()
-		if err != nil {
-			return err
-		}
-		var source, target string
-		for _, field := range fields {
-			if value, ok := strings.CutPrefix(field, "source="); ok {
-				source = value
-			} else if value, ok := strings.CutPrefix(field, "target="); ok {
-				target = value
-			}
-		}
-		mounts[target] = source
-	}
-	if mounts["/source"] == "" || mounts["/backup"] == "" {
-		return fmt.Errorf("mounts of the copy: %q", mounts)
-	}
-	return os.CopyFS(mounts["/backup"], os.DirFS(mounts["/source"]))
-}
 
 func TestCopyMounts(t *testing.T) {
 	from, to := filepath.Join(t.TempDir(), "a, b"), filepath.Join(t.TempDir(), `"to"`)
@@ -112,17 +40,24 @@ func TestCopyMounts(t *testing.T) {
 	}
 }
 
-func (f *fakeDocker) index(part string) int {
-	return slices.IndexFunc(f.commands, func(c string) bool { return strings.Contains(c, part) })
+// firstInstallation always installs installedBuild, the image that a new
+// fakeDocker has, also if the test uses another source already.
+func firstInstallation(t *testing.T, answers ...string) {
+	t.Helper()
+	defer func(original func(context.Context, wizard.Runner, string) (wizard.Build, error)) {
+		sourceBuild = original
+	}(sourceBuild)
+	sourceBuild = wizard.SourceBuild // with the answers of fakeRunner
+	if out, err := runWizard(t, &fakeRunner{}, nil, answers...); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 // existing installs into a new directory, as if the containers had run.
 func existing(t *testing.T) (string, *fakeDocker) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
-	if out, err := runWizard(t, &fakeRunner{}, nil, firstRun(dir)...); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
+	firstInstallation(t, firstRun(dir)...)
 	writeFile(t, filepath.Join(dir, "db", "WiredTiger"), "users")
 	writeFile(t, filepath.Join(dir, "mail", "alice"), "mail")
 	return dir, &fakeDocker{dir: dir}
@@ -233,7 +168,8 @@ func TestExistingRestoreWithoutImage(t *testing.T) {
 	if err := os.Remove(compose); err != nil {
 		t.Fatal(err)
 	}
-	docker.fail = "docker image inspect"
+	docker.init()
+	docker.tags, docker.images, docker.runs = map[string]string{}, map[string]wizard.Build{}, ""
 	copied := false
 	docker.hook = func(command string) {
 		if strings.Contains(command, "/source") {
@@ -326,7 +262,7 @@ func snapshot(t *testing.T, dir string) string {
 	return b.String()
 }
 
-var readOnly = regexp.MustCompile(`^docker (info|ps|image inspect)( |$)`)
+var readOnly = regexp.MustCompile(`^(docker (info|ps|image inspect)|git -C \S+ (rev-parse|status))( |$)`)
 
 func TestExistingNothingWithoutConfirmation(t *testing.T) {
 	for name, answers := range map[string][]string{
@@ -346,7 +282,7 @@ func TestExistingNothingWithoutConfirmation(t *testing.T) {
 				t.Errorf("err = %v, want ErrAborted\n%s", err, out)
 			}
 			// Nothing was done, so this is what the user reads before the answer.
-			if !announcedBackup.MatchString(out) || !strings.Contains(out, "mail server is stopped") {
+			if !announcedBackup.MatchString(out) || !strings.Contains(out, "mail server will be stopped") {
 				t.Errorf("the backup or the downtime isn't announced:\n%s", out)
 			}
 			if strings.Contains(out, "external MongoDB") {
@@ -372,9 +308,7 @@ var externalMongo = []string{"example.com", "", "", "2", "db.example.net", "", "
 func existingExternal(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
-	if out, err := runWizard(t, &fakeRunner{}, nil, append(append([]string{dir}, externalMongo...), "y")...); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
+	firstInstallation(t, append(append([]string{dir}, externalMongo...), "y")...)
 	return dir
 }
 

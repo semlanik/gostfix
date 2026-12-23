@@ -17,6 +17,11 @@ func installed(t *testing.T, change func(*Options)) Options {
 		change(&o)
 	}
 	install(t, o)
+	written, err := LoadState(o.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Generated = written.Generated
 	o.MarkUserCreated()
 	if err := SaveState(o.DataDir, o); err != nil {
 		t.Fatal(err)

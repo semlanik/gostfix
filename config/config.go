@@ -152,6 +152,28 @@ func mailboxMode(cfg *ini.File) (string, error) {
 	}
 }
 
+// LoadDataDirs returns the directories of mail and attachments. Unlike LoadConfig
+// it accepts that they, or the mailbox map in them, don't exist yet.
+func LoadDataDirs(path string) (mail, attachments string, err error) {
+	cfg, err := ini.Load(path)
+	if err != nil {
+		return "", "", fmt.Errorf("unable to load %s: %w", path, err)
+	}
+	postfixConfigPath := cfg.Section("").Key(KeyPostfixConfig).String()
+	postfixCfg, err := ini.Load(postfixConfigPath)
+	if err != nil {
+		return "", "", fmt.Errorf("unable to load postfix config %s: %w", postfixConfigPath, err)
+	}
+	return postfixCfg.Section("").Key(PostfixKeyVirtualMailboxBase).String(), attachmentsPath(cfg), nil
+}
+
+func attachmentsPath(cfg *ini.File) string {
+	if path := cfg.Section("").Key(KeyAttachmentsPath).String(); path != "" {
+		return path
+	}
+	return "attachments"
+}
+
 // LoadConfig parses a gostfix INI configuration file and the referenced Postfix main.cf.
 func LoadConfig(path string) (*GostfixConfig, error) {
 	cfg, err := ini.Load(path)
@@ -233,11 +255,6 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		myDomain = "localhost"
 	}
 
-	attachmentsPath := cfg.Section("").Key(KeyAttachmentsPath).String()
-	if attachmentsPath == "" {
-		attachmentsPath = "attachments"
-	}
-
 	serviceConfigPath := cfg.Section("").Key(KeyServiceConfig).String()
 	if serviceConfigPath == "" {
 		serviceConfigPath = defaultServiceConfigPath
@@ -276,7 +293,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		VMailboxMaps:         resolvedMapPath,
 		VMailboxDomains:      validDomains,
 		ServiceConfigPath:    serviceConfigPath,
-		AttachmentsPath:      attachmentsPath,
+		AttachmentsPath:      attachmentsPath(cfg),
 		RegistrationEnabled:  registrationEnabled == "true",
 		WebSessionExpireTime: webSessionExpireTime,
 		SetupEnabled:         initialSetup,

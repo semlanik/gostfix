@@ -110,7 +110,8 @@ func qualifiedMailCollection(user string) string {
 	return "mb" + hex.EncodeToString(sum[:])
 }
 
-func NewStorage(cfg config.DatabaseConfig, opts ...StorageOption) (*Storage, error) {
+// Connect returns the database of gostfix without reading or changing it.
+func Connect(cfg config.DatabaseConfig) (*mongo.Database, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -119,11 +120,25 @@ func NewStorage(cfg config.DatabaseConfig, opts ...StorageOption) (*Storage, err
 		return nil, err
 	}
 
-	return NewStorageFromDatabase(client.Database("gostfix"), opts...)
+	return client.Database("gostfix"), nil
+}
+
+func NewStorage(cfg config.DatabaseConfig, opts ...StorageOption) (*Storage, error) {
+	database, err := Connect(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewStorageFromDatabase(database, opts...)
 }
 
 // NewStorageFromDatabase initializes Storage on an already-connected mongo.Database.
 func NewStorageFromDatabase(database *mongo.Database, opts ...StorageOption) (*Storage, error) {
+	s := NewStorageForTesting(database, opts...)
+	// Before anything is created: data of another format must stay as it is.
+	if err := CheckFormat(context.Background(), s.data()); err != nil {
+		return nil, err
+	}
+
 	collections, err := database.ListCollectionNames(context.Background(), bson.D{})
 	if err != nil {
 		return nil, err
@@ -138,19 +153,6 @@ func NewStorageFromDatabase(database *mongo.Database, opts ...StorageOption) (*S
 		pipeline := mongo.Pipeline{unwindStage, groupStage}
 		if err := database.CreateView(context.Background(), "allEmails", "emails", pipeline); err != nil {
 			return nil, err
-		}
-	}
-
-	s := &Storage{
-		db:                  database,
-		usersCollection:     database.Collection("users"),
-		tokensCollection:    database.Collection("tokens"),
-		emailsCollection:    database.Collection("emails"),
-		allEmailsCollection: database.Collection("allEmails"),
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(s)
 		}
 	}
 

@@ -13,21 +13,19 @@
   - the backup is a directory next to the data directory, with the date and a backup suffix in its name, for example
     `gostfix-data-2026-12-22-153000-backup`
 
-- [ ] **Update gostfix without breaking existing data.** The wizard should be able to update an existing installation to a
+- [x] **Update gostfix without breaking existing data.** The wizard should be able to update an existing installation to a
   newer gostfix, and mail, users, mailboxes, settings, passwords and certificates have to survive it.
 
-  Today running the wizard again rebuilds the image from the current source and restarts the containers, without a backup,
-  a version check or a way back. The version in `common/version.go` is a fixed `0.1.0 alpha`, the wizard doesn't use it and
-  the image is always tagged `gostfix:local`.
-
-  To consider:
+  What it does:
   - Show the installed and the new version, and ask before anything is changed.
   - Back up first, the same way as for an existing data directory (see above).
   - Keep the previous image and go back to it, together with the backup, if the new version doesn't start or work.
   - The database and the files in the data directory need a version, so that changes of their format can be migrated and
     an older gostfix refuses newer data.
   - Generated configuration files are written again: changes made by hand must not get lost silently.
-  - MongoDB can only be updated one major version at a time, so its update should be a separate step.
+
+- [ ] **Update MongoDB.** It can only be updated one major version at a time, so this should be a separate step. Until then
+  an existing installation keeps its major version.
 
 ## Administrator UI
 

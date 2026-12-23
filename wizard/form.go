@@ -300,8 +300,12 @@ func AskDataDir(ctx context.Context, fio FormIO, def string) (string, error) {
 
 // Confirm asks a yes/no question, the default is no.
 func Confirm(ctx context.Context, fio FormIO, title, description string) (bool, error) {
+	return ConfirmDefault(ctx, fio, title, description, false)
+}
+
+// ConfirmDefault asks a yes/no question, yes is the default answer.
+func ConfirmDefault(ctx context.Context, fio FormIO, title, description string, yes bool) (bool, error) {
 	fio = fio.form()
-	yes := false
 	err := fio.run(ctx, []section{{
 		title:       "Confirmation",
 		description: description,

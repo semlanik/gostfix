@@ -10,7 +10,9 @@ set -eu
 install_config() {
     install -o root -g root -m 0644 /config/main.cf /config/master.cf /etc/postfix/
     install -o root -g root -m 0644 /config/main.ini /config/gostfix.json /gostfix/data/
+}
 
+prepare_mail() {
     mkdir -p /postfix/attachments
     if [ ! -f /postfix/vmailbox.lmdb ]; then
         : > /tmp/vmailbox
@@ -40,6 +42,28 @@ tls_changed() {
 }
 
 install_config
+
+# They work on data that this gostfix can't use, so nothing may touch it before.
+if [ "${1:-}" = "manage" ]; then
+    case "${2:-}" in
+    check-format)
+        shift
+        exec /gostfix/bin/gostfixmanage "$@"
+        ;;
+    migrate)
+        shift
+        exec su-exec gostfix /gostfix/bin/gostfixmanage "$@"
+        ;;
+    esac
+fi
+
+# Postfix appends to mailboxes without gostfix, so the check comes first. It
+# runs as root, because a new directory doesn't belong to gostfix yet.
+if ! /gostfix/bin/gostfixmanage check-format -init; then
+    echo "gostfix can't use this data, nothing was started. Run gostfixwizard to update or to go back." >&2
+    exit 1
+fi
+prepare_mail
 
 if [ "${1:-}" = "manage" ]; then
     shift

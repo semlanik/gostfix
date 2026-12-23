@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,9 +17,21 @@ import (
 // copyImage copies the data if the gostfix image doesn't exist.
 const copyImage = "alpine:3.23"
 
+const backupTime = "2006-01-02-150405"
+
 // BackupDir returns the name of a backup next to dir.
 func BackupDir(dir string, now time.Time) string {
-	return filepath.Clean(dir) + "-" + now.Format("2006-01-02-150405") + "-backup"
+	return filepath.Clean(dir) + "-" + now.Format(backupTime) + "-backup"
+}
+
+// FreeBackupDir returns the first name from now on that doesn't exist.
+func FreeBackupDir(dir string, now time.Time) string {
+	for {
+		if backup := BackupDir(dir, now); !exists(backup) {
+			return backup
+		}
+		now = now.Add(time.Second)
+	}
 }
 
 // MoveData renames dir to backup.
@@ -36,6 +50,96 @@ func MoveData(dir, backup string) error {
 		return fmt.Errorf("directory %s has mode %o, want 700", dir, info.Mode().Perm())
 	}
 	return os.Rename(dir, backup)
+}
+
+// swapSuffix is added to the name of the restored data while SwapData renames it.
+const swapSuffix = "-swap"
+
+var exchangeDirs = exchange // tests replace it
+
+// SwapData makes restored the data directory dir, and gives the data of dir the
+// name of restored. If it fails both are as before.
+func SwapData(dir, restored string) error {
+	if err := os.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	if err := exchangeDirs(dir, restored); err == nil {
+		return nil
+	}
+	// Not every system and file system can do it in one step. UndoSwap repairs
+	// what an interruption leaves.
+	other := restored + swapSuffix
+	if exists(other) {
+		return fmt.Errorf("%s already exists", other)
+	}
+	if err := os.Rename(restored, other); err != nil {
+		return err
+	}
+	if err := os.Rename(dir, restored); err != nil {
+		return errors.Join(err, os.Rename(other, restored))
+	}
+	if err := os.Rename(other, dir); err != nil {
+		return errors.Join(err, os.Rename(restored, dir), os.Rename(other, restored))
+	}
+	return nil
+}
+
+// followLinks is like filepath.EvalSymlinks, but the target may be missing.
+func followLinks(path string) (string, error) {
+	path = filepath.Clean(path)
+	for range 40 { // like Linux
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(parent, filepath.Base(path))
+		target, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // not a link, or missing
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(parent, target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("%s has too many links", path)
+}
+
+// UndoSwap puts the data back if SwapData was interrupted while dir didn't exist.
+// It returns the restored data, which isn't needed any more, or "" if there was
+// nothing to do.
+func UndoSwap(dir string) (string, error) {
+	dir, err := followLinks(dir)
+	if err != nil {
+		return "", nil
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		return "", nil // also if it can't be read, that is reported later
+	}
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), "-backup"+swapSuffix)
+		if !ok {
+			continue
+		}
+		date, ok := strings.CutPrefix(name, filepath.Base(dir)+"-")
+		if _, err := time.Parse(backupTime, date); !ok || err != nil {
+			continue
+		}
+		other := filepath.Join(filepath.Dir(dir), entry.Name())
+		present := strings.TrimSuffix(other, swapSuffix)
+		if !exists(present) {
+			continue // interrupted before dir was renamed
+		}
+		return other, os.Rename(present, dir)
+	}
+	return "", nil
 }
 
 const copyScript = `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done`

@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"gostfix/common"
+	"gostfix/wizard"
+)
+
+// installedBuild is the source that the tests run with, and the image that
+// fakeDocker has.
+var installedBuild = wizard.Build{Version: common.Version, Revision: "111111111111", Format: common.DataFormat}
+
+// fakeDocker behaves like Docker with an installation whose containers run.
+type fakeDocker struct {
+	fakeRunner
+	dir     string
+	stopped bool
+	noStop  bool                      // "docker stop" has no effect
+	hook    func(command string)      // called before every command
+	broken  func(command string) bool // these commands fail
+
+	startErr error // what is wrong with the context of "docker start"
+
+	tags   map[string]string       // to image IDs
+	images map[string]wizard.Build // by ID
+	runs   string                  // image ID of the containers
+}
+
+// imageID is the same for equal builds, like with the cache of Docker.
+func imageID(b wizard.Build) string {
+	return "sha256:" + strings.ReplaceAll(fmt.Sprint(b.Version, b.Revision, b.Format), " ", "-")
+}
+
+func (f *fakeDocker) init() {
+	if f.tags == nil {
+		f.runs = imageID(installedBuild)
+		f.tags = map[string]string{"gostfix:local": f.runs}
+		f.images = map[string]wizard.Build{f.runs: installedBuild}
+	}
+}
+
+// find returns the ID of a tag or an ID, or "".
+func (f *fakeDocker) find(name string) string {
+	if id := f.tags[name]; id != "" {
+		return id
+	}
+	if _, ok := f.images[name]; ok {
+		return name
+	}
+	return ""
+}
+
+func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, name string, args ...string) error {
+	f.init()
+	command := strings.Join(append([]string{name}, args...), " ")
+	if f.hook != nil {
+		f.hook(command)
+	}
+	fails := f.fail != "" && strings.Contains(command, f.fail) || f.broken != nil && f.broken(command)
+	starts := strings.Contains(command, " up ") && strings.Contains(command, "--force-recreate")
+	if starts { // also containers of a failed start run
+		f.stopped = false
+		f.runs = f.tags["gostfix:local"]
+	}
+	if fails {
+		f.commands = append(f.commands, command)
+		return errors.New("command failed")
+	}
+	record := func() { f.commands = append(f.commands, command) }
+	switch {
+	case strings.HasPrefix(command, "docker ps "):
+		record()
+		state := "running"
+		if f.stopped {
+			state = "exited"
+		}
+		for i, service := range []string{"gostfix", "mongo"} {
+			_, _ = io.WriteString(out, string(rune('a'+i))+"|"+state+"|gostfix|"+service+"|False|"+f.dir+"\n")
+		}
+		return nil
+	case strings.Contains(command, "cp -a /source/. /backup/"):
+		record()
+		return copyMounts(args)
+	case strings.HasPrefix(command, "docker stop "):
+		f.stopped = !f.noStop
+	case strings.HasPrefix(command, "docker start "):
+		if deadline, ok := ctx.Deadline(); ctx.Err() != nil || !ok || time.Until(deadline) > 2*time.Minute {
+			f.startErr = errors.New("containers have to be started with a context that isn't cancelled and ends within 2 minutes")
+			return f.startErr
+		}
+		f.stopped = false
+	case strings.HasPrefix(command, "docker build "):
+		record()
+		return f.build(args)
+	case strings.HasPrefix(command, "docker image inspect "):
+		record()
+		return f.inspectImage(args, out)
+	case strings.HasPrefix(command, "docker tag "):
+		record()
+		id := f.find(args[1])
+		if id == "" {
+			return errors.New("no such image")
+		}
+		f.tags[args[2]] = id
+		return nil
+	case strings.HasPrefix(command, "docker image rm "):
+		record()
+		id := f.tags[args[2]]
+		if id == "" {
+			return errors.New("no such image")
+		}
+		delete(f.tags, args[2])
+		if !slices.Contains(slices.Collect(maps.Values(f.tags)), id) && f.runs != id {
+			delete(f.images, id)
+		}
+		return nil
+	}
+	return f.fakeRunner.Run(ctx, stdin, out, name, args...)
+}
+
+func (f *fakeDocker) build(args []string) error {
+	var b wizard.Build
+	tag := ""
+	for i, arg := range args {
+		if arg == "-t" {
+			tag = args[i+1]
+		}
+		if arg != "--label" {
+			continue
+		}
+		key, value, _ := strings.Cut(args[i+1], "=")
+		switch key {
+		case "org.gostfix.version":
+			b.Version = value
+		case "org.gostfix.revision":
+			b.Revision = value
+		case "org.gostfix.format":
+			b.Format, _ = strconv.Atoi(value)
+		}
+	}
+	if tag == "" {
+		return errors.New("no tag")
+	}
+	f.images[imageID(b)] = b
+	f.tags[tag] = imageID(b)
+	return nil
+}
+
+func (f *fakeDocker) inspectImage(args []string, out io.Writer) error {
+	id := f.find(args[len(args)-1])
+	if id == "" {
+		_, _ = io.WriteString(out, "Error: No such image\n")
+		return errors.New("exit status 1")
+	}
+	format := strings.Join(args, " ")
+	if strings.Contains(format, "{{.Id}}") {
+		_, _ = io.WriteString(out, id+"\n")
+	} else if strings.Contains(format, "org.gostfix.version") {
+		b := f.images[id]
+		number := ""
+		if b.Format != 0 {
+			number = strconv.Itoa(b.Format)
+		}
+		_, _ = io.WriteString(out, b.Version+"|"+b.Revision+"|"+number+"\n")
+	}
+	return nil
+}
+
+func (f *fakeDocker) index(part string) int {
+	return slices.IndexFunc(f.commands, func(c string) bool { return strings.Contains(c, part) })
+}
+
+// copyMounts copies what is mounted at /source to the directory mounted at /backup.
+func copyMounts(args []string) error {
+	mounts := map[string]string{}
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "type=bind,") {
+			continue
+		}
+		fields, err := csv.NewReader(strings.NewReader(arg)).Read()
+		if err != nil {
+			return err
+		}
+		var source, target string
+		for _, field := range fields {
+			if value, ok := strings.CutPrefix(field, "source="); ok {
+				source = value
+			} else if value, ok := strings.CutPrefix(field, "target="); ok {
+				target = value
+			}
+		}
+		mounts[target] = source
+	}
+	if mounts["/source"] == "" || mounts["/backup"] == "" {
+		return fmt.Errorf("mounts of the copy: %q", mounts)
+	}
+	return os.CopyFS(mounts["/backup"], os.DirFS(mounts["/source"]))
+}

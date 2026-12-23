@@ -7,6 +7,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// defaultMongoTag is the MongoDB of new installations. It can only be updated one
+// major version at a time.
+const defaultMongoTag = "8"
+
 type composeDoc struct {
 	Name     string                   `yaml:"name"`
 	Services map[string]serviceDoc    `yaml:"services"`
@@ -92,11 +96,15 @@ func RenderCompose(o Options) ([]byte, error) {
 		},
 	}
 	services := map[string]serviceDoc{}
+	mongoTag := o.MongoTag
+	if mongoTag == "" {
+		mongoTag = defaultMongoTag
+	}
 
 	if o.Mongo.Mode == MongoContainer {
 		gostfix.DependsOn = map[string]conditionDoc{serviceMongo: {Condition: "service_healthy"}}
 		services[serviceMongo] = serviceDoc{
-			Image:   "mongo:8",
+			Image:   "mongo:" + literal(mongoTag),
 			Restart: restart,
 			Environment: map[string]string{
 				"MONGO_INITDB_ROOT_USERNAME_FILE": "/run/secrets/dbuser",

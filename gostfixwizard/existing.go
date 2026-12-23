@@ -15,13 +15,17 @@ import (
 type installation struct {
 	inspection wizard.Inspection
 	containers []wizard.Container
-	hasImage   bool
+	imageID    string       // of the installed image, "" if it is gone
+	build      wizard.Build // of the installed image
+	source     wizard.Build
+	files      wizard.Selection
 	action     wizard.Action
 	backup     string
 	done       bool // the backup exists
+	runs       bool // the wizard went back after a failure
 }
 
-func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, dir, sourceDir string) (wizard.Options, *installation, error) {
+func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, dir, sourceDir string, noStart bool) (wizard.Options, *installation, error) {
 	// Renaming a link would leave the data where it is.
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -36,12 +40,21 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	if err == nil {
 		e.containers, err = wizard.ListContainers(ctx, runner, dir)
 	}
+	if err == nil {
+		e.imageID, err = wizard.ImageID(ctx, runner, wizard.ImageLocal)
+	}
 	if ctx.Err() != nil {
 		return wizard.Options{}, nil, wizard.ErrAborted
 	}
 	if err == nil {
-		e.hasImage = wizard.ImageExists(ctx, runner, wizard.CopyImage(true))
-		e.inspection.AddContainers(e.containers, e.hasImage)
+		e.inspection.AddContainers(e.containers, e.imageID != "")
+		source, err := sourceBuild(ctx, runner, sourceDir)
+		if err != nil {
+			return wizard.Options{}, nil, err
+		}
+		if err := e.installedVersion(ctx, runner, source); err != nil {
+			return wizard.Options{}, nil, err
+		}
 	} else {
 		e.inspection.NoContainers(err)
 	}
@@ -50,6 +63,9 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	if e.action, err = wizard.AskAction(ctx, fio, e.inspection); err != nil {
 		return wizard.Options{}, nil, err
 	}
+	if noStart && (e.action == wizard.ActionGoBack || e.action != wizard.ActionKeep && e.action != wizard.ActionClean && !e.inspection.Versions.Same()) {
+		return wizard.Options{}, nil, errors.New("another version needs the containers for the backup, the data and the way back, so it can't be installed with -no-start. Nothing was changed")
+	}
 	o := e.inspection.Options
 	if e.action == wizard.ActionClean {
 		o = wizard.DefaultOptions()
@@ -57,8 +73,8 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	}
 	o.DataDir, o.SourceDir = dir, sourceDir
 	switch {
-	case e.action == wizard.ActionKeep:
-	case e.action == wizard.ActionRestore && e.inspection.StateOK:
+	case e.action == wizard.ActionKeep, e.action == wizard.ActionGoBack:
+	case (e.action == wizard.ActionRestore || e.action == wizard.ActionUpdate) && e.inspection.StateOK:
 		err = wizard.AskMissing(ctx, fio, &o, e.inspection.Ask)
 	default:
 		err = wizard.AskOptions(ctx, fio, &o)
@@ -68,9 +84,9 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 
 // describe tells what happens to the existing installation.
 func (e *installation) describe(o wizard.Options) string {
-	text := "The mail server is stopped and its data is copied to " + e.backup + " first. This may take a while."
+	text := e.describeUpdate() + "The mail server will be stopped and its data is copied to " + e.backup + " first. This may take a while."
 	if e.action == wizard.ActionClean {
-		text = "The mail server is stopped and the existing installation is moved to " + e.backup + "."
+		text = "The mail server will be stopped and the existing installation is moved to " + e.backup + "."
 	}
 	if o.Mongo.Mode == wizard.MongoExternal || e.inspection.Options.Mongo.Mode == wizard.MongoExternal {
 		text += "\nThe external MongoDB server is neither backed up nor cleaned, its data stays as it is."
@@ -87,7 +103,7 @@ func (e *installation) backUp(ctx context.Context, runner wizard.Runner, out io.
 		if e.action == wizard.ActionClean {
 			err = wizard.MoveData(dir, e.backup)
 		} else {
-			err = wizard.CopyData(ctx, runner, out, wizard.CopyImage(e.hasImage), dir, e.backup)
+			err = wizard.CopyData(ctx, runner, out, wizard.CopyImage(e.imageID != ""), dir, e.backup)
 		}
 	}
 	if err == nil {
@@ -95,10 +111,14 @@ func (e *installation) backUp(ctx context.Context, runner wizard.Runner, out io.
 		return nil
 	}
 
-	err = fmt.Errorf("the backup failed, nothing was changed: %w", err)
+	return startAgain(ctx, runner, out, e.containers, fmt.Errorf("the backup failed, nothing was changed: %w", err))
+}
+
+// startAgain starts the containers that ran before err.
+func startAgain(ctx context.Context, runner wizard.Runner, out io.Writer, containers []wizard.Container, err error) error {
 	again, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	if startErr := wizard.StartContainers(again, runner, out, e.containers); startErr != nil {
+	if startErr := wizard.StartContainers(again, runner, out, containers); startErr != nil {
 		err = errors.Join(err, fmt.Errorf("the mail server is stopped, it can't be started again: %w", startErr))
 	}
 	if ctx.Err() != nil {
@@ -115,8 +135,11 @@ func (e *installation) addBackup(out io.Writer, err error) error {
 		return err
 	}
 	text := "The backup of the previous installation is in " + e.backup
-	if err != nil {
-		text = "The mail server was stopped and may not run now, run gostfixwizard again to start it.\n" + text
+	if err != nil && !e.runs {
+		text = "The mail server was stopped and may not run now, run gostfixwizard again to start it or to go back.\n" + text
+	}
+	if err == nil {
+		text = e.manualChanges() + text
 	}
 	if err == nil || errors.Is(err, wizard.ErrAborted) {
 		fmt.Fprintf(out, "\n%s\n", text)

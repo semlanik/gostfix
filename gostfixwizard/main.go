@@ -48,8 +48,11 @@ func (execRunner) Run(ctx context.Context, stdin io.Reader, out io.Writer, name 
 	return cmd.Run()
 }
 
-// writeFiles is replaced by tests.
-var writeFiles = wizard.WriteFiles
+// Tests replace them.
+var (
+	writeFiles  = wizard.WriteFiles
+	sourceBuild = wizard.SourceBuild
+)
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner wizard.Runner) (err error) {
 	flags := flag.NewFlagSet("gostfixwizard", flag.ContinueOnError)
@@ -68,11 +71,27 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if err != nil {
 		return err
 	}
+	if err := wizard.CheckSource(sourceDir); err != nil {
+		return err
+	}
 	fio := wizard.FormIO{In: in, Out: out, Accessible: *accessible}
 
-	o, old, err := ask(ctx, fio, runner, sourceDir)
+	o, old, err := ask(ctx, fio, runner, sourceDir, *noStart)
 	if err != nil || old != nil && old.action == wizard.ActionKeep {
 		return err
+	}
+	if old != nil && old.action == wizard.ActionGoBack {
+		return old.goBack(ctx, fio, runner)
+	}
+	replaces := old != nil && old.action != wizard.ActionClean
+	if replaces {
+		o.Migrate = old.needsMigration()
+	} else {
+		source, err := sourceBuild(ctx, runner, sourceDir)
+		if err != nil {
+			return err
+		}
+		o.Installed = &source
 	}
 	userGenerated, err := o.FillPasswords()
 	if err != nil {
@@ -86,9 +105,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if err != nil {
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
+	if !replaces {
+		o.Generated = wizard.Recorded(nil, files)
+	} else {
+		files = old.selectFiles(&o, files)
+		if err := confirmMigration(ctx, fio, o); err != nil {
+			return err
+		}
+	}
 	description := o.Summary()
 	if old != nil {
-		old.backup = wizard.BackupDir(o.DataDir, now)
+		old.backup = wizard.FreeBackupDir(o.DataDir, now)
 		description += "\n" + old.describe(o)
 	}
 	ok, err := wizard.Confirm(ctx, fio, "Write the configuration and continue?", description)
@@ -100,15 +127,32 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	}
 
 	if old != nil {
+		defer func() { err = old.addBackup(out, err) }()
+	}
+	if replaces && !*noStart {
+		compose, err := wizard.DetectCompose(ctx, runner)
+		if err != nil {
+			return fmt.Errorf("%w\nNothing was changed", err)
+		}
+		summary := o.Summary()
+		if err := old.deploy(ctx, fio, runner, compose, &o, files); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "\nThe mail server is running.\n\n%s\n", summary)
+		finish(out, compose, o, userGenerated)
+		return nil
+	}
+	if old != nil {
 		if err := old.backUp(ctx, runner, out, o.DataDir); err != nil {
 			return err
 		}
-		if old.action == wizard.ActionRestore {
-			files = old.inspection.Repair(files)
-		}
-		defer func() { err = old.addBackup(out, err) }()
 	}
-	if err := writeFiles(o.DataDir, files); err != nil {
+	err = writeFiles(o.DataDir, files)
+	if err == nil && replaces {
+		o.MarkUsed()
+		err = wizard.SaveState(o.DataDir, o)
+	}
+	if err != nil {
 		if old != nil {
 			return fmt.Errorf("%w\nThe configuration may be incomplete, so the mail server stays stopped. Run gostfixwizard again, or put the backup back", err)
 		}
@@ -118,7 +162,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 
 	manual := func(compose []string) {
 		fmt.Fprintln(out, "\nStart the server with these commands:")
-		for _, command := range wizard.ManualCommands(compose, o) {
+		built := o
+		if replaces {
+			built.Installed = &old.source // the state has the last one that worked
+		}
+		for _, command := range wizard.ManualCommands(compose, built) {
 			fmt.Fprintln(out, "  "+command)
 		}
 		if userGenerated {
@@ -154,7 +202,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 }
 
 // ask returns the answers, and the existing installation if there is one.
-func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir string) (wizard.Options, *installation, error) {
+func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir string, noStart bool) (wizard.Options, *installation, error) {
 	def := "/srv/gostfix"
 	if home, err := os.UserHomeDir(); err == nil && os.Getuid() != 0 {
 		def = filepath.Join(home, "gostfix-data")
@@ -162,6 +210,11 @@ func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir
 	dir, err := wizard.AskDataDir(ctx, fio, def)
 	if err != nil {
 		return wizard.Options{}, nil, err
+	}
+	if left, err := wizard.UndoSwap(dir); err != nil {
+		return wizard.Options{}, nil, err
+	} else if left != "" {
+		fmt.Fprintf(fio.Out, "Going back was interrupted. Your data is in %s again, and you can repeat it.\n%s is only a copy of the backup, you can delete it.\n", dir, left)
 	}
 	state, err := wizard.InspectDataDir(dir)
 	if err != nil {
@@ -171,7 +224,7 @@ func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir
 	o := wizard.DefaultOptions()
 	switch state {
 	case wizard.DirInstalled:
-		return askExisting(ctx, fio, runner, dir, sourceDir)
+		return askExisting(ctx, fio, runner, dir, sourceDir, noStart)
 	case wizard.DirForeign:
 		ok, err := wizard.Confirm(ctx, fio, "Use it anyway?", dir+" is not empty and wasn't created by gostfixwizard. Existing files are never replaced, but only you will have access to the directory.")
 		if err != nil {

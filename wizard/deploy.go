@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -49,6 +50,8 @@ func DetectCompose(ctx context.Context, r Runner) ([]string, error) {
 	return compose, nil
 }
 
+var startStep = Step{Title: "Start all services", Args: []string{"up", "-d", "--wait", "--force-recreate", "--remove-orphans"}}
+
 // Steps returns the compose commands that deploy o. Repeating them is safe.
 func Steps(o Options) []Step {
 	var steps []Step
@@ -72,6 +75,9 @@ func Steps(o Options) []Step {
 	}
 
 	manage := []string{"run", "--rm", "-T", serviceGostfix, "manage"}
+	if o.Migrate {
+		steps = append(steps, Step{Title: "Migrate the data", Args: append(slices.Clone(manage), "migrate")})
+	}
 	if o.needsUser() {
 		args := append(slices.Clone(manage), "user", "add", o.User.Email, "-password-stdin", "-update-existing")
 		if o.User.FullName != "" {
@@ -85,39 +91,48 @@ func Steps(o Options) []Step {
 			Args:  append(slices.Clone(manage), "email", "add", o.User.Email, email, "-skip-existing"),
 		})
 	}
-	return append(steps, Step{Title: "Start all services", Args: []string{"up", "-d", "--wait", "--force-recreate", "--remove-orphans"}})
+	return append(steps, startStep)
 }
 
-func buildCommand(o Options) []string {
-	return []string{"docker", "build", "-t", imageTag, "-f", filepath.Join(o.SourceDir, "docker", "gostfix.Dockerfile"), o.SourceDir}
+func buildCommand(o Options, tag string, b Build) []string {
+	command := []string{"docker", "build", "-t", tag}
+	if b != (Build{}) {
+		command = append(command,
+			"--label", labelVersion+"="+b.Version,
+			"--label", labelRevision+"="+b.Revision,
+			"--label", labelFormat+"="+strconv.Itoa(b.DataFormat()))
+	}
+	return append(command, "-f", filepath.Join(o.SourceDir, "docker", "gostfix.Dockerfile"), o.SourceDir)
+}
+
+func (o Options) installedBuild() Build {
+	if o.Installed == nil {
+		return Build{}
+	}
+	return *o.Installed
 }
 
 func composeCommand(compose []string, o Options, args []string) []string {
 	return slices.Concat(compose, []string{"--project-directory", o.DataDir}, args)
 }
 
-// Deploy builds the image and runs the steps. Output of the commands goes to out.
+// Deploy builds the image and starts the services. Output of the commands goes to out.
 func Deploy(ctx context.Context, r Runner, compose []string, o Options, out io.Writer) error {
-	run := func(title, stdin string, command []string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "==> %s\n", title)
-		var in io.Reader
-		if stdin != "" {
-			in = strings.NewReader(stdin)
-		}
-		if err := r.Run(ctx, in, out, command[0], command[1:]...); err != nil {
-			return fmt.Errorf("%s: %w", title, err)
-		}
-		return nil
-	}
-
-	if err := run("Build the gostfix image", "", buildCommand(o)); err != nil {
+	if err := BuildImage(ctx, r, o, imageTag, o.installedBuild(), out); err != nil {
 		return err
 	}
+	return Start(ctx, r, compose, o, out)
+}
+
+// BuildImage builds tag from the source directory. The zero Build adds no labels.
+func BuildImage(ctx context.Context, r Runner, o Options, tag string, b Build, out io.Writer) error {
+	return runStep(ctx, r, out, "Build the gostfix image", "", buildCommand(o, tag, b))
+}
+
+// Start runs the steps.
+func Start(ctx context.Context, r Runner, compose []string, o Options, out io.Writer) error {
 	for _, step := range Steps(o) {
-		err := run(step.Title, step.Stdin, composeCommand(compose, o, step.Args))
+		err := runStep(ctx, r, out, step.Title, step.Stdin, composeCommand(compose, o, step.Args))
 		if err != nil && step.Optional && ctx.Err() == nil {
 			fmt.Fprintf(out, "%v (ignored)\n", err)
 			continue
@@ -129,13 +144,43 @@ func Deploy(ctx context.Context, r Runner, compose []string, o Options, out io.W
 	return nil
 }
 
+// Restart starts an installation as it is: its users exist, nothing is migrated.
+func Restart(ctx context.Context, r Runner, compose []string, o Options, out io.Writer) error {
+	return runStep(ctx, r, out, startStep.Title, "", composeCommand(compose, o, startStep.Args))
+}
+
+// CheckData runs the format check of the image gostfix:local. If want isn't 0
+// it checks for this format instead of the one of the image.
+func CheckData(ctx context.Context, r Runner, compose []string, o Options, want int, out io.Writer) error {
+	args := []string{"run", "--rm", "-T", serviceGostfix, "manage", "check-format"}
+	if want != 0 {
+		args = append(args, "-expect", strconv.Itoa(want))
+	}
+	return runStep(ctx, r, out, "Check the format of the data", "", composeCommand(compose, o, args))
+}
+
+func runStep(ctx context.Context, r Runner, out io.Writer, title, stdin string, command []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "==> %s\n", title)
+	var in io.Reader
+	if stdin != "" {
+		in = strings.NewReader(stdin)
+	}
+	if err := r.Run(ctx, in, out, command[0], command[1:]...); err != nil {
+		return fmt.Errorf("%s: %w", title, err)
+	}
+	return nil
+}
+
 // ManualCommands returns the deployment as shell commands. The one that creates
 // the user asks for the password.
 func ManualCommands(compose []string, o Options) []string {
 	if len(compose) == 0 {
 		compose = []string{"docker", "compose"}
 	}
-	commands := []string{ShellCommand(buildCommand(o))}
+	commands := []string{ShellCommand(buildCommand(o, imageTag, o.installedBuild()))}
 	for _, step := range Steps(o) {
 		args := step.Args
 		if step.Stdin != "" {

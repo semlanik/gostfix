@@ -259,3 +259,79 @@ func TestCopyDataKeepsInterruptedBackup(t *testing.T) {
 		t.Errorf("content = %q, calls = %+v", data, r.calls)
 	}
 }
+
+func TestSwapData(t *testing.T) {
+	parent := t.TempDir()
+	dir, restored := filepath.Join(parent, "data"), filepath.Join(parent, "restored")
+	writeTestFile(t, filepath.Join(dir, "a"), "present")
+	writeTestFile(t, filepath.Join(restored, "a"), "old")
+	content := func(dir string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, "a"))
+		return string(data)
+	}
+	if err := SwapData(dir, restored); err != nil || content(dir) != "old" || content(restored) != "present" {
+		t.Fatalf("%v, %q, %q", err, content(dir), content(restored))
+	}
+	if err := SwapData(dir, filepath.Join(parent, "missing")); err == nil || content(dir) != "old" {
+		t.Errorf("%v, %q", err, content(dir))
+	}
+	if entries, _ := os.ReadDir(parent); len(entries) != 2 {
+		t.Errorf("left behind: %v", entries)
+	}
+}
+
+// Without an exchange in one step SwapData renames three times. After each of
+// them the data has to be found.
+func TestSwapDataWithoutExchange(t *testing.T) {
+	exchangeDirs = func(a, b string) error { return errors.ErrUnsupported }
+	t.Cleanup(func() { exchangeDirs = exchange })
+	content := func(dir string) string {
+		data, _ := os.ReadFile(filepath.Join(dir, "a"))
+		return string(data)
+	}
+	prepare := func(t *testing.T) (dir, restored string) {
+		dir = filepath.Join(t.TempDir(), "data")
+		restored = BackupDir(dir, time.Now())
+		writeTestFile(t, filepath.Join(dir, "a"), "present")
+		writeTestFile(t, filepath.Join(restored, "a"), "old")
+		return dir, restored
+	}
+
+	dir, restored := prepare(t)
+	if err := SwapData(dir, restored); err != nil || content(dir) != "old" || content(restored) != "present" || exists(restored+swapSuffix) {
+		t.Fatalf("%v, %q, %q", err, content(dir), content(restored))
+	}
+	if left, err := UndoSwap(dir); left != "" || err != nil || content(dir) != "old" {
+		t.Errorf("a complete swap was undone: %q, %v", left, err)
+	}
+
+	for renames, wantLeft := range []bool{false, false, true} {
+		dir, restored := prepare(t)
+		steps := [][2]string{{restored, restored + swapSuffix}, {dir, restored}}
+		for _, step := range steps[:renames] {
+			if err := os.Rename(step[0], step[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		left, err := UndoSwap(dir + "/")
+		if err != nil || (left != "") != wantLeft || content(dir) != "present" {
+			t.Errorf("interrupted after %d renames: %q, %v, data = %q", renames, left, err, content(dir))
+		}
+		if wantLeft && content(left) != "old" {
+			t.Errorf("%s = %q", left, content(left))
+		}
+	}
+
+	// Directories of others, and a new installation.
+	parent := t.TempDir()
+	dir = filepath.Join(parent, "data")
+	other := BackupDir(filepath.Join(parent, "data-2"), time.Now())
+	writeTestFile(t, filepath.Join(other, "a"), "x")
+	writeTestFile(t, filepath.Join(other+swapSuffix, "a"), "x")
+	if left, err := UndoSwap(dir); left != "" || err != nil || exists(dir) {
+		t.Errorf("%q, %v", left, err)
+	}
+	if left, err := UndoSwap(filepath.Join(parent, "missing", "data")); left != "" || err != nil {
+		t.Errorf("%q, %v", left, err)
+	}
+}

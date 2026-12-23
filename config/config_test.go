@@ -284,3 +284,30 @@ func TestGetURIEscapesCredentials(t *testing.T) {
 		t.Errorf("credentials don't survive the round trip: %q", uri)
 	}
 }
+
+// The first check of the data format runs before anything was created.
+func TestLoadDataDirs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	postfix := write("main.cf", "virtual_mailbox_base = /missing/mail\nvirtual_mailbox_maps = lmdb:/missing/mail/vmailbox\n")
+	for content, want := range map[string]string{
+		"postfix_config = " + postfix + "\nattachments_path = /missing/mail/attachments\n": "/missing/mail/attachments",
+		"postfix_config = " + postfix + "\n":                                               "attachments",
+	} {
+		mail, attachments, err := LoadDataDirs(write("main.ini", content))
+		if err != nil || mail != "/missing/mail" || attachments != want {
+			t.Errorf("%q: %q, %q, %v", content, mail, attachments, err)
+		}
+	}
+	for _, path := range []string{filepath.Join(dir, "none.ini"), write("broken.ini", "postfix_config = "+dir+"/none.cf\n")} {
+		if _, _, err := LoadDataDirs(path); err == nil {
+			t.Errorf("%s: no error", path)
+		}
+	}
+}

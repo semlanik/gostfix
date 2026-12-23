@@ -1,0 +1,481 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"gostfix/wizard"
+)
+
+var mountPoint = wizard.MountPoint // tests replace it
+
+// installedVersion tells what is installed and where it can go back to.
+func (e *installation) installedVersion(ctx context.Context, runner wizard.Runner, source wizard.Build) error {
+	o := e.inspection.Options
+	if e.imageID != "" {
+		// An image without readable labels is unknown, as one from before the labels.
+		e.build, _ = wizard.ImageBuild(ctx, runner, wizard.ImageLocal)
+	} else if o.Installed != nil {
+		e.build = *o.Installed
+	}
+	if ctx.Err() != nil {
+		return wizard.ErrAborted
+	}
+	installed := e.build
+	if o.Installed != nil && o.Installed.DataFormat() > installed.DataFormat() {
+		installed.Format = o.Installed.Format // the data is newer than the image
+	}
+	e.source = source
+	e.inspection.AddVersions(wizard.Versions{Checked: true, Installed: installed, Source: source, Back: o.Recovery(ctx, runner)})
+	return nil
+}
+
+// needsMigration also finds data that an unfinished update didn't convert: the
+// image is the new one already then.
+func (e *installation) needsMigration() bool {
+	o := e.inspection.Options
+	format := e.build.DataFormat()
+	if o.Installed != nil {
+		format = min(format, o.Installed.DataFormat())
+	} else if !e.inspection.StateOK {
+		format = 1 // whether the data was converted is lost, converting it again is harmless
+	}
+	if o.Attempt != nil {
+		format = min(format, o.Attempt.Build.DataFormat())
+	}
+	return format < e.source.DataFormat()
+}
+
+// selectFiles decides which files are written, and remembers their hashes in o.
+func (e *installation) selectFiles(o *wizard.Options, files []wizard.File) []wizard.File {
+	i := e.inspection
+	if e.action == wizard.ActionRestore && i.StateOK && i.Options.Attempt == nil {
+		// The state is written separately.
+		e.files.Files = slices.DeleteFunc(i.Repair(files), func(f wizard.File) bool { return f.Path == wizard.StateFile })
+	} else {
+		e.files = i.Select(files)
+	}
+	o.Generated = wizard.Recorded(wizard.Recorded(i.Options.Generated, i.Matching(files)), e.files.Files)
+	return e.files.Files
+}
+
+// describeUpdate is shown before the confirmation.
+func (e *installation) describeUpdate() string {
+	var b strings.Builder
+	v := e.inspection.Versions
+	if !v.Same() {
+		fmt.Fprintf(&b, "gostfix is updated from %s to %s.\n", v.Installed, v.Source)
+	}
+	if e.imageID == "" {
+		b.WriteString("The image of the installed gostfix is gone, so the wizard can't go back to the old program. Only the backup is made.\n")
+	}
+	if dir := e.inspection.Options.DataDir; mountPoint(dir) {
+		fmt.Fprintf(&b, "%s is a mount point or contains one, so the wizard can't replace it as a whole. If going back needs the mail and database of the backup, because the data was converted or belongs to another database, you have to do that by hand.\n", dir)
+	}
+	names := []string{}
+	for _, f := range e.files.Files {
+		names = append(names, f.Path)
+	}
+	if len(names) > 0 {
+		fmt.Fprintf(&b, "Files that are written: %s\n", strings.Join(names, ", "))
+	}
+	b.WriteString(e.manualChanges())
+	return b.String()
+}
+
+// manualChanges tells what happens to files that were changed by hand.
+func (e *installation) manualChanges() string {
+	var b strings.Builder
+	if len(e.files.Kept) > 0 {
+		fmt.Fprintf(&b, "Changed by hand, they stay as they are: %s\n", strings.Join(e.files.Kept, ", "))
+	}
+	if len(e.files.New) > 0 {
+		fmt.Fprintf(&b, "This version has other content for some of them, compare it with yours: %s\n", strings.Join(e.files.New, ", "))
+	}
+	if len(e.files.Lost) > 0 {
+		fmt.Fprintf(&b, "Changed by hand or by another version, but they don't work with this version or these settings. They are replaced, your content is only in the backup: %s\n", strings.Join(e.files.Lost, ", "))
+	}
+	return b.String()
+}
+
+// confirmMigration asks for a backup that the wizard can't make.
+func confirmMigration(ctx context.Context, fio wizard.FormIO, o wizard.Options) error {
+	if !o.Migrate || o.Mongo.Mode != wizard.MongoExternal {
+		return nil
+	}
+	return confirmed(wizard.Confirm(ctx, fio, "I backed up this database, continue?", fmt.Sprintf(
+		"The data is converted to a new format, and gostfix can't undo that. The database on %s is not in the backup of the wizard: going back to the present version needs your own backup of it. Make one now.", o.Mongo.Host)))
+}
+
+func confirmed(ok bool, err error) error {
+	if err == nil && !ok {
+		err = wizard.ErrAborted
+	}
+	return err
+}
+
+// deploy is the only way to replace files or image of an existing installation.
+// Until the backup is complete it changes nothing, and from then on there is a
+// way back.
+func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, compose []string, o *wizard.Options, files []wizard.File) error {
+	out := fio.Out
+	if err := wizard.BuildImage(ctx, runner, *o, wizard.ImageNew, e.source, out); err != nil {
+		if ctx.Err() != nil {
+			return wizard.ErrAborted
+		}
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	newID, err := wizard.ImageID(ctx, runner, wizard.ImageNew)
+	if err == nil && newID == "" {
+		err = errors.New("the image that was built is missing")
+	}
+	if err == nil {
+		err = e.backUp(ctx, runner, out, o.DataDir)
+	}
+	if err != nil {
+		discard(ctx, runner, wizard.ImageNew)
+		return err
+	}
+
+	if err := e.replace(ctx, runner, compose, o, files, newID, out); err != nil {
+		discard(ctx, runner, wizard.ImageNew)
+		return e.failed(ctx, fio, runner, compose, *o, newID, err)
+	}
+	return nil
+}
+
+// replace installs what was built. o always has the recovery point afterwards.
+func (e *installation) replace(ctx context.Context, runner wizard.Runner, compose []string, o *wizard.Options, files []wizard.File, newID string, out io.Writer) error {
+	found := e.inspection.Options
+	found.BeginAttempt(wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup})
+	o.Attempt, o.Previous = found.Attempt, found.Previous
+	if err := wizard.SaveState(o.DataDir, found); err != nil {
+		return err
+	}
+	// An earlier run may have been interrupted before it tagged them. Previous is
+	// first, because the tag of the attempt may be the only one of its image.
+	if err := protect(ctx, runner, o.Previous, wizard.ImagePrevious); err != nil {
+		return err
+	}
+	if err := protect(ctx, runner, o.Attempt, wizard.ImageAttempt); err != nil {
+		return err
+	}
+	if err := wizard.TagImage(ctx, runner, newID, wizard.ImageLocal); err != nil {
+		return err
+	}
+	discard(ctx, runner, wizard.ImageNew)
+
+	if err := writeFiles(o.DataDir, files); err != nil {
+		return err
+	}
+	o.MarkUsed()
+	if err := wizard.SaveState(o.DataDir, *o); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\nThe configuration is in %s\n", o.DataDir)
+	if err := wizard.Start(ctx, runner, compose, *o, out); err != nil {
+		return err
+	}
+
+	done := *o
+	done.MarkUserCreated()
+	replaced := done.FinishAttempt(e.source, newID)
+	if err := wizard.SaveState(o.DataDir, done); err != nil {
+		return err
+	}
+	*o = done
+	if replaced {
+		if err := wizard.TagImage(ctx, runner, o.Previous.ImageID, wizard.ImagePrevious); err != nil {
+			// The other tag still protects the image.
+			fmt.Fprintln(out, err)
+			return nil
+		}
+	}
+	discard(ctx, runner, wizard.ImageAttempt)
+	discard(ctx, runner, wizard.ImageCheck)
+	return nil
+}
+
+// protect tags the image of a recovery point if it still exists. Docker may
+// delete an image without a tag.
+func protect(ctx context.Context, runner wizard.Runner, r *wizard.Recovery, tag string) error {
+	if r == nil || r.ImageID == "" {
+		return nil
+	}
+	id, err := wizard.ImageID(ctx, runner, r.ImageID)
+	if err != nil || id == "" {
+		return err
+	}
+	return wizard.TagImage(ctx, runner, id, tag)
+}
+
+// discard removes a tag that may not exist. A tag that stays does no harm.
+func discard(ctx context.Context, runner wizard.Runner, tag string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	_ = wizard.UntagImage(ctx, runner, tag)
+}
+
+// failed offers to go back after the installation was changed. The result is
+// never nil.
+func (e *installation) failed(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, compose []string, o wizard.Options, newID string, reason error) error {
+	if ctx.Err() != nil {
+		return wizard.ErrAborted
+	}
+	recovery := o.Attempt
+	if recovery == nil || o.Recovery(ctx, runner) != recovery {
+		return fmt.Errorf("%w\nThe wizard can't go back to the old program, because its image or its backup is gone", reason)
+	}
+	b := &goingBack{recovery: *recovery, attempt: true, present: o, copied: true}
+	if err := b.possible(); err != nil {
+		return fmt.Errorf("%w\n%w", reason, err)
+	}
+	fmt.Fprintf(fio.Out, "\nIt failed: %v\n", reason)
+	title, runs := "Go back to "+recovery.Name()+"?", recovery.Name()
+	if recovery.ImageID == newID {
+		title, runs = "Go back to the settings before?", "the installation before"
+	}
+	err := b.confirm(ctx, fio, title, true)
+	if err != nil {
+		if ctx.Err() != nil {
+			return wizard.ErrAborted
+		}
+		return reason // no, or there are no more answers
+	}
+	if err := b.run(ctx, runner, compose, fio.Out); err != nil {
+		return fmt.Errorf("%w\nGoing back failed too: %w", reason, err)
+	}
+	e.runs = true
+	return fmt.Errorf("%w\nThe wizard went back: %s runs again", reason, runs)
+}
+
+// goingBack replaces the present installation with an earlier one.
+type goingBack struct {
+	recovery wizard.Recovery
+	attempt  bool           // it is Options.Attempt, not Previous
+	present  wizard.Options // state of the present installation
+	copied   bool           // the present data is in a backup already
+	saved    string         // where the present data goes
+}
+
+// possible returns what to do by hand if the wizard can't go back.
+func (b *goingBack) possible() error {
+	r, dir := b.recovery, b.present.DataDir
+	if !r.AllData || !mountPoint(dir) {
+		return nil
+	}
+	database := ""
+	if r.NeedsDatabase() {
+		database = " Restore the external database to its state of " + backupDate(r.Backup) + "."
+	}
+	return fmt.Errorf("the wizard can't go back to %s, because %s is a mount point or contains one and can't be replaced as a whole. By hand: run \"docker compose down\" there, move its content away, and copy the content of %s into it with \"cp -a\" as root. A mounted directory stays in its place, only its content is replaced.%s Then run \"docker tag %s %s\", and \"docker compose up -d --wait\" in %s",
+		r.Name(), dir, r.Backup, database, r.ImageID, wizard.ImageLocal, dir)
+}
+
+func (b *goingBack) confirm(ctx context.Context, fio wizard.FormIO, title string, def bool) error {
+	b.saved = wizard.FreeBackupDir(b.present.DataDir, time.Now())
+	r, date := b.recovery, backupDate(b.recovery.Backup)
+	old := r.BackupState()
+	var text strings.Builder
+	fmt.Fprintf(&text, "The mail server will be stopped, and %s is started again with its settings, passwords and certificates of %s.\n", r.Name(), date)
+	if r.AllData {
+		fmt.Fprintf(&text, "Mail and database of that time come back too, because they belong together: mail and changes since then will only be in %s\n", b.saved)
+	} else {
+		text.WriteString("Mail, users and mailboxes stay. Settings that were changed since then go back too.\n")
+		if !b.copied {
+			fmt.Fprintf(&text, "The present data is copied to %s first.\n", b.saved)
+		}
+		if old.Mongo.Mode == wizard.MongoExternal && (old.Mongo.User != b.present.Mongo.User || old.Mongo.Password != b.present.Mongo.Password) {
+			fmt.Fprintf(&text, "That includes user and password of the external MongoDB server %s.\n", old.Mongo.Host)
+		}
+	}
+	if err := confirmed(wizard.ConfirmDefault(ctx, fio, title, text.String(), def)); err != nil {
+		return err
+	}
+	if !r.NeedsDatabase() {
+		return nil
+	}
+	return confirmed(wizard.Confirm(ctx, fio, "I restored the database to its state of "+date+" from my own backup", fmt.Sprintf(
+		"The external MongoDB server %s was used after that backup. The wizard can't restore it, and its present content doesn't fit to the mail files of the backup. Without it nothing is changed.", old.Mongo.Host)))
+}
+
+var backupTime = regexp.MustCompile(`-(\d{4}-\d\d-\d\d)-(\d\d)(\d\d)(\d\d)-backup$`)
+
+func backupDate(backup string) string {
+	match := backupTime.FindStringSubmatch(backup)
+	if match == nil {
+		return "the backup " + backup
+	}
+	return match[1] + " " + match[2] + ":" + match[3] + ":" + match[4]
+}
+
+// run leaves the containers stopped if it fails after something was changed.
+func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []string, out io.Writer) error {
+	fmt.Fprintf(out, "==> Go back to %s\n", b.recovery.Name())
+	dir := b.present.DataDir
+	// A failed start may have left containers that write.
+	containers, err := wizard.ListContainers(ctx, runner, dir)
+	if err == nil {
+		err = wizard.StopContainers(ctx, runner, out, dir, containers)
+	}
+	if err == nil && b.recovery.AllData {
+		err = b.replaceData(ctx, runner, out)
+	} else if err == nil && !b.copied {
+		err = wizard.CopyData(ctx, runner, out, b.recovery.ImageID, dir, b.saved)
+	}
+	if err != nil {
+		err = fmt.Errorf("nothing was changed: %w", err)
+		if !b.copied { // chosen in the menu, so what ran until now may work
+			err = startAgain(ctx, runner, out, containers, err)
+		}
+		return err
+	}
+
+	if err := b.restore(ctx, runner, compose, out); err != nil {
+		// Nothing may run on data that is incomplete or doesn't fit.
+		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if containers, listErr := wizard.ListContainers(stop, runner, dir); listErr == nil {
+			_ = wizard.StopContainers(stop, runner, out, dir, containers)
+		}
+		where := "the backup is " + b.recovery.Backup
+		if b.recovery.AllData || !b.copied {
+			where += ", the data before going back is in " + b.saved
+		}
+		return fmt.Errorf("%w\nThe mail server is stopped, %s", err, where)
+	}
+	return nil
+}
+
+// states returns the state of the restored installation, and the one until it
+// runs: with that the next run of the wizard can repeat going back.
+func (b *goingBack) states() (state, unfinished wizard.Options) {
+	old := b.recovery.BackupState()
+	old.DataDir = b.present.DataDir
+	state = b.present.RestoredState(old, b.attempt)
+	unfinished = state
+	unfinished.Attempt = &b.recovery
+	return state, unfinished
+}
+
+// replaceData puts a copy of the backup in the place of the present data. The
+// state in the backup is out of date, so it is replaced before the copy is used.
+// If it fails nothing was changed.
+func (b *goingBack) replaceData(ctx context.Context, runner wizard.Runner, out io.Writer) error {
+	// The copy has the name that the present data gets.
+	if err := wizard.CopyData(ctx, runner, out, b.recovery.ImageID, b.recovery.Backup, b.saved); err != nil {
+		return err
+	}
+	_, unfinished := b.states()
+	err := wizard.SaveState(b.saved, unfinished)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = wizard.SwapData(b.present.DataDir, b.saved)
+	}
+	if err != nil {
+		return fmt.Errorf("%w\n%s is only a copy of the backup %s, you can delete it", err, b.saved, b.recovery.Backup)
+	}
+	return nil
+}
+
+func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose []string, out io.Writer) error {
+	r, dir := b.recovery, b.present.DataDir
+	state, unfinished := b.states()
+	if !r.AllData {
+		if err := wizard.RestoreConfig(r.Backup, dir); err != nil {
+			return err
+		}
+		if err := wizard.SaveState(dir, unfinished); err != nil {
+			return err
+		}
+	}
+
+	// Only images with a format have the command.
+	checkBefore, checkAfter := false, false
+	if r.NeedsDatabase() {
+		checkBefore, checkAfter = r.Build.Format == 0, r.Build.Format != 0
+	}
+	if checkBefore {
+		if err := checkerImage(ctx, runner, r.ImageID); err != nil {
+			return err
+		}
+		if err := wizard.CheckData(ctx, runner, compose, state, r.Build.DataFormat(), out); err != nil {
+			return err
+		}
+	}
+	if err := wizard.TagImage(ctx, runner, r.ImageID, wizard.ImageLocal); err != nil {
+		return err
+	}
+	if checkAfter {
+		if err := wizard.CheckData(ctx, runner, compose, state, 0, out); err != nil {
+			return err
+		}
+	}
+	if err := wizard.Restart(ctx, runner, compose, state, out); err != nil {
+		return err
+	}
+	if err := wizard.SaveState(dir, state); err != nil {
+		return err
+	}
+	discard(ctx, runner, wizard.ImageAttempt)
+	discard(ctx, runner, wizard.ImageCheck)
+	if state.Previous == nil {
+		discard(ctx, runner, wizard.ImagePrevious)
+	}
+	return nil
+}
+
+// checkerImage makes gostfix:local an image that can check the data. old can't,
+// and it is gostfix:local already if going back to it failed before.
+func checkerImage(ctx context.Context, runner wizard.Runner, old string) error {
+	local, err := wizard.ImageID(ctx, runner, wizard.ImageLocal)
+	if err != nil {
+		return err
+	}
+	if local != "" && local != old {
+		return wizard.TagImage(ctx, runner, local, wizard.ImageCheck)
+	}
+	checker, err := wizard.ImageID(ctx, runner, wizard.ImageCheck)
+	if err != nil {
+		return err
+	}
+	if checker == "" {
+		return fmt.Errorf("the image %s, which checks the format of the database, is gone. Update gostfix first, then go back again", wizard.ImageCheck)
+	}
+	return wizard.TagImage(ctx, runner, checker, wizard.ImageLocal)
+}
+
+// goBack is the choice in the menu.
+func (e *installation) goBack(ctx context.Context, fio wizard.FormIO, runner wizard.Runner) error {
+	o := e.inspection.Options
+	recovery := e.inspection.Versions.Back
+	b := &goingBack{recovery: *recovery, attempt: recovery == o.Attempt, present: o}
+	if err := b.possible(); err != nil {
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	if err := b.confirm(ctx, fio, "Go back to "+recovery.Name()+"?", false); err != nil {
+		return err
+	}
+	compose, err := wizard.DetectCompose(ctx, runner)
+	if err != nil {
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	if err := b.run(ctx, runner, compose, fio.Out); err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintln(fio.Out, err)
+			return wizard.ErrAborted
+		}
+		return err
+	}
+	fmt.Fprintf(fio.Out, "\n%s runs again.\nThe data before going back is in %s\nThe backup %s stays, too.\n", recovery.Name(), b.saved, filepath.Clean(recovery.Backup))
+	return nil
+}
