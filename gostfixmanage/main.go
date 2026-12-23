@@ -27,13 +27,16 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"gostfix/config"
 	"gostfix/db"
@@ -57,6 +60,8 @@ func usage(out io.Writer) {
 Type:
 	user - adds or removes user
 	email - adds or removes email
+	check-format - fails if this gostfix can't use the data
+	migrate - converts the data to the format of this gostfix, everything else has to be stopped
 
 Commands:
 	add - adds record to gostfix database
@@ -65,40 +70,14 @@ Commands:
 Examples:
 	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-update-existing]
 	gostfixmanage email add <user> <email> [-skip-existing]
+	gostfixmanage check-format [-init | -expect <format>]
+	gostfixmanage migrate
 `)
 }
 
+const mainConfig = "data/main.ini"
+
 func main() {
-	if len(os.Args) < 4 {
-		usage(os.Stdout)
-		os.Exit(1)
-	}
-
-	serviceConfig, err := config.LoadServiceConfig("data/gostfix.json", os.Args)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
-	}
-
-	cfg, ok := serviceConfig.Databases["gostfix"]
-	if !ok {
-		fmt.Fprintln(os.Stderr, "Error: database configuration 'gostfix' not found")
-		os.Exit(1)
-	}
-	cfg.UseExternalConfig = true
-
-	mode, err := config.LoadMailboxMode("data/main.ini")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
-	}
-
-	storage, err := db.NewStorage(cfg, db.WithSingleMailbox(mode == config.MailboxModeSingle))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\n", err)
-		os.Exit(1)
-	}
-
 	readPassword := func() (string, error) {
 		fmt.Print("Password:")
 		password, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -109,10 +88,59 @@ func main() {
 		return string(password), nil
 	}
 
-	if err := run(os.Args[1:], storage, readPassword, os.Stdin, os.Stdout); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := dispatch(ctx, os.Args[1:], openFormat, openStorage, readPassword, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func databaseConfig() (config.DatabaseConfig, error) {
+	serviceConfig, err := config.LoadServiceConfig("data/gostfix.json", os.Args)
+	if err != nil {
+		return config.DatabaseConfig{}, fmt.Errorf("error loading config: %w", err)
+	}
+	cfg, ok := serviceConfig.Databases["gostfix"]
+	if !ok {
+		return cfg, errors.New("error: database configuration 'gostfix' not found")
+	}
+	cfg.UseExternalConfig = true
+	return cfg, nil
+}
+
+func openStorage() (UserEmailManager, error) {
+	cfg, err := databaseConfig()
+	if err != nil {
+		return nil, err
+	}
+	mode, err := config.LoadMailboxMode(mainConfig)
+	if err != nil {
+		return nil, fmt.Errorf("error loading config: %w", err)
+	}
+	storage, err := db.NewStorage(cfg, db.WithSingleMailbox(mode == config.MailboxModeSingle))
+	if err != nil {
+		return nil, fmt.Errorf("error connecting to database: %w", err)
+	}
+	return storage, nil
+}
+
+// openFormat needs the complete configuration: a check that doesn't know the
+// mail directory would accept too much.
+func openFormat() (formatStore, error) {
+	cfg, err := databaseConfig()
+	if err != nil {
+		return nil, err
+	}
+	mail, attachments, err := config.LoadDataDirs(mainConfig)
+	if err != nil {
+		return nil, fmt.Errorf("error loading config: %w", err)
+	}
+	database, err := db.Connect(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("error connecting to database: %w", err)
+	}
+	return dataFormat{db.Data{DB: database, MailDir: mail, Attachments: attachments}}, nil
 }
 
 // addOptions are the optional flags following the positional arguments of "add".

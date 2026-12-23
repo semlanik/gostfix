@@ -113,16 +113,7 @@ func stateOf(o Options) (File, error) {
 // Plan returns the files of the deployment without writing anything.
 func Plan(o Options, now time.Time) ([]File, error) {
 	var files []File
-	for _, f := range []struct {
-		path   string
-		render func(Options) ([]byte, error)
-	}{
-		{"config/main.ini", RenderMainIni},
-		{"config/gostfix.json", RenderServiceConfig},
-		{"config/main.cf", RenderPostfixMain},
-		{"config/master.cf", RenderPostfixMaster},
-		{composeFile, RenderCompose},
-	} {
+	for _, f := range generatedFiles {
 		data, err := f.render(o)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.path, err)
@@ -139,6 +130,7 @@ func Plan(o Options, now time.Time) ([]File, error) {
 	}
 
 	// The state is written last, so it only describes complete setups.
+	o.Generated = Recorded(o.Generated, files)
 	state, err := stateOf(o)
 	if err != nil {
 		return nil, err

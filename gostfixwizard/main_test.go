@@ -31,7 +31,13 @@ func (f *fakeRunner) Run(_ context.Context, stdin io.Reader, out io.Writer, name
 	if f.fail != "" && strings.Contains(command, f.fail) {
 		return errors.New("command failed")
 	}
-	_, _ = io.WriteString(out, "2.40.0\n")
+	switch {
+	case strings.HasPrefix(command, "git ") && strings.Contains(command, " rev-parse "):
+		_, _ = io.WriteString(out, installedBuild.Revision+"\n")
+	case strings.HasPrefix(command, "git "): // no uncommitted changes
+	default:
+		_, _ = io.WriteString(out, "2.40.0\n")
+	}
 	return nil
 }
 

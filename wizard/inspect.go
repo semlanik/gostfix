@@ -28,6 +28,15 @@ type Inspection struct {
 	Blocked  string   // why it can't be repaired
 	Locked   string   // why nothing may be changed
 	Ask      Missing
+	Versions Versions
+}
+
+// AddVersions adds what is known about the installed gostfix and the source.
+func (i *Inspection) AddVersions(v Versions) {
+	i.Versions = v
+	if a := i.Options.Attempt; a != nil {
+		i.problem("", "the last change didn't finish, %s was the last that worked", a.Name())
+	}
 }
 
 func (i *Inspection) problem(path, format string, args ...any) {
@@ -80,17 +89,8 @@ func (i *Inspection) checkState(dir string) {
 }
 
 func (i *Inspection) checkConfig() error {
-	for _, f := range []struct {
-		path   string
-		render func(Options) ([]byte, error)
-		check  func(got, want []byte) error
-	}{
-		{"config/main.ini", RenderMainIni, checkMainIni},
-		{"config/gostfix.json", RenderServiceConfig, checkServiceConfig},
-		{"config/main.cf", RenderPostfixMain, checkMainCF},
-		{"config/master.cf", RenderPostfixMaster, checkMasterCF},
-		{composeFile, RenderCompose, checkCompose},
-	} {
+	i.checkMongoTag()
+	for _, f := range generatedFiles {
 		want, err := f.render(i.Options)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.path, err)
@@ -109,6 +109,24 @@ func (i *Inspection) checkConfig() error {
 		}
 	}
 	return nil
+}
+
+// checkMongoTag keeps the major version of an existing database: MongoDB can't
+// skip one, so its update is a separate step.
+func (i *Inspection) checkMongoTag() {
+	data, err := os.ReadFile(filepath.Join(i.Options.DataDir, composeFile))
+	if err != nil {
+		return
+	}
+	tag := MongoTag(data)
+	if tag == "" {
+		return
+	}
+	i.Options.MongoTag = ""
+	if !SameMajor(tag, defaultMongoTag) {
+		i.Options.MongoTag = tag
+		i.note("MongoDB %s is installed and stays, this gostfix is made for MongoDB %s: it has to be updated separately, one major version at a time", tag, defaultMongoTag)
+	}
 }
 
 func (i *Inspection) checkSecrets() {
@@ -238,6 +256,18 @@ func (i Inspection) Report() string {
 	fmt.Fprintf(&b, "%s\n", i.Options.Summary())
 	if !i.StateOK {
 		b.WriteString("Your answers are lost, the values above were read from the other files or are defaults.\n\n")
+	}
+	if v := i.Versions; v.Checked {
+		fmt.Fprintf(&b, "%-16s %s\n%-16s %s\n", "Installed:", v.Installed, "This source:", v.Source)
+		switch {
+		case i.Options.Attempt != nil:
+			// The image may be the new one, but it never worked.
+		case v.Same():
+			b.WriteString("gostfix is up to date.\n")
+		case v.Older():
+			b.WriteString("This source is older: it can't use the data of the installed version. Update the source to change this installation.\n")
+		}
+		b.WriteString("\n")
 	}
 	if len(i.Problems) == 0 {
 		b.WriteString("The configuration is valid and complete. The content of mail and database wasn't checked.\n")

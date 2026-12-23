@@ -46,9 +46,11 @@ If the directory already has an installation, the wizard checks its configuratio
 everything that is missing or broken, and asks what to do:
 
 - keep it: nothing is changed or stopped
+- update gostfix, if the source is another version than the installed one, see below
 - restore what is missing: only missing and broken files are written again, your own changes in the other files stay.
   If the stored answers of the wizard are lost, it asks all questions again and writes all files
-- change the settings: asks all questions again, with the current settings as defaults, and writes all files
+- change the settings: asks all questions again, with the current settings as defaults
+- go back to the version or the settings before, see below
 - create a new clean installation
 
 Everything except keeping it stops the mail server and makes a backup first, next to the data directory, for example
@@ -56,17 +58,50 @@ Everything except keeping it stops the mail server and makes a backup first, nex
 which needs time and as much free space again. The wizard never deletes backups. They contain mail, passwords and private keys,
 and an existing MongoDB server is not part of them.
 
-To go back to a backup, run `docker compose down` in the data directory, move the directory away, rename the backup to its
-name and run `docker compose up -d --wait` there.
+To go back to a backup by hand, run `docker compose down` in the data directory, move the directory away, rename the backup
+to its name and run `docker compose up -d --wait` there. If the directory or a part of it is a mount point, leave that
+in its place and replace its content instead, as root with `cp -a`. The image `gostfix:local` has to be the one of that time.
 
 Lost mail, a lost database and a lost password of the MongoDB container can't be restored by the wizard, only from a backup.
 Only one installation per machine is possible: another one with a different data directory is stopped too.
+
+## Update
+
+Update the source, then start the wizard in it and choose "Update gostfix":
+
+```
+git pull
+go run ./gostfixwizard
+```
+
+It shows the installed version and the one of the source, and what is going to happen, before it changes anything. The new image
+is built while the mail server still runs. Then the server is stopped, the data is copied, converted if its format changed, and the
+new version is started. Mail, users, mailboxes, settings, passwords and certificates stay.
+
+If something fails, the wizard offers to go back at once. After a successful update "Go back" in the menu does it later, one
+version back:
+
+- If both versions use the same data format and database, mail that arrived since then stays.
+- Otherwise files and database have to go back together: newer mail is only in the renamed data directory then. An existing
+  MongoDB server isn't in the backup, so the wizard asks you to restore your own backup of it first. Make one before an update
+  that converts the data, the wizard reminds you.
+
+If the data directory or a part of it, for example `mail/`, is a mount point, the wizard can't replace it as a whole. In the second
+case it tells you the commands to go back by hand.
+
+An older gostfix refuses data that a newer one converted: neither gostfix nor postfix starts, the log tells why.
+
+Files in `config/` and `compose.yaml` that you changed by hand stay. If the new version needs other content, it is written next to
+yours, for example as `config/main.cf.new`. A file that doesn't work any more, or that has to change because you answered something
+else, is replaced: the wizard says so before it asks, and yours is in the backup.
+
+MongoDB in the container keeps its major version. It can only be updated one major version at a time, which the wizard doesn't do.
 
 ## Options
 
 | Flag | |
 | --- | --- |
-| `-no-start` | only write the files and print the commands that start the server |
+| `-no-start` | only write the files and print the commands that start the server, not possible for an update |
 | `-accessible` | plain prompts instead of full screen forms |
 | `-source DIR` | gostfix source directory, if it isn't the current one |
 

@@ -27,4 +27,7 @@ package common
 
 const (
 	Version = "0.1.0 alpha"
+	// DataFormat is the format of the database and the mailbox files, see
+	// db/format.go.
+	DataFormat = 1
 )
