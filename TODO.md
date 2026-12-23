@@ -44,6 +44,21 @@
     stored answers too.
   - Passwords are asked again, and the wizard should say so.
 
+- [ ] **Install and update without questions.** Command line arguments, a configuration file, or both, so that an
+  installation or an update runs without going through the wizard, for example in a script.
+  - Every answer of the forms can be given: data directory, domain, ports, MongoDB, mailbox mode, user and certificate.
+  - The action can be given too: install, update, restore, change the settings, go back, update MongoDB.
+
+  To consider:
+  - Passwords don't belong in arguments, because other users can see them in the process list. Read them from a file, the
+    environment or the standard input.
+  - Arguments win over the configuration file, and the file over the stored answers of an existing installation.
+  - The same checks as in the forms. A missing or wrong value ends with an error that names it, never with a question.
+  - Confirmations need an explicit argument like `-yes`. Risky steps, such as an older version or a clean installation, need
+    their own.
+  - Exit codes that a script can tell apart: done, nothing to do, refused, failed and went back.
+  - The file could have the same format as the answers of an interrupted installation (see above).
+
 - [ ] **Update the Go driver of MongoDB to 2.x.** MongoDB doesn't list the driver 1.17 as tested with MongoDB 9.0, which new
   installations use. Login, delivery, reading, attachments and deleting were tested with both. Version 2 changes the API that
   the whole package `db` uses.
