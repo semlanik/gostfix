@@ -26,8 +26,11 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -36,6 +39,7 @@ import (
 	"syscall"
 
 	"gostfix/auth"
+	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
 	"gostfix/sasl"
@@ -234,14 +238,43 @@ func (e *GostfixEngine) ReadStats() []*service.NanoServiceStats {
 	return result
 }
 
-func main() {
-	enableProfile := flag.Bool("profile", false, "enable CPU profiling")
-	flag.Parse()
+// parseArgs handles the command line. done tells that there is nothing left to do.
+func parseArgs(args []string, out io.Writer) (profile, done bool, err error) {
+	flags := flag.NewFlagSet("gostfix", flag.ContinueOnError)
+	flags.SetOutput(out)
+	flags.BoolVar(&profile, "profile", false, "enable CPU profiling")
+	version := flags.Bool("version", false, "print the version and exit")
+	asJSON := flags.Bool("json", false, "print the version as JSON, only with -version")
+	if err := flags.Parse(args); err != nil {
+		return false, false, err
+	}
+	if *version {
+		return false, true, common.WriteVersion(out, "gostfix", *asJSON)
+	}
+	if *asJSON {
+		err = errors.New("-json needs -version")
+		fmt.Fprintln(out, err)
+	}
+	return profile, false, err
+}
 
-	if *enableProfile {
+func main() {
+	var out bytes.Buffer
+	enableProfile, done, err := parseArgs(os.Args[1:], &out)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(os.Stderr, out.String())
+		os.Exit(2)
+	}
+	fmt.Print(out.String())
+	if err != nil || done {
+		return
+	}
+
+	if enableProfile {
 		defer profile.Start().Stop()
 	}
 
+	log.Printf("gostfix %s", common.ThisBuild())
 	engine, err := NewGostfixEngine()
 	if err != nil {
 		log.Fatalf("Unable to initialize gostfix engine: %v", err)

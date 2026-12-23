@@ -27,6 +27,23 @@
 - [x] **Update MongoDB.** It can only be updated one major version at a time, so this is a separate step in the menu, with
   a backup and a way back.
 
+- [x] **Version with the git commit.** Programs, web interface and images know the commit they were built from. The wizard checks that
+  the new image has the right one, that the server runs with it, and tells whether a source is newer or older.
+
+- [ ] **Remember the answers of an interrupted installation.** Found in the manual tests: whoever cancels the wizard, or a slow
+  build, has to enter everything again.
+  - Store the answers in a file in `/tmp` while the wizard runs, **except the passwords**.
+  - The next start suggests them as defaults in the respective fields, so that pressing "tab" is enough. This includes the data
+    directory in the first step.
+  - Remove the file once the installation was successful.
+
+  To consider:
+  - `/tmp` is shared: the file has to belong to the user, be readable only by them, and never be followed through a link.
+  - The answers have to be stored after each step, not only at the end, because Ctrl+C can come at any time.
+  - "Create a new clean installation" starts with the defaults today. After an interrupted installation it should suggest the
+    stored answers too.
+  - Passwords are asked again, and the wizard should say so.
+
 - [ ] **Update the Go driver of MongoDB to 2.x.** MongoDB doesn't list the driver 1.17 as tested with MongoDB 9.0, which new
   installations use. Login, delivery, reading, attachments and deleting were tested with both. Version 2 changes the API that
   the whole package `db` uses.

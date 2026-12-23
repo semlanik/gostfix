@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands, tests replace it.
@@ -98,6 +99,7 @@ func buildCommand(o Options, tag string, b Build) []string {
 	command := []string{"docker", "build", "-t", tag}
 	if b != (Build{}) {
 		command = append(command,
+			"--build-arg", "GOSTFIX_REVISION="+b.Revision,
 			"--label", labelVersion+"="+b.Version,
 			"--label", labelRevision+"="+b.Revision,
 			"--label", labelFormat+"="+strconv.Itoa(b.DataFormat()))
@@ -116,12 +118,58 @@ func composeCommand(compose []string, o Options, args []string) []string {
 	return slices.Concat(compose, []string{"--project-directory", o.DataDir}, args)
 }
 
-// Deploy builds the image and starts the services. Output of the commands goes to out.
-func Deploy(ctx context.Context, r Runner, compose []string, o Options, out io.Writer) error {
-	if err := BuildImage(ctx, r, o, imageTag, o.installedBuild(), out); err != nil {
+// BuildNew builds ImageNew and checks that it is want and that source still
+// returns want. It returns the image ID. After an error the tag is gone.
+func BuildNew(ctx context.Context, r Runner, o Options, want Build, source func(context.Context) (Build, error), out io.Writer) (imageID string, err error) {
+	defer func() {
+		if err != nil {
+			DiscardImage(ctx, r, ImageNew)
+		}
+	}()
+	if err := BuildImage(ctx, r, o, ImageNew, want, out); err != nil {
+		return "", err
+	}
+	imageID, err = ImageID(ctx, r, ImageNew)
+	if err == nil && imageID == "" {
+		err = errors.New("the image that was built is missing")
+	}
+	if err == nil {
+		err = VerifyImage(ctx, r, ImageNew, want)
+	}
+	if err != nil {
+		return "", err
+	}
+	now, err := source(ctx)
+	if err != nil {
+		return "", err
+	}
+	if now != want {
+		return "", fmt.Errorf("the source changed while the wizard ran, from %s to %s. Run gostfixwizard again", want, now)
+	}
+	return imageID, nil
+}
+
+// StartNew makes the image of BuildNew the installed one and starts a new
+// installation with it.
+func StartNew(ctx context.Context, r Runner, compose []string, o Options, imageID string, out io.Writer) error {
+	if err := TagImage(ctx, r, imageID, imageTag); err != nil {
 		return err
 	}
-	return Start(ctx, r, compose, o, out)
+	DiscardImage(ctx, r, ImageNew)
+	if err := NoteUnknown(out, CheckComposeImage(ctx, r, compose, o.DataDir)); err != nil {
+		return err
+	}
+	if err := Start(ctx, r, compose, o, out); err != nil {
+		return err
+	}
+	return NoteUnknown(out, VerifyRunning(ctx, r, o.DataDir, imageID))
+}
+
+// DiscardImage removes a tag that may not exist. A tag that stays does no harm.
+func DiscardImage(ctx context.Context, r Runner, tag string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	_ = UntagImage(ctx, r, tag)
 }
 
 // BuildImage builds tag from the source directory. The zero Build adds no labels.

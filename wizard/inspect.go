@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"charm.land/lipgloss/v2"
 )
 
 // Problem is something missing or broken. Path is relative to the data
@@ -46,6 +49,14 @@ func (i *Inspection) AddVersions(v Versions) {
 func (i *Inspection) problem(path, format string, args ...any) {
 	i.Problems = append(i.Problems, Problem{path, fmt.Sprintf(format, args...)})
 }
+
+// Broken tells whether a file is among the problems.
+func (i Inspection) Broken(path string) bool {
+	return slices.ContainsFunc(i.Problems, func(p Problem) bool { return p.Path == path })
+}
+
+// Note adds something that the user should know.
+func (i *Inspection) Note(text string) { i.note("%s", text) }
 
 func (i *Inspection) note(format string, args ...any) {
 	i.Notes = append(i.Notes, fmt.Sprintf(format, args...))
@@ -183,7 +194,7 @@ func (i Inspection) mongoNote() string {
 		return ""
 	case can:
 		return "MongoDB can be updated, that is a choice of its own"
-	case i.mongoTag == "" && slices.ContainsFunc(i.Problems, func(p Problem) bool { return p.Path == composeFile }):
+	case i.mongoTag == "" && i.Broken(composeFile):
 		return "repair the installation first, then update MongoDB"
 	case i.mongoTag == "":
 		return "the wizard only updates MongoDB if it is the official image with a version, like mongo:8"
@@ -320,7 +331,19 @@ func (i *Inspection) NoContainers(reason error) {
 	i.Locked = fmt.Sprintf("Docker doesn't answer (%v), so the mail server may be running. Start Docker, or get access to it, to change this installation.", reason)
 }
 
+// Report describes the installation as plain text.
 func (i Inspection) Report() string {
+	return i.report(func(_ lipgloss.Style, text ...string) string { return strings.Join(text, " ") })
+}
+
+// WriteReport prints the report with a highlighted comparison of the versions.
+// Only a terminal gets colors.
+func (i Inspection) WriteReport(out io.Writer) error {
+	_, err := lipgloss.Fprintln(out, i.report(lipgloss.Style.Render))
+	return err
+}
+
+func (i Inspection) report(render func(lipgloss.Style, ...string) string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", i.Options.Summary())
 	if !i.StateOK {
@@ -328,13 +351,12 @@ func (i Inspection) Report() string {
 	}
 	if v := i.Versions; v.Checked {
 		fmt.Fprintf(&b, "%-16s %s\n%-16s %s\n", "Installed:", v.Installed, "This source:", v.Source)
-		switch {
-		case i.Options.Attempt != nil:
-			// The image may be the new one, but it never worked.
-		case v.Same():
-			b.WriteString("gostfix is up to date.\n")
-		case v.Older():
-			b.WriteString("This source is older: it can't use the data of the installed version. Update the source to change this installation.\n")
+		if text, good := i.comparison(); text != "" {
+			style := attentionStyle
+			if good {
+				style = goodStyle
+			}
+			b.WriteString(render(style, text) + "\n")
 		}
 		b.WriteString("\n")
 	}
@@ -362,6 +384,24 @@ func (i Inspection) Report() string {
 		}
 	}
 	return b.String()
+}
+
+// comparison compares the source with the installed gostfix in one line, "" if
+// there is nothing to say. good tells that nothing needs attention.
+func (i Inspection) comparison() (text string, good bool) {
+	v := i.Versions
+	switch {
+	case i.Options.Attempt != nil:
+		// The image may be the new one, but it never worked.
+		return "", false
+	case v.Same():
+		return "gostfix is up to date.", true
+	case v.Older():
+		return "This source is older: it can't use the data of the installed version. Update the source to change this installation.", false
+	case v.Undecided():
+		return "It isn't known which one is newer: this source doesn't have the installed commit, or its history is incomplete. \"git fetch\" may help, in a shallow clone \"git fetch --unshallow\".", false
+	}
+	return strings.TrimSuffix(v.Distance.report(), "\n"), v.Distance.Added > 0 && v.Distance.Missing == 0
 }
 
 // Repair selects the planned files that are missing or broken, and the state.

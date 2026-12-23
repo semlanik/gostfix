@@ -24,6 +24,7 @@ type Versions struct {
 	Checked           bool // false: nothing is known, there are no choices about versions
 	Installed, Source Build
 	Back              *Recovery // where the installation can go back to, or nil
+	Distance          Distance  // from Installed to Source
 }
 
 // Same tells that both builds are known and equal.
@@ -31,6 +32,21 @@ func (v Versions) Same() bool { return v.Installed.Known() && v.Installed == v.S
 
 // Older tells that the source can't read the data of the installation.
 func (v Versions) Older() bool { return v.Source.DataFormat() < v.Installed.DataFormat() }
+
+// Downgrade tells that the source lacks commits of the installation and has no others.
+func (v Versions) Downgrade() bool {
+	return v.Distance.Known && v.Distance.Missing > 0 && v.Distance.Added == 0
+}
+
+// Undecided tells that both have a commit, but the source doesn't know the installed one.
+func (v Versions) Undecided() bool {
+	return !v.Distance.Known && v.Installed.Revision != "" && v.Source.Revision != "" && !v.Same()
+}
+
+// Diverged tells that both have commits that the other one lacks.
+func (v Versions) Diverged() bool {
+	return v.Distance.Known && v.Distance.Missing > 0 && v.Distance.Added > 0
+}
 
 // Actions returns the possible choices.
 func (i Inspection) Actions() []Action {
@@ -84,6 +100,11 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 		description = "The backup of before the update stays."
 	} else {
 		labels[ActionUpdateMongo] = "Update MongoDB from " + from + " to " + defaultMongoTag
+	}
+	if i.Versions.Downgrade() {
+		labels[ActionUpdate] = "Replace gostfix by the older " + i.Versions.Source.String()
+	} else if i.Versions.Diverged() || i.Versions.Undecided() {
+		labels[ActionUpdate] = "Replace gostfix by " + i.Versions.Source.String()
 	}
 	if back := i.Versions.Back; back != nil {
 		labels[ActionGoBack] = "Go back to " + back.Name()

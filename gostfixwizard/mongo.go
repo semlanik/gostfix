@@ -29,6 +29,9 @@ func (e *installation) updateMongo(ctx context.Context, fio wizard.FormIO, runne
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
 	compose, err := wizard.DetectCompose(ctx, runner)
+	if err == nil {
+		err = wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, o.DataDir))
+	}
 	if err != nil {
 		return unchanged(err)
 	}
@@ -137,6 +140,9 @@ func (e *installation) replaceMongo(ctx context.Context, runner wizard.Runner, c
 		}
 	}
 	if err := wizard.Restart(ctx, runner, compose, *o, out); err != nil {
+		return err
+	}
+	if err := wizard.NoteUnknown(out, wizard.VerifyRunning(ctx, runner, o.DataDir, e.imageID)); err != nil {
 		return err
 	}
 	return finishAttempt(ctx, runner, o, *o, e.build, e.imageID, out)

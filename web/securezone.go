@@ -31,7 +31,6 @@ import (
 	"net/http"
 
 	"gostfix/auth"
-	"gostfix/common"
 )
 
 func (s *Server) handleSecureZone(w http.ResponseWriter, r *http.Request, user string) {
@@ -70,7 +69,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, user str
 		fmt.Fprint(w, s.templater.ExecuteSettings(&struct {
 			Version  string
 			FullName string
-		}{common.Version, info.FullName}))
+		}{thisBuild().String(), info.FullName}))
 	case http.MethodPatch:
 		s.handleSettingsUpdate(w, r, user)
 	}

@@ -67,8 +67,8 @@ func TestSourceBuild(t *testing.T) {
 		t.Fatalf("parseVersion() = %q, %d, %v", version, format, err)
 	}
 	r := &versionRunner{outputs: map[string]string{
-		"git -C " + dir + " rev-parse --short=12 HEAD":               "abc123\n",
-		"git -C " + dir + " status --porcelain --untracked-files=no": "",
+		"git -C " + dir + " rev-parse --short=12 HEAD":                   "abc123\n",
+		"git -C " + dir + " status --porcelain -z --untracked-files=all": "",
 	}}
 	got, err := SourceBuild(context.Background(), r, dir)
 	if err != nil || got != (Build{Version: "1.2.3", Revision: "abc123", Format: 2}) {
@@ -78,14 +78,14 @@ func TestSourceBuild(t *testing.T) {
 		t.Fatalf("commands = %v", r.commands)
 	}
 
-	head, status := "git -C "+dir+" rev-parse --short=12 HEAD", "git -C "+dir+" status --porcelain --untracked-files=no"
+	head, status := "git -C "+dir+" rev-parse --short=12 HEAD", "git -C "+dir+" status --porcelain -z --untracked-files=all"
 	failed := errors.New("failed")
 	for name, tt := range map[string]struct {
 		status string
 		errs   map[string]error
 		want   string
 	}{
-		"uncommitted changes": {" M main.go\n", nil, "abc123+"},
+		"uncommitted changes": {" M main.go\x00", nil, "abc123+"},
 		"unknown changes":     {"", map[string]error{status: failed}, "abc123+"},
 		"no git":              {"", map[string]error{head: failed, status: failed}, ""},
 	} {

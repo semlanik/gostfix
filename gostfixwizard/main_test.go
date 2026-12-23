@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -32,13 +34,30 @@ func (f *fakeRunner) Run(_ context.Context, stdin io.Reader, out io.Writer, name
 		return errors.New("command failed")
 	}
 	switch {
+	case strings.Contains(command, "--is-shallow-repository"):
+		_, _ = io.WriteString(out, "false\n")
 	case strings.HasPrefix(command, "git ") && strings.Contains(command, " rev-parse "):
 		_, _ = io.WriteString(out, installedBuild.Revision+"\n")
 	case strings.HasPrefix(command, "git "): // no uncommitted changes
+	case versionQuestion.MatchString(command):
+		answerVersion(out, installedBuild)
+	case strings.HasSuffix(command, " config --format json"):
+		answerConfig(out, "gostfix:local")
 	default:
 		_, _ = io.WriteString(out, "2.40.0\n")
 	}
 	return nil
+}
+
+// versionQuestion is the command that asks the program in an image.
+var versionQuestion = regexp.MustCompile(`^docker run --rm --pull never --network none --entrypoint /gostfix/bin/gostfix \S+ -version -json$`)
+
+func answerVersion(out io.Writer, b wizard.Build) {
+	_ = json.NewEncoder(out).Encode(b)
+}
+
+func answerConfig(out io.Writer, image string) {
+	_, _ = fmt.Fprintf(out, "{\n  \"services\": {\n    \"gostfix\": {\n      \"image\": %q\n    }\n  }\n}\n", image)
 }
 
 func runWizard(t *testing.T, runner wizard.Runner, flags []string, lines ...string) (string, error) {

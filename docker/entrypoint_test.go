@@ -240,3 +240,21 @@ func TestEntrypointFormatCommands(t *testing.T) {
 		}
 	}
 }
+
+// The version can be asked whatever is wrong with configuration, data or database.
+func TestVersionOfEntrypoint(t *testing.T) {
+	for _, args := range [][]string{{"manage", "version"}, {"manage", "version", "-json"}} {
+		e := newEntrypoint(t)
+		if err := os.RemoveAll(filepath.Join(e.root, "config")); err != nil {
+			t.Fatal(err)
+		}
+		before := e.mail()
+		log, code := e.run("3", args...)
+		if want := "gostfixmanage " + strings.Join(args[1:], " "); code != 0 || len(log) != 1 || log[0] != want {
+			t.Errorf("exit %d, ran %q, want only %q", code, log, want)
+		}
+		if e.mail() != before {
+			t.Error("/postfix was changed")
+		}
+	}
+}

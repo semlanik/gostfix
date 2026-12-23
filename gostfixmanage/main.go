@@ -62,6 +62,7 @@ Type:
 	email - adds or removes email
 	check-format - fails if this gostfix can't use the data
 	migrate - converts the data to the format of this gostfix, everything else has to be stopped
+	version - prints the version of this gostfix, needs neither configuration nor database
 
 Commands:
 	add - adds record to gostfix database
@@ -72,6 +73,7 @@ Examples:
 	gostfixmanage email add <user> <email> [-skip-existing]
 	gostfixmanage check-format [-init | -expect <format>]
 	gostfixmanage migrate
+	gostfixmanage version [-json]
 `)
 }
 

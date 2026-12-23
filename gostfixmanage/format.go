@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 
+	"gostfix/common"
 	"gostfix/db"
 )
 
@@ -64,6 +65,9 @@ func (f dataFormat) Migrate(ctx context.Context) (from, to int, err error) {
 // the command needs: the storage refuses data that has to be migrated.
 func dispatch(ctx context.Context, args []string, openFormat func() (formatStore, error), openStorage func() (UserEmailManager, error),
 	readPassword func() (string, error), in io.Reader, out io.Writer) error {
+	if len(args) > 0 && args[0] == "version" {
+		return runVersion(args[1:], out)
+	}
 	if len(args) > 0 && (args[0] == "check-format" || args[0] == "migrate") {
 		store, err := openFormat()
 		if err != nil {
@@ -79,6 +83,19 @@ func dispatch(ctx context.Context, args []string, openFormat func() (formatStore
 		return err
 	}
 	return run(args, storage, readPassword, in, out)
+}
+
+func runVersion(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("version", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	asJSON := flags.Bool("json", false, "")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	return common.WriteVersion(out, "gostfixmanage", *asJSON)
 }
 
 // runFormat runs "check-format" and "migrate".

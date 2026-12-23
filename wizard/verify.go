@@ -1,0 +1,120 @@
+package wizard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+// ErrOtherImage tells that the server isn't or wouldn't be the wanted one.
+var ErrOtherImage = errors.New("another image of gostfix is used")
+
+// OtherImageReasons is shown whenever compose starts another image.
+const OtherImageReasons = "Look for a compose.override.yaml in the data directory, and for the variable COMPOSE_FILE in the environment"
+
+// VerifyImage checks that the gostfix in image is want.
+func VerifyImage(ctx context.Context, r Runner, image string, want Build) error {
+	got, err := ProgramBuild(ctx, r, image)
+	if err != nil {
+		return fmt.Errorf("the version of the new image can't be checked: %w", err)
+	}
+	if got != want {
+		return fmt.Errorf("the new image has gostfix %s with data format %d instead of %s with data format %d", got, got.DataFormat(), want, want.DataFormat())
+	}
+	return nil
+}
+
+// RunningImage returns the image ID of the server of a data directory.
+func RunningImage(ctx context.Context, r Runner, dir string) (string, error) {
+	containers, err := ListContainers(ctx, r, dir)
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(containers, func(c Container) bool {
+		return c.Service == serviceGostfix && c.Dir == dir && c.Running && !c.OneOff
+	})
+	if i < 0 {
+		return "", errors.New("no container of gostfix runs")
+	}
+	var out bytes.Buffer
+	err = r.Run(ctx, nil, &out, "docker", "inspect", "--type", "container", "--format", "{{.Image}}", containers[i].ID)
+	id := strings.TrimSpace(out.String())
+	if err != nil {
+		return "", fmt.Errorf("docker inspect: %w: %s", err, id)
+	}
+	if id == "" {
+		return "", errors.New("docker inspect: no answer")
+	}
+	return id, nil
+}
+
+// VerifyRunning returns ErrOtherImage if the server of dir runs another image.
+// Other errors mean that it isn't known.
+func VerifyRunning(ctx context.Context, r Runner, dir, imageID string) error {
+	id, err := RunningImage(ctx, r, dir)
+	if err != nil {
+		return err
+	}
+	if id != imageID {
+		return fmt.Errorf("%w: the server runs, but not with the image of the wizard. %s", ErrOtherImage, OtherImageReasons)
+	}
+	return nil
+}
+
+// CheckComposeImage returns ErrOtherImage if compose would start another image
+// of gostfix than the wizard builds. Other errors mean that it isn't known.
+func CheckComposeImage(ctx context.Context, r Runner, compose []string, dir string) error {
+	command := composeCommand(compose, Options{DataDir: dir}, []string{"config", "--format", "json"})
+	var out bytes.Buffer
+	// The answer is the whole configuration, so no error may contain it.
+	if err := r.Run(ctx, nil, &out, command[0], command[1:]...); err != nil {
+		return fmt.Errorf("compose config: %w", err)
+	}
+	var config struct {
+		Services map[string]struct{ Image string }
+	}
+	text := "\n" + out.String() // with warnings
+	start := strings.Index(text, "\n{")
+	if start < 0 || json.NewDecoder(strings.NewReader(text[start:])).Decode(&config) != nil {
+		return errors.New("compose config: unexpected answer")
+	}
+	image := config.Services[serviceGostfix].Image
+	if image == "" {
+		return errors.New("compose config: gostfix has no image")
+	}
+	if image != imageTag {
+		return fmt.Errorf("%w: compose would start %s instead of %s. %s", ErrOtherImage, image, imageTag, OtherImageReasons)
+	}
+	return nil
+}
+
+// NoteUnknown returns only ErrOtherImage. Another error of a check becomes a
+// note: the server may be fine.
+func NoteUnknown(out io.Writer, err error) error {
+	if err == nil || errors.Is(err, ErrOtherImage) {
+		return err
+	}
+	fmt.Fprintf(out, "Note: it couldn't be checked which image of gostfix is used: %v\n", err)
+	return nil
+}
+
+// InstalledBuild tells what image is. note is not empty if there is a doubt.
+func InstalledBuild(ctx context.Context, r Runner, image string) (b Build, note string) {
+	// An image without readable labels is unknown, as one from before the labels.
+	labels, _ := ImageBuild(ctx, r, image)
+	b, err := ProgramBuild(ctx, r, image)
+	switch {
+	case errors.Is(err, ErrNoVersion):
+		return labels, ""
+	case err != nil:
+		return labels, fmt.Sprintf("the installed gostfix couldn't be asked for its version, %s is only what the label of its image says: %s", labels, oneLine(err))
+	case labels != (Build{}) && labels != b:
+		return b, fmt.Sprintf("the label of the installed image says gostfix %s, but the program in it is %s", labels, b)
+	}
+	return b, ""
+}
