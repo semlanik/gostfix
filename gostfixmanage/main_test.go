@@ -10,10 +10,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"gostfix/common"
 	"gostfix/db"
 )
 
@@ -193,5 +196,28 @@ func TestEmailAddSkipExisting(t *testing.T) {
 	mgr.err = errors.New("email exists")
 	if err := run([]string{"email", "add", "bob@example.com", "info@example.com", "-skip-existing"}, mgr, nil, strings.NewReader(""), &out); err == nil {
 		t.Error("an email of another user should be an error")
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := dispatch(context.Background(), args,
+			func() (formatStore, error) { t.Error("opened the format"); return nil, errors.New("no") },
+			func() (UserEmailManager, error) { t.Error("opened the storage"); return nil, errors.New("no") },
+			func() (string, error) { return "", nil }, strings.NewReader(""), &out)
+		return out.String(), err
+	}
+	if out, err := run("version"); err != nil || out != "gostfixmanage "+common.ThisBuild().String()+", data format 1\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	var b common.Build
+	if out, err := run("version", "-json"); err != nil || json.Unmarshal([]byte(out), &b) != nil || b != common.ThisBuild() {
+		t.Errorf("%q, %v", out, err)
+	}
+	for _, args := range [][]string{{"version", "now"}, {"version", "-x"}} {
+		if out, err := run(args...); err == nil || out != "" {
+			t.Errorf("%q: %q, %v", args, out, err)
+		}
 	}
 }

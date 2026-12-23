@@ -79,6 +79,19 @@ It shows the installed version and the one of the source, and what is going to h
 is built while the mail server still runs. Then the server is stopped, the data is copied, converted if its format changed, and the
 new version is started. Mail, users, mailboxes, settings, passwords and certificates stay.
 
+A version is shown with its git commit, for example `0.1.0 alpha (448372887f6b)`. A "+" after the commit means that the source had
+changes that weren't committed. The wizard also tells which one is newer:
+
+- "This source is newer by 3 commits": a usual update.
+- The installed gostfix has commits that this source lacks: the menu says "Replace gostfix by" instead of "Update gostfix to", because
+  an older version would replace a newer one, or one from another branch.
+- It isn't known which one is newer: the source doesn't have the installed commit, or its history is incomplete. `git fetch` may help, in a
+  shallow clone `git fetch --unshallow`.
+
+The wizard asks the program in the new image for its version before the server is stopped, and checks after the start that the server
+runs with exactly this image. If it says that compose starts another image, look for a `compose.override.yaml` in the data directory and
+for the variable `COMPOSE_FILE`.
+
 If something fails, the wizard offers to go back at once. After a successful update "Go back" in the menu does it later, one
 version back:
 
@@ -118,6 +131,17 @@ If `compose.yaml` and `gostfixwizard.json` are both lost, the wizard can't know 
 start afterwards, nothing is damaged: answer no when the wizard offers to go back, set the image of the service `mongo` in
 `compose.yaml` to the right version, for example `mongo:9.0`, and run the wizard again.
 
+## Version
+
+Signed-in users see the version with its commit in the web interface, the login page has only the number. On the server:
+
+```
+docker compose run --rm --no-deps gostfix manage version   # in the data directory
+go run ./gostfixwizard -version                            # in the source, without the commit
+```
+
+If gostfix runs without a container, `gostfix -version` and `gostfixmanage version` do the same. With `-json` after it the answer is JSON.
+
 ## Options
 
 | Flag | |
@@ -125,6 +149,7 @@ start afterwards, nothing is damaged: answer no when the wizard offers to go bac
 | `-no-start` | only write the files and print the commands that start the server, not possible for an update or going back |
 | `-accessible` | plain prompts instead of full screen forms |
 | `-source DIR` | gostfix source directory, if it isn't the current one |
+| `-version` | print the version of the wizard and exit |
 
 Before you start:
 

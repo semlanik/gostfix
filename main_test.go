@@ -9,10 +9,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
+	"gostfix/common"
 	"gostfix/service"
 )
 
@@ -97,5 +100,33 @@ func TestGostfixEngineLifecycle(t *testing.T) {
 	}
 	if finalStats[1].Status != service.NanoServiceStatus_NanoServiceError || finalStats[1].Error != "boom" {
 		t.Errorf("svc2 final status = %v (err=%q), want Error(boom)", finalStats[1].Status, finalStats[1].Error)
+	}
+}
+
+func TestVersionOption(t *testing.T) {
+	var out bytes.Buffer
+	if _, done, err := parseArgs([]string{"-version"}, &out); !done || err != nil {
+		t.Errorf("done = %v, err = %v", done, err)
+	}
+	if want := "gostfix " + common.ThisBuild().String() + ", data format 1\n"; out.String() != want {
+		t.Errorf("output %q, want %q", out.String(), want)
+	}
+	out.Reset()
+	var b common.Build
+	if _, done, err := parseArgs([]string{"-version", "-json"}, &out); !done || err != nil || json.Unmarshal(out.Bytes(), &b) != nil || b != common.ThisBuild() {
+		t.Errorf("done = %v, err = %v, output %q", done, err, out.String())
+	}
+
+	out.Reset()
+	if profile, done, err := parseArgs(nil, &out); profile || done || err != nil || out.Len() != 0 {
+		t.Errorf("without options: %v, %v, %v, %q", profile, done, err, out.String())
+	}
+	if profile, done, err := parseArgs([]string{"-profile"}, &out); !profile || done || err != nil {
+		t.Errorf("-profile: %v, %v, %v", profile, done, err)
+	}
+	for _, args := range [][]string{{"-json"}, {"-nothing"}} {
+		if _, done, err := parseArgs(args, &out); err == nil || done {
+			t.Errorf("%q: %v, %v", args, done, err)
+		}
 	}
 }

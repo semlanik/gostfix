@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	oldBuild = Build{"0.1.0", "aaaaaaaaaaaa", 1}
-	newBuild = Build{"0.2.0", "bbbbbbbbbbbb", 1}
+	oldBuild = Build{Version: "0.1.0", Revision: "aaaaaaaaaaaa", Format: 1}
+	newBuild = Build{Version: "0.2.0", Revision: "bbbbbbbbbbbb", Format: 1}
 )
 
 func TestStepsMigrate(t *testing.T) {
@@ -77,14 +77,14 @@ func TestBuildImageTagAndLabels(t *testing.T) {
 func TestVersions(t *testing.T) {
 	dirty := oldBuild
 	dirty.Revision += "+"
-	format2 := Build{"0.2.0", "bbbbbbbbbbbb", 2}
+	format2 := Build{Version: "0.2.0", Revision: "bbbbbbbbbbbb", Format: 2}
 	for _, tt := range []struct {
 		name            string
 		inst, source    Build
 		same, sourceOld bool
 	}{
 		{"same", oldBuild, oldBuild, true, false},
-		{"other revision", oldBuild, Build{"0.1.0", "bbbbbbbbbbbb", 1}, false, false},
+		{"other revision", oldBuild, Build{Version: "0.1.0", Revision: "bbbbbbbbbbbb", Format: 1}, false, false},
 		{"uncommitted changes", dirty, dirty, false, false},
 		{"unknown", Build{}, Build{}, false, false},
 		{"without labels", Build{}, oldBuild, false, false},
@@ -103,7 +103,7 @@ func TestActionsWithVersions(t *testing.T) {
 	same := Versions{Checked: true, Installed: oldBuild, Source: oldBuild}
 	other := Versions{Checked: true, Installed: oldBuild, Source: newBuild}
 	unknown := Versions{Checked: true, Source: newBuild}
-	older := Versions{Checked: true, Installed: Build{"0.3.0", "cccccccccccc", 2}, Source: newBuild}
+	older := Versions{Checked: true, Installed: Build{Version: "0.3.0", Revision: "cccccccccccc", Format: 2}, Source: newBuild}
 	back := func(v Versions) Versions { v.Back = &Recovery{Build: oldBuild}; return v }
 	problems := []Problem{{"queue", "missing"}}
 	const keep, restore, change, clean, update, goBack = ActionKeep, ActionRestore, ActionChange, ActionClean, ActionUpdate, ActionGoBack
@@ -130,7 +130,9 @@ func TestActionsWithVersions(t *testing.T) {
 	}
 
 	fio, out := answers("4")
-	got, err := AskAction(context.Background(), fio, Inspection{StateOK: true, Versions: back(other)})
+	newer := back(other)
+	newer.Distance = Distance{Known: true, Added: 1}
+	got, err := AskAction(context.Background(), fio, Inspection{StateOK: true, Versions: newer})
 	if err != nil || got != goBack {
 		t.Errorf("answer 4 = %v, %v", got, err)
 	}
@@ -150,7 +152,7 @@ func TestReportVersions(t *testing.T) {
 		{Versions{Checked: true, Installed: oldBuild, Source: newBuild}, []string{"0.1.0 (aaaaaaaaaaaa)", "0.2.0 (bbbbbbbbbbbb)"}, []string{"up to date", "older"}},
 		{Versions{Checked: true, Source: newBuild}, []string{"unknown", "0.2.0"}, []string{"up to date"}},
 		{Versions{Checked: true, Installed: oldBuild, Source: oldBuild}, []string{"gostfix is up to date"}, []string{"older"}},
-		{Versions{Checked: true, Installed: Build{"0.3.0", "cccccccccccc", 2}, Source: newBuild}, []string{"This source is older"}, []string{"up to date"}},
+		{Versions{Checked: true, Installed: Build{Version: "0.3.0", Revision: "cccccccccccc", Format: 2}, Source: newBuild}, []string{"This source is older"}, []string{"up to date"}},
 		{Versions{}, nil, []string{"This source", "up to date"}},
 	} {
 		i := inspect(t, o.DataDir)
@@ -345,8 +347,8 @@ func TestSelectAppliesNewSettings(t *testing.T) {
 func TestReportUnfinishedAttempt(t *testing.T) {
 	o := installed(t, nil)
 	i := inspect(t, o.DataDir)
-	b := Build{"0.2.0", "222222222222", 1}
-	i.Options.Attempt = &Recovery{Build: Build{"0.1.0", "aaaaaaaaaaaa", 1}}
+	b := Build{Version: "0.2.0", Revision: "222222222222", Format: 1}
+	i.Options.Attempt = &Recovery{Build: Build{Version: "0.1.0", Revision: "aaaaaaaaaaaa", Format: 1}}
 	i.AddVersions(Versions{Checked: true, Installed: b, Source: b})
 	report := i.Report()
 	if strings.Contains(report, "up to date") || !strings.Contains(report, "didn't finish, 0.1.0 (aaaaaaaaaaaa)") || !slices.Contains(i.Actions(), ActionRestore) {

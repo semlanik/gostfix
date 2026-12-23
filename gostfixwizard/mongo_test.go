@@ -307,7 +307,10 @@ func TestMongoUpdateFailsEverywhere(t *testing.T) {
 		}
 		if err == nil {
 			// Tags only protect the image, and gostfix:local is the same one here.
-			if !strings.HasPrefix(failed, "docker image ") && !(strings.HasPrefix(failed, "docker tag ") && strings.HasSuffix(failed, " gostfix:previous")) {
+			// A server that is healthy, but can't be checked, is only a note.
+			onlyNote := (strings.HasPrefix(failed, "docker ps ") || strings.HasPrefix(failed, "docker inspect ") || strings.HasSuffix(failed, " config --format json")) &&
+				strings.Contains(out, "couldn't be checked")
+			if !onlyNote && !strings.HasPrefix(failed, "docker image ") && !(strings.HasPrefix(failed, "docker tag ") && strings.HasSuffix(failed, " gostfix:previous")) {
 				t.Errorf("the failure of %q is ignored", failed)
 			}
 			mongoIs(t, docker, dir, "9.0", "9.0", "9.0")

@@ -262,7 +262,7 @@ func snapshot(t *testing.T, dir string) string {
 	return b.String()
 }
 
-var readOnly = regexp.MustCompile(`^(docker (info|ps|image inspect)|git -C \S+ (rev-parse|status))( |$)`)
+var readOnly = regexp.MustCompile(`^(docker (info|ps|image inspect|inspect --type container|run --rm --pull never --network none --entrypoint /gostfix/bin/gostfix \S+ -version -json$)|docker compose version --short$|docker compose --project-directory \S+ config --format json$|git -C \S+ (rev-parse|status|rev-list))( |$)`)
 
 func TestExistingNothingWithoutConfirmation(t *testing.T) {
 	for name, answers := range map[string][]string{

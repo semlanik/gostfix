@@ -17,11 +17,11 @@ import (
 var mountPoint = wizard.MountPoint // tests replace it
 
 // installedVersion tells what is installed and where it can go back to.
-func (e *installation) installedVersion(ctx context.Context, runner wizard.Runner, source wizard.Build) error {
+func (e *installation) installedVersion(ctx context.Context, runner wizard.Runner, sourceDir string, source wizard.Build) error {
 	o := e.inspection.Options
+	note := ""
 	if e.imageID != "" {
-		// An image without readable labels is unknown, as one from before the labels.
-		e.build, _ = wizard.ImageBuild(ctx, runner, wizard.ImageLocal)
+		e.build, note = wizard.InstalledBuild(ctx, runner, wizard.ImageLocal)
 	} else if o.Installed != nil {
 		e.build = *o.Installed
 	}
@@ -33,8 +33,25 @@ func (e *installation) installedVersion(ctx context.Context, runner wizard.Runne
 		installed.Format = o.Installed.Format // the data is newer than the image
 	}
 	e.source = source
-	e.inspection.AddVersions(wizard.Versions{Checked: true, Installed: installed, Source: source, Back: o.Recovery(ctx, runner)})
+	e.inspection.AddVersions(wizard.Versions{Checked: true, Installed: installed, Source: source, Back: o.Recovery(ctx, runner),
+		Distance: wizard.CommitDistance(ctx, runner, sourceDir, installed, source)})
+	if note != "" {
+		e.inspection.Note(note)
+	}
+	if note := e.otherServer(ctx, runner); note != "" {
+		e.inspection.Note(note)
+	}
 	return nil
+}
+
+// otherServer tells if another image than the installed one runs.
+func (e *installation) otherServer(ctx context.Context, runner wizard.Runner) string {
+	id, err := wizard.RunningImage(ctx, runner, e.inspection.Options.DataDir)
+	if err != nil || e.imageID == "" || id == e.imageID {
+		return ""
+	}
+	running, _ := wizard.InstalledBuild(ctx, runner, id)
+	return fmt.Sprintf("the server that runs isn't the installed image: it is gostfix %s, %s. %s", running, id, wizard.OtherImageReasons)
 }
 
 // needsMigration also finds data that an unfinished update didn't convert: the
@@ -71,7 +88,16 @@ func (e *installation) describeUpdate() string {
 	var b strings.Builder
 	v := e.inspection.Versions
 	if !v.Same() {
-		fmt.Fprintf(&b, "gostfix is updated from %s to %s.\n", v.Installed, v.Source)
+		switch {
+		case v.Downgrade():
+			fmt.Fprintf(&b, "gostfix is replaced by an OLDER version, from %s to %s.\n", v.Installed, v.Source)
+		case v.Diverged():
+			fmt.Fprintf(&b, "gostfix is replaced, from %s to %s. This source lacks %s of the installed one.\n", v.Installed, v.Source, wizard.Commits(v.Distance.Missing))
+		case v.Undecided():
+			fmt.Fprintf(&b, "gostfix is replaced, from %s to %s. It isn't known which one is newer.\n", v.Installed, v.Source)
+		default:
+			fmt.Fprintf(&b, "gostfix is updated from %s to %s.\n", v.Installed, v.Source)
+		}
 	}
 	if e.imageID == "" {
 		b.WriteString("The image of the installed gostfix is gone, so the wizard can't go back to the old program. Only the backup is made.\n")
@@ -126,20 +152,21 @@ func confirmed(ok bool, err error) error {
 // way back.
 func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, compose []string, o *wizard.Options, files []wizard.File) error {
 	out := fio.Out
-	if err := wizard.BuildImage(ctx, runner, *o, wizard.ImageNew, e.source, out); err != nil {
+	var err error
+	if !e.inspection.Broken(wizard.ComposeFile) { // else it is replaced, so its image doesn't count
+		err = wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, o.DataDir))
+	}
+	newID := ""
+	if err == nil {
+		newID, err = buildNew(ctx, runner, *o, e.source, out)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return wizard.ErrAborted
 		}
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
-	newID, err := wizard.ImageID(ctx, runner, wizard.ImageNew)
-	if err == nil && newID == "" {
-		err = errors.New("the image that was built is missing")
-	}
-	if err == nil {
-		err = e.backUp(ctx, runner, out, o.DataDir)
-	}
-	if err != nil {
+	if err := e.backUp(ctx, runner, out, o.DataDir); err != nil {
 		discard(ctx, runner, wizard.ImageNew)
 		return err
 	}
@@ -175,12 +202,26 @@ func (e *installation) replace(ctx context.Context, runner wizard.Runner, compos
 	if err := writeFiles(o.DataDir, files); err != nil {
 		return err
 	}
+	// The state has to fit to the files, whatever happens next.
+	if err := wizard.SaveState(o.DataDir, *o); err != nil {
+		return err
+	}
+	// Before MarkUsed: no gostfix has worked on the data yet.
+	if err := wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, o.DataDir)); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil { // NoteUnknown doesn't return it
+		return err
+	}
 	o.MarkUsed()
 	if err := wizard.SaveState(o.DataDir, *o); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\nThe configuration is in %s\n", o.DataDir)
 	if err := wizard.Start(ctx, runner, compose, *o, out); err != nil {
+		return err
+	}
+	if err := wizard.NoteUnknown(out, wizard.VerifyRunning(ctx, runner, o.DataDir, newID)); err != nil {
 		return err
 	}
 
@@ -223,9 +264,7 @@ func protect(ctx context.Context, runner wizard.Runner, r *wizard.Recovery, tag 
 
 // discard removes a tag that may not exist. A tag that stays does no harm.
 func discard(ctx context.Context, runner wizard.Runner, tag string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	_ = wizard.UntagImage(ctx, runner, tag)
+	wizard.DiscardImage(ctx, runner, tag)
 }
 
 // failed offers to go back after the installation was changed. The result is
@@ -258,7 +297,7 @@ func (e *installation) failed(ctx context.Context, fio wizard.FormIO, runner wiz
 		return fmt.Errorf("%w\nGoing back failed too: %w", reason, err)
 	}
 	e.runs = true
-	return fmt.Errorf("%w\nThe wizard went back: %s runs again", reason, runs)
+	return fmt.Errorf("%w\nThe wizard went back: %s", reason, b.result(runs))
 }
 
 // goingBack replaces the present installation with an earlier one.
@@ -268,6 +307,16 @@ type goingBack struct {
 	present  wizard.Options // state of the present installation
 	copied   bool           // the present data is in a backup already
 	saved    string         // where the present data goes
+	warning  string         // for the confirmation
+	other    bool           // another image than the one of recovery runs afterwards
+}
+
+// result tells what runs after going back to name.
+func (b *goingBack) result(name string) string {
+	if b.other {
+		return fmt.Sprintf("the configuration of before runs again, but with another image than %s. That may have been so before, too. %s", b.recovery.Name(), wizard.OtherImageReasons)
+	}
+	return name + " runs again"
 }
 
 // possible returns what to do by hand if the wizard can't go back.
@@ -300,6 +349,9 @@ func (b *goingBack) confirm(ctx context.Context, fio wizard.FormIO, title string
 		if old.Mongo.Mode == wizard.MongoExternal && (old.Mongo.User != b.present.Mongo.User || old.Mongo.Password != b.present.Mongo.Password) {
 			fmt.Fprintf(&text, "That includes user and password of the external MongoDB server %s.\n", old.Mongo.Host)
 		}
+	}
+	if b.warning != "" {
+		fmt.Fprintf(&text, "Warning: %s\n", b.warning)
 	}
 	if err := confirmed(wizard.ConfirmDefault(ctx, fio, title, text.String(), def)); err != nil {
 		return err
@@ -430,6 +482,8 @@ func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose [
 	if err := wizard.Restart(ctx, runner, compose, state, out); err != nil {
 		return err
 	}
+	// Not a failure: the installation of before may have run another image too.
+	b.other = wizard.NoteUnknown(out, wizard.VerifyRunning(ctx, runner, dir, r.ImageID)) != nil
 	if err := wizard.SaveState(dir, state); err != nil {
 		return err
 	}
@@ -469,12 +523,15 @@ func (e *installation) goBack(ctx context.Context, fio wizard.FormIO, runner wiz
 	if err := b.possible(); err != nil {
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
-	if err := b.confirm(ctx, fio, "Go back to "+recovery.Name()+"?", false); err != nil {
-		return err
-	}
 	compose, err := wizard.DetectCompose(ctx, runner)
 	if err != nil {
 		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	if err := wizard.CheckComposeImage(ctx, runner, compose, o.DataDir); errors.Is(err, wizard.ErrOtherImage) {
+		b.warning = err.Error()
+	}
+	if err := b.confirm(ctx, fio, "Go back to "+recovery.Name()+"?", false); err != nil {
+		return err
 	}
 	if err := b.run(ctx, runner, compose, fio.Out); err != nil {
 		if ctx.Err() != nil {
@@ -483,6 +540,6 @@ func (e *installation) goBack(ctx context.Context, fio wizard.FormIO, runner wiz
 		}
 		return err
 	}
-	fmt.Fprintf(fio.Out, "\n%s runs again.\nThe data before going back is in %s\nThe backup %s stays, too.\n", recovery.Name(), b.saved, filepath.Clean(recovery.Backup))
+	fmt.Fprintf(fio.Out, "\n%s.\nThe data before going back is in %s\nThe backup %s stays, too.\n", b.result(recovery.Name()), b.saved, filepath.Clean(recovery.Backup))
 	return nil
 }

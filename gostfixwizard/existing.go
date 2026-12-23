@@ -52,13 +52,15 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 		if err != nil {
 			return wizard.Options{}, nil, err
 		}
-		if err := e.installedVersion(ctx, runner, source); err != nil {
+		if err := e.installedVersion(ctx, runner, sourceDir, source); err != nil {
 			return wizard.Options{}, nil, err
 		}
 	} else {
 		e.inspection.NoContainers(err)
 	}
-	fmt.Fprintln(fio.Out, e.inspection.Report())
+	if err := e.inspection.WriteReport(fio.Out); err != nil {
+		return wizard.Options{}, nil, err
+	}
 
 	if e.action, err = wizard.AskAction(ctx, fio, e.inspection); err != nil {
 		return wizard.Options{}, nil, err

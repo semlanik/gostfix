@@ -36,6 +36,13 @@ type fakeDocker struct {
 	images map[string]wizard.Build // by ID
 	runs   string                  // image ID of the containers
 
+	programs map[string]wizard.Build // what the program of an image ID says, if it isn't the labels
+	silent   map[string]bool         // image IDs whose program doesn't know -version
+	wrongArg bool                    // builds ignore --build-arg
+	composes string                  // image that compose starts, "" is gostfix:local
+	starts   string                  // image ID that a start uses, whatever compose says
+	distance string                  // answer of "git rev-list", "" is one commit newer
+
 	mongo *fakeMongo // nil: MongoDB isn't looked at
 }
 
@@ -73,7 +80,10 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 	starts := strings.Contains(command, " up ") && strings.Contains(command, "--force-recreate")
 	if starts { // also containers of a failed start run
 		f.stopped = false
-		f.runs = f.tags["gostfix:local"]
+		f.runs = f.tags[f.composed()]
+		if f.starts != "" {
+			f.runs = f.starts
+		}
 	}
 	if fails {
 		f.commands = append(f.commands, command)
@@ -117,6 +127,24 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 	case strings.HasPrefix(command, "docker image inspect "):
 		record()
 		return f.inspectImage(args, out)
+	case strings.HasPrefix(command, "docker inspect --type container "):
+		record()
+		_, _ = io.WriteString(out, f.runs+"\n")
+		return nil
+	case versionQuestion.MatchString(command):
+		record()
+		return f.askVersion(f.find(args[len(args)-3]), out)
+	case strings.HasSuffix(command, " config --format json"):
+		record()
+		answerConfig(out, f.composed())
+		return nil
+	case strings.Contains(command, " rev-list "):
+		record()
+		if f.distance == "" {
+			f.distance = "0\t1\n" // the source is newer
+		}
+		_, _ = io.WriteString(out, f.distance)
+		return nil
 	case strings.HasPrefix(command, "docker tag "):
 		record()
 		id := f.find(args[1])
@@ -140,12 +168,40 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 	return f.fakeRunner.Run(ctx, stdin, out, name, args...)
 }
 
+func (f *fakeDocker) composed() string {
+	if f.composes != "" {
+		return f.composes
+	}
+	return "gostfix:local"
+}
+
+func (f *fakeDocker) askVersion(id string, out io.Writer) error {
+	b, ok := f.images[id]
+	if program, other := f.programs[id]; other {
+		b, ok = program, true
+	}
+	if !ok {
+		_, _ = io.WriteString(out, "Unable to find image\n")
+		return errors.New("exit status 125")
+	}
+	if f.silent[id] {
+		_, _ = io.WriteString(out, "flag provided but not defined: -version\nUsage of gostfix:\n")
+		return errors.New("exit status 2")
+	}
+	answerVersion(out, b)
+	return nil
+}
+
 func (f *fakeDocker) build(args []string) error {
 	var b wizard.Build
+	argument := ""
 	tag := ""
 	for i, arg := range args {
 		if arg == "-t" {
 			tag = args[i+1]
+		}
+		if arg == "--build-arg" {
+			argument = strings.TrimPrefix(args[i+1], "GOSTFIX_REVISION=")
 		}
 		if arg != "--label" {
 			continue
@@ -165,6 +221,18 @@ func (f *fakeDocker) build(args []string) error {
 	}
 	f.images[imageID(b)] = b
 	f.tags[tag] = imageID(b)
+	delete(f.programs, imageID(b))
+	if f.wrongArg {
+		argument = ""
+	}
+	if argument != b.Revision {
+		program := b
+		program.Revision = argument
+		if f.programs == nil {
+			f.programs = map[string]wizard.Build{}
+		}
+		f.programs[imageID(b)] = program
+	}
 	return nil
 }
 

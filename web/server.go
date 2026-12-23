@@ -43,6 +43,10 @@ import (
 	"github.com/gorilla/sessions"
 )
 
+// thisBuild is only shown to users who are signed in: the commit tells strangers
+// which fixes are missing. Tests replace it.
+var thisBuild = common.ThisBuild
+
 const (
 	CookieSessionToken = "gostfix_session"
 )

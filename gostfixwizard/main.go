@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"gostfix/common"
 	"gostfix/wizard"
 )
 
@@ -60,11 +61,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	source := flags.String("source", "", "gostfix source `directory` the image is built from (default: found automatically)")
 	noStart := flags.Bool("no-start", false, "only write the files and print the commands that start the server")
 	accessible := flags.Bool("accessible", false, "use plain prompts instead of full screen forms")
+	version := flags.Bool("version", false, "print the version of this wizard and exit")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+
+	if *version {
+		return common.WriteVersion(out, "gostfixwizard", false)
 	}
 
 	sourceDir, err := findSource(*source)
@@ -145,8 +151,23 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		finish(out, compose, o, userGenerated)
 		return nil
 	}
+	var compose []string
+	newID := ""
+	if old != nil && !*noStart {
+		// A clean installation: the old server runs until the new one can start.
+		compose, newID, err = prepareClean(ctx, runner, o, files, out)
+		if err != nil {
+			if ctx.Err() != nil {
+				return wizard.ErrAborted
+			}
+			return fmt.Errorf("%w\nNothing was changed", err)
+		}
+	}
 	if old != nil {
 		if err := old.backUp(ctx, runner, out, o.DataDir); err != nil {
+			if newID != "" {
+				discard(ctx, runner, wizard.ImageNew)
+			}
 			return err
 		}
 	}
@@ -156,6 +177,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		err = wizard.SaveState(o.DataDir, o)
 	}
 	if err != nil {
+		if newID != "" {
+			discard(ctx, runner, wizard.ImageNew)
+		}
 		if old != nil {
 			return fmt.Errorf("%w\nThe configuration may be incomplete, so the mail server stays stopped. Run gostfixwizard again, or put the backup back", err)
 		}
@@ -177,17 +201,22 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		}
 	}
 
-	compose, err := wizard.DetectCompose(ctx, runner)
-	if *noStart {
-		manual(compose)
-		return nil
+	if newID == "" {
+		compose, err = wizard.DetectCompose(ctx, runner)
+		if *noStart {
+			manual(compose)
+			return nil
+		}
+		if err != nil {
+			manual(compose)
+			return err
+		}
+		newID, err = buildNew(ctx, runner, o, *o.Installed, out)
+	}
+	if err == nil {
+		err = wizard.StartNew(ctx, runner, compose, o, newID, out)
 	}
 	if err != nil {
-		manual(compose)
-		return err
-	}
-
-	if err := wizard.Deploy(ctx, runner, compose, o, out); err != nil {
 		if ctx.Err() != nil {
 			return wizard.ErrAborted
 		}
@@ -202,6 +231,45 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	fmt.Fprintf(out, "\nThe mail server is running.\n\n%s\n", summary)
 	finish(out, compose, o, userGenerated)
 	return nil
+}
+
+// buildNew builds the image that StartNew or replace installs.
+func buildNew(ctx context.Context, runner wizard.Runner, o wizard.Options, want wizard.Build, out io.Writer) (string, error) {
+	return wizard.BuildNew(ctx, runner, o, want, func(ctx context.Context) (wizard.Build, error) {
+		return sourceBuild(ctx, runner, o.SourceDir)
+	}, out)
+}
+
+// prepareClean does everything that can fail before the old server is stopped.
+func prepareClean(ctx context.Context, runner wizard.Runner, o wizard.Options, files []wizard.File, out io.Writer) (compose []string, newID string, err error) {
+	compose, err = wizard.DetectCompose(ctx, runner)
+	if err != nil {
+		return nil, "", err
+	}
+	if os.Getenv("COMPOSE_FILE") != "" {
+		if err := checkEnvironment(ctx, runner, compose, files, out); err != nil {
+			return nil, "", err
+		}
+	}
+	newID, err = buildNew(ctx, runner, o, *o.Installed, out)
+	return compose, newID, err
+}
+
+// checkEnvironment asks compose in a directory that has only the new
+// compose.yaml: an override in the old directory moves away with the data.
+func checkEnvironment(ctx context.Context, runner wizard.Runner, compose []string, files []wizard.File, out io.Writer) error {
+	dir, err := os.MkdirTemp("", "gostfixwizard")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	i := slices.IndexFunc(files, func(f wizard.File) bool { return f.Path == wizard.ComposeFile })
+	if i >= 0 {
+		if err := os.WriteFile(filepath.Join(dir, wizard.ComposeFile), files[i].Data, 0600); err != nil {
+			return err
+		}
+	}
+	return wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, dir))
 }
 
 // ask returns the answers, and the existing installation if there is one.

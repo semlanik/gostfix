@@ -8,11 +8,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+# The commit, .git isn't here. gostfixwizard sets it.
+ARG GOSTFIX_REVISION=
 RUN go install google.golang.org/protobuf/cmd/protoc-gen-go \
     && protoc --go_out=. -Icommon common/gostfix.proto \
     && protoc --go_out=. -Iservice service/service.proto \
     && mkdir -p /out \
-    && go build -o /out/ . ./gostfixmanage ./transport
+    && go build -ldflags "-X gostfix/common.revision=$GOSTFIX_REVISION" -o /out/ . ./gostfixmanage ./transport
 
 FROM alpine:3.23
 

@@ -41,6 +41,12 @@ tls_changed() {
     ! cmp -s "$TLS_CERT" /etc/postfix/tls/cert.pem || ! cmp -s "$TLS_KEY" /etc/postfix/tls/key.pem
 }
 
+# Has to work whatever is wrong with configuration, data or database.
+if [ "${1:-}" = "manage" ] && [ "${2:-}" = "version" ]; then
+    shift
+    exec /gostfix/bin/gostfixmanage "$@"
+fi
+
 install_config
 
 # They work on data that this gostfix can't use, so nothing may touch it before.

@@ -12,6 +12,13 @@ const (
 	webSecondary   = "#e6ffe9"
 )
 
+// Styles of important lines in plain output, readable on a dark and on a light
+// background.
+var (
+	goodStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#2a9d3a"))
+	attentionStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#c96a00"))
+)
+
 // theme gives the forms the green look of the web interface. huh never asks the
 // terminal for its background, so every color has to be readable on a dark and
 // on a light one: text is a darker green than the web interface has, and options

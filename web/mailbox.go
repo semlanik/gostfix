@@ -52,7 +52,7 @@ func (s *Server) handleMailbox(w http.ResponseWriter, user, email string) {
 	}{
 		MailNew: template.HTML(s.templater.ExecuteNewMail("")),
 		Folders: "Folders",
-		Version: common.Version,
+		Version: template.HTML(thisBuild().String()),
 	}))
 }
 

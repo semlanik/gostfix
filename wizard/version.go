@@ -8,9 +8,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"gostfix/common"
 )
 
 const (
@@ -20,34 +24,7 @@ const (
 )
 
 // Build identifies a gostfix.
-type Build struct {
-	Version  string `json:"version,omitempty"`
-	Revision string `json:"revision,omitempty"` // "" is unknown, "abc1234+" has uncommitted changes
-	Format   int    `json:"format,omitempty"`   // of the data, 0 is unknown
-}
-
-func (b Build) String() string {
-	if b.Version == "" {
-		return "unknown"
-	}
-	if b.Revision != "" {
-		return fmt.Sprintf("%s (%s)", b.Version, b.Revision)
-	}
-	return b.Version
-}
-
-// Known tells whether equal builds are the same program.
-func (b Build) Known() bool {
-	return b.Version != "" && b.Revision != "" && !strings.HasSuffix(b.Revision, "+")
-}
-
-// DataFormat returns 1 if the format is unknown: everything newer has it.
-func (b Build) DataFormat() int {
-	if b.Format == 0 {
-		return 1
-	}
-	return b.Format
-}
+type Build = common.Build
 
 // SourceBuild describes what would be built from sourceDir.
 func SourceBuild(ctx context.Context, r Runner, sourceDir string) (Build, error) {
@@ -67,15 +44,52 @@ func SourceBuild(ctx context.Context, r Runner, sourceDir string) (Build, error)
 	}
 
 	out.Reset()
-	err = r.Run(ctx, nil, &out, "git", "-C", sourceDir, "status", "--porcelain", "--untracked-files=no")
+	err = r.Run(ctx, nil, &out, "git", "-C", sourceDir, "status", "--porcelain", "-z", "--untracked-files=all")
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Build{}, ctxErr
 	}
-	if revision != "" && (err != nil || strings.TrimSpace(out.String()) != "") {
+	if revision != "" && (err != nil || changesProgram(sourceDir, out.String())) {
 		revision += "+"
 	}
 
 	return Build{Version: version, Revision: revision, Format: format}, nil
+}
+
+// changesProgram tells whether something in the output of "git status -z" gets
+// into the image. Changes of files that git knows always count.
+func changesProgram(sourceDir, status string) bool {
+	excluded := excludedDirs(sourceDir)
+	for entry := range strings.SplitSeq(status, "\x00") {
+		if entry == "" {
+			continue
+		}
+		path, untracked := strings.CutPrefix(entry, "?? ")
+		if !untracked {
+			return true
+		}
+		first, _, below := strings.Cut(path, "/")
+		if below && slices.Contains(excluded, first) {
+			continue
+		}
+		switch {
+		case path == "go.work", path == "docker/entrypoint.sh", strings.HasPrefix(path, "web/"),
+			strings.HasSuffix(path, ".proto"), strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go"):
+			return true
+		}
+	}
+	return false
+}
+
+// excludedDirs returns the plain names in .dockerignore.
+func excludedDirs(sourceDir string) []string {
+	data, _ := os.ReadFile(filepath.Join(sourceDir, ".dockerignore"))
+	var names []string
+	for line := range strings.Lines(string(data)) {
+		if name := strings.Trim(strings.TrimSpace(line), "/"); name != "" && !strings.ContainsAny(name, "*?[!#/\\") {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // ImageBuild reads the labels of image. An image without them gives the zero Build.
