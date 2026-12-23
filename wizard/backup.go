@@ -27,7 +27,7 @@ func BackupDir(dir string, now time.Time) string {
 // FreeBackupDir returns the first name from now on that doesn't exist.
 func FreeBackupDir(dir string, now time.Time) string {
 	for {
-		if backup := BackupDir(dir, now); !exists(backup) {
+		if backup := BackupDir(dir, now); !exists(backup) && !exists(backup+"-incomplete") {
 			return backup
 		}
 		now = now.Add(time.Second)
@@ -142,7 +142,7 @@ func UndoSwap(dir string) (string, error) {
 	return "", nil
 }
 
-const copyScript = `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done`
+const copyScript = `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done; sync`
 
 // CopyData copies dir to backup. The files belong to several users, so it's done
 // by root in a container of image.
@@ -226,7 +226,7 @@ func CopyData(ctx context.Context, r Runner, out io.Writer, image, dir, backup s
 	if err := os.Remove(incomplete); err != nil {
 		return fail(err)
 	}
-	return nil
+	return syncDir(filepath.Dir(backup)) // the state that names it is written next
 }
 
 // mountArg returns the value of --mount, which is a CSV record.

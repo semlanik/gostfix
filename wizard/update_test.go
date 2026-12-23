@@ -572,7 +572,7 @@ func TestRecoveryIsUsable(t *testing.T) {
 func TestInstalledMongoTag(t *testing.T) {
 	o := installed(t, nil)
 	compose := filepath.Join(o.DataDir, composeFile)
-	replaceInFile(t, compose, "image: mongo:8", "image: mongo:7.0")
+	replaceInFile(t, compose, "image: mongo:9.0", "image: mongo:7.0")
 	i := inspect(t, o.DataDir)
 	if i.Options.MongoTag != "7.0" || !strings.Contains(strings.Join(i.Notes, "\n"), "MongoDB") {
 		t.Fatalf("tag = %q, notes = %q", i.Options.MongoTag, i.Notes)
@@ -585,7 +585,7 @@ func TestInstalledMongoTag(t *testing.T) {
 		t.Errorf("problems = %+v", i.Problems)
 	}
 
-	replaceInFile(t, compose, "image: mongo:7.0", "image: mongo:8.0.4")
+	replaceInFile(t, compose, "image: mongo:7.0", "image: mongo:9.0.4")
 	if i := inspect(t, o.DataDir); i.Options.MongoTag != "" {
 		t.Errorf("the same major version is kept as %q", i.Options.MongoTag)
 	}

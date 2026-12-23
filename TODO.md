@@ -24,8 +24,12 @@
     an older gostfix refuses newer data.
   - Generated configuration files are written again: changes made by hand must not get lost silently.
 
-- [ ] **Update MongoDB.** It can only be updated one major version at a time, so this should be a separate step. Until then
-  an existing installation keeps its major version.
+- [x] **Update MongoDB.** It can only be updated one major version at a time, so this is a separate step in the menu, with
+  a backup and a way back.
+
+- [ ] **Update the Go driver of MongoDB to 2.x.** MongoDB doesn't list the driver 1.17 as tested with MongoDB 9.0, which new
+  installations use. Login, delivery, reading, attachments and deleting were tested with both. Version 2 changes the API that
+  the whole package `db` uses.
 
 ## Administrator UI
 

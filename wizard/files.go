@@ -80,6 +80,7 @@ func LoadState(dir string) (Options, error) {
 		return o, fmt.Errorf("%s: %w", filepath.Join(dir, stateFile), err)
 	}
 	o.DataDir = dir
+	o.findMongoTag()
 
 	if o.Mongo.Mode == MongoExternal {
 		_, password := o.secretFiles()
@@ -106,6 +107,9 @@ func SaveState(dir string, o Options) error {
 }
 
 func stateOf(o Options) (File, error) {
+	if o.MongoTag == "" {
+		o.MongoTag = defaultMongoTag // later versions have another one
+	}
 	data, err := json.MarshalIndent(o, "", "  ")
 	return File{Path: stateFile, Data: append(data, '\n'), Mode: 0600}, err
 }
@@ -181,12 +185,16 @@ func checkLostPassword(o Options) error {
 	if o.Mongo.Mode != MongoContainer || o.Fresh || usableSecret(path) {
 		return nil
 	}
-	db := filepath.Join(o.DataDir, "db")
-	entries, err := os.ReadDir(db)
-	if len(entries) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if db := filepath.Join(o.DataDir, "db"); hasDatabase(o.DataDir) {
 		return fmt.Errorf("%s already has a database, but its password file %s is missing or unusable: restore the file from a backup", db, path)
 	}
 	return nil
+}
+
+// hasDatabase also reports one that can't be read.
+func hasDatabase(dir string) bool {
+	entries, err := os.ReadDir(filepath.Join(dir, "db"))
+	return len(entries) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 
 func planCertificate(o Options, now time.Time) ([]File, error) {
@@ -309,20 +317,41 @@ func makeSubdir(dir, name string) error {
 	return os.Chmod(path, mode) // regardless of the umask
 }
 
+// Tests replace them.
+var (
+	syncFile   = (*os.File).Sync
+	renameFile = os.Rename
+)
+
+// replaceFile returns when the new content survives a power loss.
 func replaceFile(path string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".gostfixwizard-*")
 	if err != nil {
 		return err
 	}
 	_, err = tmp.Write(data)
-	err = errors.Join(err, tmp.Chmod(mode), tmp.Close())
+	err = errors.Join(err, tmp.Chmod(mode))
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = syncFile(tmp) // or the name may survive a power loss without the content
+	}
+	err = errors.Join(err, tmp.Close())
+	if err == nil {
+		err = renameFile(tmp.Name(), path)
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
+		return err
 	}
-	return err
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes new names in a directory survive a power loss.
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(syncFile(dir), dir.Close())
 }
 
 // exists reports also files that can't be accessed, so they aren't replaced.

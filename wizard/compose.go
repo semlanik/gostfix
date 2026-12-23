@@ -7,9 +7,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// defaultMongoTag is the MongoDB of new installations. It can only be updated one
-// major version at a time.
-const defaultMongoTag = "8"
+// defaultMongoTag is the MongoDB of new installations. It isn't 9, because that
+// tag moves on to releases that MongoPath doesn't know.
+const defaultMongoTag = "9.0"
 
 type composeDoc struct {
 	Name     string                   `yaml:"name"`

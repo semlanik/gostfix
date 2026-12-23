@@ -1,6 +1,10 @@
 package wizard
 
-import "strings"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
 
 // MongoTag returns the image tag of the MongoDB container in compose.yaml, ""
 // if there is none.
@@ -23,6 +27,26 @@ func MongoTag(compose []byte) string {
 		return ""
 	}
 	return image[colon+1:]
+}
+
+// legacyMongoTag is what wizards installed that didn't store the tag.
+const legacyMongoTag = "8"
+
+// findMongoTag sets MongoTag to the installed one: another version could refuse
+// the database, or change it without the checks of an update.
+func (o *Options) findMongoTag() {
+	if data, err := os.ReadFile(filepath.Join(o.DataDir, composeFile)); err == nil {
+		if tag := MongoTag(data); tag != "" {
+			o.MongoTag = tag
+		}
+	}
+	if o.MongoTag == "" && hasDatabase(o.DataDir) {
+		o.MongoTag = legacyMongoTag
+	}
+	// 9 and 9.5 aren't the same as 9.0: going back to it would be a downgrade.
+	if o.MongoTag == defaultMongoTag || strings.HasPrefix(o.MongoTag, defaultMongoTag+".") || strings.HasPrefix(o.MongoTag, defaultMongoTag+"-") {
+		o.MongoTag = ""
+	}
 }
 
 // SameMajor compares the major versions of two image tags.

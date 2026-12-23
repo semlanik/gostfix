@@ -16,6 +16,7 @@ const (
 	ActionClean
 	ActionUpdate
 	ActionGoBack
+	ActionUpdateMongo
 )
 
 // Versions compares an installation with the source the wizard deploys.
@@ -39,7 +40,9 @@ func (i Inspection) Actions() []Action {
 	}
 	v := i.Versions
 	if i.Blocked == "" {
-		if !v.Checked || !v.Older() {
+		if i.mongoUnfinished() {
+			// Everything else would skip the checks of the data.
+		} else if !v.Checked || !v.Older() {
 			if v.Checked && !v.Same() {
 				actions = append(actions, ActionUpdate) // repairs too
 			} else if len(i.Problems) > 0 {
@@ -49,11 +52,21 @@ func (i Inspection) Actions() []Action {
 				actions = append(actions, ActionChange)
 			}
 		}
+		if _, ok := i.CanUpdateMongo(); ok {
+			actions = append(actions, ActionUpdateMongo)
+		}
 		if v.Back != nil {
 			actions = append(actions, ActionGoBack)
 		}
 	}
 	return append(actions, ActionClean)
+}
+
+// mongoUnfinished tells that an update of MongoDB, or the way back from it, was
+// interrupted.
+func (i Inspection) mongoUnfinished() bool {
+	attempt := i.Options.Attempt
+	return i.Options.MongoUpdate != nil || attempt != nil && attempt.GoingBack && attempt.Mongo != ""
 }
 
 func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
@@ -65,9 +78,16 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 		ActionClean:   "Create a new clean installation",
 		ActionUpdate:  "Update gostfix to " + i.Versions.Source.String(),
 	}
+	description := "Everything except keeping it makes a backup first."
+	if from, _ := i.CanUpdateMongo(); i.Options.MongoUpdate != nil {
+		labels[ActionUpdateMongo] = "Finish the update of MongoDB"
+		description = "The backup of before the update stays."
+	} else {
+		labels[ActionUpdateMongo] = "Update MongoDB from " + from + " to " + defaultMongoTag
+	}
 	if back := i.Versions.Back; back != nil {
 		labels[ActionGoBack] = "Go back to " + back.Name()
-		if back.Build.Known() && back.Build == i.Versions.Installed {
+		if back.Build.Known() && back.Build == i.Versions.Installed && back.Mongo == "" {
 			labels[ActionGoBack] += ", with the settings before the last change"
 		}
 	}
@@ -78,7 +98,7 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 	action := ActionKeep
 	err := fio.run(ctx, []section{{
 		title:       "Existing installation",
-		description: "Everything except keeping it makes a backup first.",
+		description: description,
 		fields:      []huh.Field{choice(fio, "What should be done?", &action, options...)},
 	}})
 	return action, err

@@ -186,7 +186,12 @@ func (e *installation) replace(ctx context.Context, runner wizard.Runner, compos
 
 	done := *o
 	done.MarkUserCreated()
-	replaced := done.FinishAttempt(e.source, newID)
+	return finishAttempt(ctx, runner, o, done, e.source, newID, out)
+}
+
+// finishAttempt saves that the installation works, with the state done.
+func finishAttempt(ctx context.Context, runner wizard.Runner, o *wizard.Options, done wizard.Options, build wizard.Build, imageID string, out io.Writer) error {
+	replaced := done.FinishAttempt(build, imageID)
 	if err := wizard.SaveState(o.DataDir, done); err != nil {
 		return err
 	}
@@ -239,7 +244,7 @@ func (e *installation) failed(ctx context.Context, fio wizard.FormIO, runner wiz
 	}
 	fmt.Fprintf(fio.Out, "\nIt failed: %v\n", reason)
 	title, runs := "Go back to "+recovery.Name()+"?", recovery.Name()
-	if recovery.ImageID == newID {
+	if recovery.ImageID == newID && recovery.Mongo == "" {
 		title, runs = "Go back to the settings before?", "the installation before"
 	}
 	err := b.confirm(ctx, fio, title, true)
@@ -361,7 +366,9 @@ func (b *goingBack) states() (state, unfinished wizard.Options) {
 	old.DataDir = b.present.DataDir
 	state = b.present.RestoredState(old, b.attempt)
 	unfinished = state
-	unfinished.Attempt = &b.recovery
+	recovery := b.recovery
+	recovery.GoingBack = recovery.Mongo != "" // db/ is of another version then
+	unfinished.Attempt = &recovery
 	return state, unfinished
 }
 
