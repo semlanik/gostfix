@@ -50,6 +50,7 @@ everything that is missing or broken, and asks what to do:
 - restore what is missing: only missing and broken files are written again, your own changes in the other files stay.
   If the stored answers of the wizard are lost, it asks all questions again and writes all files
 - change the settings: asks all questions again, with the current settings as defaults
+- update MongoDB, if the container has an older version than new installations get, see below
 - go back to the version or the settings before, see below
 - create a new clean installation
 
@@ -95,13 +96,33 @@ Files in `config/` and `compose.yaml` that you changed by hand stay. If the new 
 yours, for example as `config/main.cf.new`. A file that doesn't work any more, or that has to change because you answered something
 else, is replaced: the wizard says so before it asks, and yours is in the backup.
 
-MongoDB in the container keeps its major version. It can only be updated one major version at a time, which the wizard doesn't do.
+### MongoDB
+
+Updating gostfix never changes the version of MongoDB. If the container has MongoDB 7 or 8, the menu has "Update MongoDB" for
+that, once gostfix is up to date enough to check the data and nothing is missing or broken. An existing MongoDB server is yours to
+update.
+
+The wizard downloads the images while the mail server runs. Then it stops the server, makes a backup, and starts one version
+after the other, because MongoDB can't skip some of them. For each it checks that no documents are missing and that gostfix can
+read the data, before the data is changed for that version. Mail that arrives meanwhile is delivered later by its sender.
+
+- If something fails, the wizard offers to go back at once. "Go back" in the menu does it later.
+- Going back always restores database and mail files of the backup together: mail and changes since then are only in the renamed
+  data directory.
+- If the update is interrupted, start the wizard again: it offers to finish the update or to go back.
+
+Only the official image with a version, like `mongo:8`, is updated. Don't change the version in `compose.yaml` by hand: MongoDB
+refuses to start if a version was skipped.
+
+If `compose.yaml` and `gostfixwizard.json` are both lost, the wizard can't know the version and assumes MongoDB 8. If it doesn't
+start afterwards, nothing is damaged: answer no when the wizard offers to go back, set the image of the service `mongo` in
+`compose.yaml` to the right version, for example `mongo:9.0`, and run the wizard again.
 
 ## Options
 
 | Flag | |
 | --- | --- |
-| `-no-start` | only write the files and print the commands that start the server, not possible for an update |
+| `-no-start` | only write the files and print the commands that start the server, not possible for an update or going back |
 | `-accessible` | plain prompts instead of full screen forms |
 | `-source DIR` | gostfix source directory, if it isn't the current one |
 

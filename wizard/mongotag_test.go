@@ -13,7 +13,7 @@ func TestMongoTag(t *testing.T) {
 		compose string
 		want    string
 	}{
-		{name: "rendered", compose: string(rendered), want: "8"},
+		{name: "rendered", compose: string(rendered), want: "9.0"},
 		{name: "digest", compose: "services:\n  mongo:\n    image: mongo:8@sha256:abc\n", want: "8"},
 		{name: "registry port", compose: "services:\n  mongo:\n    image: registry:5000/mongo\n", want: ""},
 		{name: "registry port with tag", compose: "services:\n  mongo:\n    image: registry:5000/mongo:8\n", want: "8"},

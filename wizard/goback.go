@@ -15,14 +15,23 @@ type Recovery struct {
 	AllData bool `json:"allData,omitempty"`
 	// External is set if the external database of the backup was used since.
 	External bool `json:"external,omitempty"`
+	// Mongo is the image tag of MongoDB before it was updated, "" if it wasn't.
+	Mongo string `json:"mongo,omitempty"`
+	// GoingBack is set once the data was replaced by the backup: going back can
+	// only be repeated then.
+	GoingBack bool `json:"goingBack,omitempty"`
 }
 
 // Name is the version, for questions and messages.
 func (r Recovery) Name() string {
-	if r.Build.Version == "" {
-		return "the version before"
+	name := "the version before"
+	if r.Build.Version != "" {
+		name = r.Build.String()
 	}
-	return r.Build.String()
+	if r.Mongo != "" {
+		name += " with MongoDB " + r.Mongo
+	}
+	return name
 }
 
 // BackupState returns the answers of the backup, as far as they are known.
@@ -75,11 +84,11 @@ func (o *Options) BeginAttempt(r Recovery) {
 }
 
 // FinishAttempt is called when the new deployment works. It tells whether the
-// attempt became Previous, because the image is another one.
+// attempt became Previous, because the image of gostfix or MongoDB is another one.
 func (o *Options) FinishAttempt(build Build, imageID string) bool {
 	attempt := o.Attempt
-	o.Attempt, o.Installed = nil, &build
-	if attempt == nil || attempt.ImageID == "" || attempt.ImageID == imageID {
+	o.Attempt, o.MongoUpdate, o.Installed = nil, nil, &build
+	if attempt == nil || attempt.ImageID == "" || attempt.ImageID == imageID && attempt.Mongo == "" {
 		return false
 	}
 	o.Previous = attempt
@@ -97,7 +106,7 @@ func (o *Options) MarkUsed() {
 		marked := *r // other copies of the options share it
 		backup, err := LoadState(r.Backup)
 		same := err == nil && o.SameDatabase(backup)
-		if err != nil || o.Migrate || !same {
+		if err != nil || o.Migrate || o.MongoUpdate != nil || !same {
 			marked.AllData = true
 		}
 		if err != nil || same && o.Mongo.Mode == MongoExternal {
@@ -112,7 +121,7 @@ func (o *Options) MarkUsed() {
 // whose state is backup, attempt tells that it was o.Attempt.
 func (o Options) RestoredState(backup Options, attempt bool) Options {
 	known := backup.Previous
-	backup.Attempt, backup.Previous = nil, nil
+	backup.Attempt, backup.Previous, backup.MongoUpdate = nil, nil, nil
 	// What happened to the data of an older version since then is only known
 	// if the update didn't succeed.
 	if attempt && o.Previous != nil {

@@ -222,7 +222,7 @@ func TestCopyDataArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging := filepath.Join(backup+"-incomplete", "data")
-	script := `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done`
+	script := `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done; sync`
 	want := []string{"run", "--rm", "--init", "--network", "none", "--entrypoint", "sh",
 		"--mount", mountArg(dir, "/source", true), "--mount", mountArg(staging, "/backup", false),
 		"--mount", mountArg(filepath.Join(root, "real-mail"), "/linked/mail", true),

@@ -61,8 +61,17 @@ type Options struct {
 	Previous *Recovery `json:"previous,omitempty"`
 	// Generated has the hashes of the configuration files as they were written.
 	Generated map[string]string `json:"generated,omitempty"`
-	// MongoTag is the installed image tag if it isn't the one of this version.
+	// MongoTag is the installed image tag, "" if it is of the series of new
+	// installations. In the file it is never empty, see findMongoTag.
 	MongoTag string `json:"mongoTag,omitempty"`
+	// MongoUpdate is set while an update of MongoDB hasn't finished.
+	MongoUpdate *MongoUpdate `json:"mongoUpdate,omitempty"`
+}
+
+// MongoUpdate is what has to be known to finish an interrupted update of MongoDB.
+type MongoUpdate struct {
+	Counts map[string]int `json:"counts,omitzero"` // documents before it, nil: not counted yet
+	Done   bool           `json:"done,omitempty"`  // only the services have to start
 }
 
 type MongoOptions struct {
@@ -103,7 +112,10 @@ const (
 )
 
 // StateFile is written by SaveState.
-const StateFile = stateFile
+const (
+	StateFile   = stateFile
+	ComposeFile = composeFile
+)
 
 // imageTag is the image built from the source directory.
 const imageTag = "gostfix:local"

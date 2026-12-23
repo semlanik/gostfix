@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +30,9 @@ type Inspection struct {
 	Locked   string   // why nothing may be changed
 	Ask      Missing
 	Versions Versions
+
+	mongoTag  string // of the official MongoDB image in compose.yaml, or ""
+	imageGone bool   // the one of gostfix
 }
 
 // AddVersions adds what is known about the installed gostfix and the source.
@@ -111,22 +115,86 @@ func (i *Inspection) checkConfig() error {
 	return nil
 }
 
-// checkMongoTag keeps the major version of an existing database: MongoDB can't
-// skip one, so its update is a separate step.
+// checkMongoTag tells which MongoDB stays: its update is a separate step, see
+// CanUpdateMongo.
 func (i *Inspection) checkMongoTag() {
-	data, err := os.ReadFile(filepath.Join(i.Options.DataDir, composeFile))
-	if err != nil {
+	o := i.Options
+	if o.Mongo.Mode != MongoContainer {
 		return
 	}
-	tag := MongoTag(data)
-	if tag == "" {
-		return
+	data, _ := os.ReadFile(filepath.Join(o.DataDir, composeFile))
+	i.mongoTag, _ = MongoImageTag(data)
+	switch {
+	case !i.StateOK && MongoTag(data) == "" && hasDatabase(o.DataDir):
+		i.note("the version of MongoDB is lost with %[1]s and %[2]s, MongoDB %[3]s is assumed. If it doesn't start afterwards, the database belongs to another version and is unharmed: answer no when going back is offered, set the image of the service %[4]s in %[1]s to that version, for example mongo:%[5]s, and run gostfixwizard again",
+			composeFile, stateFile, o.MongoTag, serviceMongo, defaultMongoTag)
+	case o.MongoTag != "":
+		i.note("MongoDB %s is installed and stays, this gostfix is made for MongoDB %s", o.MongoTag, defaultMongoTag)
 	}
-	i.Options.MongoTag = ""
-	if !SameMajor(tag, defaultMongoTag) {
-		i.Options.MongoTag = tag
-		i.note("MongoDB %s is installed and stays, this gostfix is made for MongoDB %s: it has to be updated separately, one major version at a time", tag, defaultMongoTag)
+}
+
+// CanUpdateMongo tells whether the MongoDB container can be updated, or an
+// interrupted update can be finished, and from which image tag.
+func (i Inspection) CanUpdateMongo() (from string, ok bool) {
+	o := i.Options
+	if !i.StateOK || i.Blocked != "" || i.Locked != "" || i.imageGone || !i.Versions.Checked || o.Mongo.Mode != MongoContainer {
+		return "", false
 	}
+	if o.MongoUpdate != nil {
+		if o.Attempt == nil {
+			return "", false
+		}
+		return o.Attempt.Mongo, true
+	}
+	// Everything has to work before, so that a failure has one cause. Without a
+	// format gostfix can't check the data.
+	if o.Attempt != nil || len(i.Problems) > 0 || i.Versions.Older() || i.Versions.Installed.Format == 0 || !updatableMongo(i.mongoTag) {
+		return "", false
+	}
+	return i.mongoTag, true
+}
+
+// Major versions that the wizard can update.
+const firstMongoMajor = 7
+
+func updatableMongo(tag string) bool {
+	major := mongoMajor(tag)
+	return major >= firstMongoMajor && major < mongoMajor(defaultMongoTag)
+}
+
+func mongoMajor(tag string) int {
+	major, _ := strconv.Atoi(leadingDigits(tag))
+	return major
+}
+
+// mongoNote tells how another MongoDB can be updated, or why it can't.
+func (i Inspection) mongoNote() string {
+	o, v := i.Options, i.Versions
+	_, can := i.CanUpdateMongo()
+	switch {
+	case i.Locked != "" || !v.Checked:
+		return ""
+	case o.MongoUpdate != nil && o.Attempt != nil:
+		if can || v.Back != nil {
+			return ""
+		}
+		return fmt.Sprintf(`The update of MongoDB didn't finish and an image of gostfix is gone, so the wizard can neither finish it nor go back. By hand: run "docker compose down" in %[1]s, move the directory away, and copy the backup to its place as root with "cp -a %[2]s %[1]s". If the directory is a mount point, replace its content instead. Then run gostfixwizard again, it builds the image`, o.DataDir, o.Attempt.Backup)
+	case o.MongoTag == "" || mongoMajor(o.MongoTag) >= mongoMajor(defaultMongoTag):
+		return ""
+	case can:
+		return "MongoDB can be updated, that is a choice of its own"
+	case i.mongoTag == "" && slices.ContainsFunc(i.Problems, func(p Problem) bool { return p.Path == composeFile }):
+		return "repair the installation first, then update MongoDB"
+	case i.mongoTag == "":
+		return "the wizard only updates MongoDB if it is the official image with a version, like mongo:8"
+	case mongoMajor(o.MongoTag) < firstMongoMajor:
+		return "the wizard only updates MongoDB 7.0 and later"
+	case v.Older() || i.Blocked != "":
+		return ""
+	case v.Installed.Format == 0:
+		return "Update gostfix first, then MongoDB: the installed gostfix can't check the data"
+	}
+	return "repair the installation first, then update MongoDB"
 }
 
 func (i *Inspection) checkSecrets() {
@@ -219,6 +287,7 @@ func (i *Inspection) checkLetsEncrypt() {
 
 // AddContainers adds what Docker knows about the installation.
 func (i *Inspection) AddContainers(containers []Container, imageExists bool) {
+	i.imageGone = !imageExists
 	if !imageExists {
 		i.problem("", "the image %s is missing", imageTag)
 	}
@@ -277,9 +346,13 @@ func (i Inspection) Report() string {
 			fmt.Fprintf(&b, "  - %s\n", p.Text)
 		}
 	}
-	if len(i.Notes) > 0 {
+	notes := slices.Clone(i.Notes)
+	if note := i.mongoNote(); note != "" {
+		notes = append(notes, note)
+	}
+	if len(notes) > 0 {
 		b.WriteString("Notes:\n")
-		for _, note := range i.Notes {
+		for _, note := range notes {
 			fmt.Fprintf(&b, "  - %s\n", note)
 		}
 	}

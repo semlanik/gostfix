@@ -2,10 +2,12 @@ package wizard
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -425,5 +427,59 @@ func TestWriteFilesStaysInside(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "x")); err == nil {
 		t.Error("a file was written outside of the directory")
+	}
+}
+
+// A power loss after the next command must not bring the old content back.
+func TestReplaceFileDurable(t *testing.T) {
+	originalSync, originalRename := syncFile, renameFile
+	t.Cleanup(func() { syncFile, renameFile = originalSync, originalRename })
+	failure := errors.New("disk is full")
+	for _, tt := range []struct {
+		fail    string
+		want    []string
+		content string
+	}{
+		{"", []string{"sync file", "rename", "sync directory"}, "new"},
+		{"sync file", []string{"sync file"}, "old"},
+		{"sync directory", []string{"sync file", "rename", "sync directory"}, "new"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "file")
+		writeTestFile(t, path, "old")
+		var steps []string
+		step := func(name string) error {
+			steps = append(steps, name)
+			if name == tt.fail {
+				return failure
+			}
+			return nil
+		}
+		syncFile = func(f *os.File) error {
+			if f.Name() == dir {
+				return step("sync directory")
+			}
+			if data, _ := os.ReadFile(f.Name()); string(data) != "new" {
+				t.Errorf("synced %q before it was written", data)
+			}
+			return step("sync file")
+		}
+		renameFile = func(from, to string) error {
+			_ = step("rename")
+			return os.Rename(from, to)
+		}
+		err := replaceFile(path, []byte("new"), 0600)
+		if (tt.fail == "") != (err == nil) || err != nil && !errors.Is(err, failure) {
+			t.Errorf("fail %q: %v", tt.fail, err)
+		}
+		if !slices.Equal(steps, tt.want) {
+			t.Errorf("fail %q: steps %q, want %q", tt.fail, steps, tt.want)
+		}
+		if data, _ := os.ReadFile(path); string(data) != tt.content {
+			t.Errorf("fail %q: content %q, want %q", tt.fail, data, tt.content)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+			t.Errorf("fail %q: temporary files are left: %v", tt.fail, entries)
+		}
 	}
 }

@@ -112,7 +112,7 @@ func TestRenderComposeContainerSelfSigned(t *testing.T) {
 	})
 
 	mongo := project.Services[serviceMongo]
-	assertEqual(t, "mongo image", mongo.Image, "mongo:8")
+	assertEqual(t, "mongo image", mongo.Image, "mongo:9.0")
 	assertEqual(t, "mongo restart", mongo.Restart, "unless-stopped")
 	assertEqual(t, "mongo ports", mongo.Ports, []string(nil))
 	assertEqual(t, "mongo volumes", mongo.mounts(), []string{"./db:/data/db"})

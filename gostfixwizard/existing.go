@@ -63,7 +63,7 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	if e.action, err = wizard.AskAction(ctx, fio, e.inspection); err != nil {
 		return wizard.Options{}, nil, err
 	}
-	if noStart && (e.action == wizard.ActionGoBack || e.action != wizard.ActionKeep && e.action != wizard.ActionClean && !e.inspection.Versions.Same()) {
+	if noStart && (e.action == wizard.ActionGoBack || e.action == wizard.ActionUpdateMongo || e.action != wizard.ActionKeep && e.action != wizard.ActionClean && !e.inspection.Versions.Same()) {
 		return wizard.Options{}, nil, errors.New("another version needs the containers for the backup, the data and the way back, so it can't be installed with -no-start. Nothing was changed")
 	}
 	o := e.inspection.Options
@@ -73,7 +73,7 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	}
 	o.DataDir, o.SourceDir = dir, sourceDir
 	switch {
-	case e.action == wizard.ActionKeep, e.action == wizard.ActionGoBack:
+	case e.action == wizard.ActionKeep, e.action == wizard.ActionGoBack, e.action == wizard.ActionUpdateMongo:
 	case (e.action == wizard.ActionRestore || e.action == wizard.ActionUpdate) && e.inspection.StateOK:
 		err = wizard.AskMissing(ctx, fio, &o, e.inspection.Ask)
 	default:

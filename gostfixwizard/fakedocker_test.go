@@ -35,6 +35,8 @@ type fakeDocker struct {
 	tags   map[string]string       // to image IDs
 	images map[string]wizard.Build // by ID
 	runs   string                  // image ID of the containers
+
+	mongo *fakeMongo // nil: MongoDB isn't looked at
 }
 
 // imageID is the same for equal builds, like with the cache of Docker.
@@ -78,6 +80,12 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 		return errors.New("command failed")
 	}
 	record := func() { f.commands = append(f.commands, command) }
+	if f.mongo != nil {
+		if done, err := f.mongo.run(f, command, args, out); done {
+			record()
+			return err
+		}
+	}
 	switch {
 	case strings.HasPrefix(command, "docker ps "):
 		record()
@@ -86,6 +94,9 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 			state = "exited"
 		}
 		for i, service := range []string{"gostfix", "mongo"} {
+			if service == "mongo" && f.mongo != nil {
+				state = f.mongo.state()
+			}
 			_, _ = io.WriteString(out, string(rune('a'+i))+"|"+state+"|gostfix|"+service+"|False|"+f.dir+"\n")
 		}
 		return nil

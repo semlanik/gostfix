@@ -107,6 +107,7 @@ func RecoverOptions(dir string) Options {
 		}
 	}
 
+	o.findMongoTag()
 	return o
 }
 

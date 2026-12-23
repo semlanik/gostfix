@@ -83,6 +83,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if old != nil && old.action == wizard.ActionGoBack {
 		return old.goBack(ctx, fio, runner)
 	}
+	if old != nil && old.action == wizard.ActionUpdateMongo {
+		return old.updateMongo(ctx, fio, runner)
+	}
 	replaces := old != nil && old.action != wizard.ActionClean
 	if replaces {
 		o.Migrate = old.needsMigration()
