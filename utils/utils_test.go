@@ -212,9 +212,4 @@ func TestRegExpUtils(t *testing.T) {
 	if r1.FullNameChecker.MatchString(" ") {
 		t.Error("FullNameChecker should reject whitespace-only name")
 	}
-
-	parts := r1.EncodedStringFinder.FindAllString("=?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=", -1)
-	if len(parts) != 2 {
-		t.Errorf("EncodedStringFinder should split consecutive encoded words, got %#v", parts)
-	}
 }

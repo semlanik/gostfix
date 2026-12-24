@@ -27,10 +27,9 @@ package delivery
 
 import (
 	"bytes"
-	"encoding/base64"
 	"fmt"
 	"io"
-	"mime/quotedprintable"
+	"mime"
 	"net/mail"
 	"strings"
 
@@ -65,14 +64,64 @@ func parseHeaders(raw []byte) *parsedMessage {
 		p.body = rest
 	}
 
-	// Errors aren't logged, they quote the header.
-	if address, err := mail.ParseAddress(p.mail.Header.From); err == nil {
-		p.mail.Header.From = address.Address
-		if len(address.Name) > 0 {
-			p.mail.Header.From = fmt.Sprintf("\"%s\" <%s>", address.Name, address.Address)
+	header := p.mail.Header
+	header.From = decodeFrom(header.From)
+	header.To = utils.DecodeHeader(header.To)
+	header.Cc = utils.DecodeHeader(header.Cc)
+	header.Bcc = utils.DecodeHeader(header.Bcc)
+	header.Subject = utils.DecodeHeader(header.Subject)
+	return p
+}
+
+var addressParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{
+	// Any charset is accepted, the name is decoded below.
+	CharsetReader: func(_ string, input io.Reader) (io.Reader, error) { return input, nil },
+}}
+
+func decodeFrom(raw string) string {
+	address, err := addressParser.Parse(raw)
+	if err == nil && !strings.Contains(raw, "=?") {
+		return formatFrom(address.Name, address.Address)
+	}
+	if several, listErr := addressParser.ParseList(raw); listErr == nil && len(several) > 1 {
+		return utils.DecodeHeader(raw)
+	}
+
+	// The parser converts each word separately, leaves quoted ones encoded, and
+	// refuses ',' or ':' in them. So the name is what stands before the address.
+	for i := strings.LastIndex(raw, "<"); i >= 0; i = strings.LastIndex(raw[:i], "<") {
+		found, foundErr := addressParser.Parse(raw[i:])
+		if foundErr != nil || err == nil && found.Address != address.Address {
+			continue // in a comment
+		}
+		if err != nil && strings.Contains(raw[:i], "<") {
+			break // several addresses, one of them broken
+		}
+		if strings.TrimSpace(raw[:i]) != "" {
+			return formatFrom(raw[:i], found.Address)
 		}
 	}
-	return p
+	if err != nil {
+		// Errors aren't logged, they quote the header.
+		return utils.DecodeHeader(raw)
+	}
+	// The name is in a comment.
+	if i, j := strings.Index(raw, "("), strings.LastIndex(raw, ")"); i >= 0 && j > i {
+		return formatFrom(raw[i+1:j], address.Address)
+	}
+	return formatFrom(address.Name, address.Address)
+}
+
+func formatFrom(rawName, address string) string {
+	rawName = strings.ReplaceAll(rawName, `\"`, `"`)
+	name := strings.TrimSpace(utils.DecodeHeader(rawName))
+	for len(name) >= 2 && strings.HasPrefix(name, `"`) && strings.HasSuffix(name, `"`) {
+		name = strings.TrimSpace(name[1 : len(name)-1])
+	}
+	if name == "" {
+		return address
+	}
+	return fmt.Sprintf("\"%s\" <%s>", name, address)
 }
 
 // parseHeader tells whether the line belongs to the headers.
@@ -97,7 +146,6 @@ func (p *parsedMessage) parseHeader(line string) bool {
 			p.previousHeader = &header.Bcc
 		case "subject":
 			p.previousHeader = &header.Subject
-			value = decodeEncoded(value)
 		case "date":
 			if date, err := mail.ParseDate(value); err == nil {
 				header.Date = date.Unix()
@@ -119,41 +167,12 @@ func (p *parsedMessage) parseHeader(line string) bool {
 	}
 	capture := utils.RegExpUtilsInstance().FoldingFinder.FindStringSubmatch(line)
 	if len(capture) == 2 && p.previousHeader != nil {
-		*p.previousHeader += decodeEncoded(strings.Trim(capture[1], " \t"))
+		text := strings.Trim(capture[1], " \t")
+		// RFC 5322, the white space of a fold belongs to the value.
+		if *p.previousHeader != "" && text != "" {
+			*p.previousHeader += " "
+		}
+		*p.previousHeader += text
 	}
 	return len(capture) == 2
-}
-
-func decodeEncoded(dataEncoded string) string {
-	dataParts := utils.RegExpUtilsInstance().EncodedStringFinder.FindAllString(dataEncoded, -1)
-	if len(dataParts) == 0 {
-		return dataEncoded
-	}
-
-	var decodedBuffer []byte
-	for _, headerPart := range dataParts {
-		headerPart = headerPart[2 : len(headerPart)-2]
-		headerPartParts := strings.Split(headerPart, "?")
-		if len(headerPartParts) == 3 {
-			switch strings.ToLower(headerPartParts[1]) {
-			case "b":
-				decodedBase64, err := base64.StdEncoding.DecodeString(headerPartParts[2])
-				if err == nil {
-					decodedBuffer = append(decodedBuffer, decodedBase64...)
-				}
-			case "q":
-				// RFC 2047 Q-encoding treats '_' as space
-				qText := strings.ReplaceAll(headerPartParts[2], "_", " ")
-				decodedQuotedPrintable, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(qText)))
-				if err == nil {
-					decodedBuffer = append(decodedBuffer, decodedQuotedPrintable...)
-				}
-			}
-		}
-	}
-
-	if len(decodedBuffer) > 0 {
-		return string(decodedBuffer)
-	}
-	return dataEncoded
 }

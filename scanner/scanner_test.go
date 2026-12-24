@@ -202,7 +202,7 @@ func TestParseReader_MultiplePlainAndEncodedHeaders(t *testing.T) {
 	if mails[1].Header.To != "bob@example.com" {
 		t.Errorf("mail[1].To (from X-Original-To) = %q", mails[1].Header.To)
 	}
-	if mails[1].Header.Subject != "Second Mailfolded" {
+	if mails[1].Header.Subject != "Second Mail folded" {
 		t.Errorf("mail[1].Subject = %q", mails[1].Header.Subject)
 	}
 }

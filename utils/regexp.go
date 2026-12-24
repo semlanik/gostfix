@@ -38,7 +38,6 @@ const (
 	BoundaryEndRegExp   = `^--(.*)--$`
 	BoundaryRegExp      = `boundary="([^"]*)"`
 	FullNameRegExp      = `^[\w]+[\w ]*$`
-	EncodedStringRegExp = `=\?[^?\s]+\?[bBqQ]\?[^?\s]*\?=`
 )
 
 const (
@@ -56,7 +55,6 @@ type RegExpUtils struct {
 	BoundaryEndFinder   *regexp.Regexp
 	BoundaryFinder      *regexp.Regexp
 	FullNameChecker     *regexp.Regexp
-	EncodedStringFinder *regexp.Regexp
 }
 
 var (
@@ -76,7 +74,6 @@ func RegExpUtilsInstance() *RegExpUtils {
 			DomainChecker:       regexp.MustCompile(DomainRegExp),
 			EmailChecker:        regexp.MustCompile(EmailRegExp),
 			FullNameChecker:     regexp.MustCompile(FullNameRegExp),
-			EncodedStringFinder: regexp.MustCompile(EncodedStringRegExp),
 		}
 	})
 	return regExpInstance
