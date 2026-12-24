@@ -36,6 +36,8 @@ type storedMail struct {
 	Trash  *bool `bson:",omitempty"`
 }
 
+func attachmentID(mail int) string { return fmt.Sprint("attachment", mail) }
+
 func (m storedMail) in(email, folder string) bool {
 	trash := m.Trash != nil && *m.Trash
 	if folder == common.Trash {
@@ -74,7 +76,7 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 			mails[i].Trash = &trash
 		}
 		if random.IntN(8) == 0 {
-			mails[i].Mail.Body.Attachments = []*common.AttachmentHeader{{Id: "id", FileName: "file.pdf", ContentType: "application/pdf"}}
+			mails[i].Mail.Body.Attachments = []*common.AttachmentHeader{{Id: attachmentID(i), FileName: "file.pdf", ContentType: "application/pdf"}}
 		}
 	}
 	return mails
@@ -168,13 +170,17 @@ func checkMailbox(t *testing.T, s *Storage, mails []storedMail) {
 	}
 }
 
-// examined runs an aggregate command again and returns how many mails it read,
+// examined runs a query again and returns how many mails it read,
 // and whether the whole collection.
 func examined(t *testing.T, s *Storage, command bson.Raw) (int, bool) {
 	t.Helper()
-	explain := bson.D{{Key: "explain", Value: bson.D{
-		{Key: "aggregate", Value: command.Lookup("aggregate")}, {Key: "pipeline", Value: command.Lookup("pipeline")}, {Key: "cursor", Value: bson.D{}},
-	}}, {Key: "verbosity", Value: "executionStats"}}
+	var query bson.D
+	for _, key := range []string{"aggregate", "pipeline", "cursor", "find", "filter", "projection", "limit", "singleBatch"} {
+		if value, err := command.LookupErr(key); err == nil {
+			query = append(query, bson.E{Key: key, Value: value})
+		}
+	}
+	explain := bson.D{{Key: "explain", Value: query}, {Key: "verbosity", Value: "executionStats"}}
 	result, err := s.db.RunCommand(context.Background(), explain).Raw()
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +209,9 @@ func testMailList(t *testing.T, mails []storedMail) {
 	var commands []bson.Raw
 	record := false
 	s := mongoStorage(t, mails, func(command bson.Raw) {
-		if _, err := command.LookupErr("aggregate"); err == nil && record {
+		_, noAggregate := command.LookupErr("aggregate")
+		_, noFind := command.LookupErr("find")
+		if record && (noAggregate == nil || noFind == nil) {
 			commands = append(commands, slices.Clone(command))
 		}
 	})
@@ -217,8 +225,8 @@ func testMailList(t *testing.T, mails []storedMail) {
 	checkMailbox(t, s, mails)
 	for _, user := range []string{mongoTestUser, mongoTestNew} {
 		indexes, err := s.db.Collection(qualifiedMailCollection(user)).Indexes().ListSpecifications(context.Background())
-		if err != nil || len(indexes) != 2 {
-			t.Errorf("%d indexes for %s, %v, want 2", len(indexes), user, err)
+		if err != nil || len(indexes) != 3 {
+			t.Errorf("%d indexes for %s, %v, want 3", len(indexes), user, err)
 		}
 	}
 	if mail, err := s.GetMail(mongoTestUser, mails[0].ID.Hex()); err != nil || mail.Mail.Body.RichText != mails[0].Mail.Body.RichText {
@@ -249,6 +257,25 @@ func testMailList(t *testing.T, mails []storedMail) {
 			t.Errorf("read %d mails, whole collection: %v: %v", read, all, command.Lookup("pipeline"))
 		}
 	}
+
+	commands, record = nil, true
+	var attachments int
+	for i, m := range mails {
+		if found := s.CheckAttachment(mongoTestUser, attachmentID(i)); found != (len(m.Mail.Body.Attachments) > 0) {
+			t.Fatalf("attachment of mail %d: %v", i, found)
+		} else if found {
+			attachments++
+		}
+	}
+	record = false
+	if attachments == 0 || len(commands) != len(mails) {
+		t.Fatalf("%d attachments, %d queries", attachments, len(commands))
+	}
+	for _, command := range commands[len(commands)-20:] {
+		if read, all := examined(t, s, command); all || read > 1 {
+			t.Errorf("read %d mails, whole collection: %v: %v", read, all, command.Lookup("filter"))
+		}
+	}
 }
 
 // TestMailListTime shows how long the queries of one page view take.
@@ -274,8 +301,15 @@ func TestMailListTime(t *testing.T) {
 		}
 		return time.Since(start)
 	}
+	check := func() time.Duration {
+		start := time.Now()
+		if s.CheckAttachment(mongoTestUser, "unknown") {
+			t.Fatal("found an unknown attachment")
+		}
+		return time.Since(start)
+	}
 	view()
-	before := view()
+	before, checkBefore := view(), check()
 	start := time.Now()
 	if err := s.EnsureIndexes(context.Background()); err != nil {
 		t.Fatal(err)
@@ -283,4 +317,6 @@ func TestMailListTime(t *testing.T) {
 	build := time.Since(start)
 	view()
 	t.Logf("page view: %v without the index, %v with it; it was built in %v", before, view(), build)
+	check()
+	t.Logf("check of an attachment: %v without the index, %v with it", checkBefore, check())
 }

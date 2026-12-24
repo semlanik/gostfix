@@ -15,6 +15,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // mailIndex serves the mail list and the counters of the folders. It has every
@@ -27,6 +28,13 @@ var mailIndex = mongo.IndexModel{Keys: bson.D{
 	{Key: "mail.header.date", Value: -1},
 	{Key: "read", Value: 1},
 }}
+
+// attachmentIndex finds the mail of an attachment before a download. It is
+// sparse, because most mails have none.
+var attachmentIndex = mongo.IndexModel{
+	Keys:    bson.D{{Key: "mail.body.attachments.id", Value: 1}},
+	Options: options.Index().SetSparse(true),
+}
 
 // EnsureIndexes creates missing indexes of all mail collections. Mails can be
 // read and stored meanwhile.
@@ -41,18 +49,18 @@ func (s *Storage) EnsureIndexes(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
-		if err := s.ensureMailIndex(ctx, qualifiedMailCollection(user)); err != nil {
+		if err := s.ensureMailIndexes(ctx, qualifiedMailCollection(user)); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// ensureMailIndex also creates the collection if the user has no mail yet.
-func (s *Storage) ensureMailIndex(ctx context.Context, collection string) error {
-	_, err := s.db.Collection(collection).Indexes().CreateOne(ctx, mailIndex)
+// ensureMailIndexes also creates the collection if the user has no mail yet.
+func (s *Storage) ensureMailIndexes(ctx context.Context, collection string) error {
+	_, err := s.db.Collection(collection).Indexes().CreateMany(ctx, []mongo.IndexModel{mailIndex, attachmentIndex})
 	if err != nil {
-		return fmt.Errorf("index of %s: %w", collection, err)
+		return fmt.Errorf("indexes of %s: %w", collection, err)
 	}
 	return nil
 }

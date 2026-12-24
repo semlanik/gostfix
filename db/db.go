@@ -209,7 +209,7 @@ func (s *Storage) AddUser(user, password, fullName string) error {
 	}
 
 	// The user works without the index, and the next start creates it.
-	if err = s.ensureMailIndex(context.Background(), qualifiedMailCollection(user)); err != nil {
+	if err = s.ensureMailIndexes(context.Background(), qualifiedMailCollection(user)); err != nil {
 		log.Printf("The mail list of a new user will be slow: %v", err)
 	}
 
@@ -717,7 +717,8 @@ func (s *Storage) cleanupAttachments(user, email string) error {
 
 func (s *Storage) CheckAttachment(user, attachment string) bool {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
-	result := mailsCollection.FindOne(context.Background(), bson.M{"mail.body.attachments.id": attachment})
+	result := mailsCollection.FindOne(context.Background(), bson.M{"mail.body.attachments.id": attachment},
+		options.FindOne().SetProjection(bson.M{"_id": 1}))
 	return result.Err() == nil
 }
 

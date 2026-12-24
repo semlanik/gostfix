@@ -271,6 +271,29 @@ func TestGetMailListWithoutTexts(t *testing.T) {
 	})
 }
 
+// Most mails have no attachment, they don't belong into its index.
+func TestAttachmentIndex(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("sparse", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateSuccessResponse())
+		mt.ClearEvents()
+		if err := NewStorageForTesting(mt.DB).ensureMailIndexes(context.Background(), "mb"); err != nil {
+			mt.Fatal(err)
+		}
+		// Both in one command: MongoDB reads the mails only once.
+		index, err := mt.GetStartedEvent().Command.LookupErr("indexes", "1")
+		if err != nil {
+			mt.Fatal("no second index")
+		}
+		if order, ok := index.Document().Lookup("key", "mail.body.attachments.id").AsInt64OK(); !ok || order != 1 {
+			mt.Errorf("index = %v", index)
+		}
+		if sparse, ok := index.Document().Lookup("sparse").BooleanOK(); !ok || !sparse {
+			mt.Errorf("index = %v, want a sparse one", index)
+		}
+	})
+}
+
 // With $exists MongoDB may read every mail of a folder to count them.
 func TestFolderFilter(t *testing.T) {
 	want := bson.M{"email": "alice@example.com", "folder": common.Inbox, "trash": bson.M{"$ne": true}}
