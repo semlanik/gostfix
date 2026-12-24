@@ -27,11 +27,13 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	template "html/template"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 const (
@@ -65,9 +67,14 @@ type Templater struct {
 	settingsTemplate   *template.Template
 }
 
-func NewTemplater(templatesPath string) (*Templater, error) {
+// staticAddress finds the scripts and styles of a page.
+var staticAddress = regexp.MustCompile(`"(/(?:js|css)/[^"?{]+)"`)
+
+// NewTemplater adds a fingerprint of the content to the addresses of scripts and
+// styles in staticDir. So browsers can't use an old copy after an update.
+func NewTemplater(templatesPath, staticDir string) (*Templater, error) {
 	load := func(name string) (*template.Template, error) {
-		return parseTemplate(filepath.Join(templatesPath, name))
+		return parseTemplate(filepath.Join(templatesPath, name), staticDir)
 	}
 
 	index, err := load(IndexTemplateName)
@@ -135,12 +142,20 @@ func NewTemplater(templatesPath string) (*Templater, error) {
 	}, nil
 }
 
-func parseTemplate(path string) (*template.Template, error) {
+func parseTemplate(path, staticDir string) (*template.Template, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("unable to read template %s: %w", path, err)
 	}
 
+	content = staticAddress.ReplaceAllFunc(content, func(quoted []byte) []byte {
+		address := string(bytes.Trim(quoted, `"`))
+		file, err := os.ReadFile(filepath.Join(staticDir, address))
+		if err != nil {
+			return quoted
+		}
+		return fmt.Appendf(nil, `"%s?v=%.6x"`, address, sha256.Sum256(file))
+	})
 	return template.New(filepath.Base(path)).Parse(string(content))
 }
 

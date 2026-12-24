@@ -152,7 +152,7 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 		staticDir = "data"
 	}
 
-	templater, err := NewTemplater(templatesDir)
+	templater, err := NewTemplater(templatesDir, staticDir)
 	if err != nil {
 		return nil, fmt.Errorf("unable to initialize templater: %w", err)
 	}
@@ -212,6 +212,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		// Browsers may keep a copy, but have to ask whether it is still the same.
+		w.Header().Set("Cache-Control", "no-cache")
 		s.fileServer.ServeHTTP(w, r)
 	case "login":
 		s.handleLogin(w, r)

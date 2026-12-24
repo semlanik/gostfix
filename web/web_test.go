@@ -308,7 +308,7 @@ func loginCookies(t *testing.T, srv *Server, user, password string) []*http.Cook
 }
 
 func TestTemplaterErrorOnMissingDir(t *testing.T) {
-	if _, err := NewTemplater(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+	if _, err := NewTemplater(filepath.Join(t.TempDir(), "does-not-exist"), "."); err == nil {
 		t.Error("NewTemplater on missing dir should return error")
 	}
 }

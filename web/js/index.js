@@ -28,6 +28,9 @@ var currentPage = 0;
 var currentMail = '';
 var mailbox = null;
 var pageMax = 10;
+var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
+var pendingMoves = 0; // requests that remove or restore a mail
+var mailsMoved = false;
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 const emailEndRegex = /[;,\s]/g;
 
@@ -171,7 +174,8 @@ function onHashChanged() {
         }
     }
 
-    if (hashParts.length >= 2 && (hashParts[1] != currentFolder || currentPage != page) && hashParts[1] != '') {
+    // currentFolder and currentPage are the old ones while a list is loading.
+    if (hashParts.length >= 2 && hashParts[1] != '' && (listRequest === null || hashParts[1] != listRequest.folder || page != listRequest.page)) {
         updateMailList(hashParts[1], page);
     }
 
@@ -356,6 +360,7 @@ function removeMail(mailId, callback) {
         method = 'DELETE';
         data = null;
     }
+    pendingMoves++;
     $.ajax({
         url: '/mail/'+mailId,
         type: method,
@@ -366,14 +371,17 @@ function removeMail(mailId, callback) {
             if (callback) {
                 callback(mailId);
             }
+            moveFinished(true);
         },
         error: function(jqXHR, textStatus, errorThrown) {
             showToast(Severity.Critical, 'Unable to remove mail: ' + errorThrown + ' ' + textStatus);
+            moveFinished(false);
         }
     });
 }
 
 function restoreMail(mailId, callback) {
+    pendingMoves++;
     $.ajax({
         url: '/mail/'+mailId,
         type: 'PATCH',
@@ -386,11 +394,28 @@ function restoreMail(mailId, callback) {
             if (callback) {
                 callback();
             }
+            moveFinished(true);
         },
         error: function(jqXHR, textStatus, errorThrown) {
             showToast(Severity.Critical, 'Unable to restore mail: ' + errorThrown + ' ' + textStatus);
+            moveFinished(false);
         }
     });
+}
+
+// Many mails can be moved at once, the list is loaded when the last request is finished.
+function moveFinished(success) {
+    if (success) {
+        mailsMoved = true;
+    }
+    pendingMoves--;
+    if (pendingMoves > 0 || !mailsMoved) {
+        return;
+    }
+    mailsMoved = false;
+    if (listRequest !== null) {
+        updateMailList(listRequest.folder, listRequest.page, true);
+    }
 }
 
 function downloadAttachment(attachmentId, filename) {
@@ -449,7 +474,7 @@ function setMailNewVisible(visible) {
     $('#toEmailField').val('');
 }
 
-function updateMailList(folder, page) {
+function updateMailList(folder, page, keepSelection) {
     if (mailbox === null) {
         return
     }
@@ -461,6 +486,8 @@ function updateMailList(folder, page) {
         return;
     }
 
+    var request = {folder: folder, page: page};
+    listRequest = request;
     $.ajax({
         url: '/m/' + mailbox + '/mailList',
         data: {
@@ -468,8 +495,17 @@ function updateMailList(folder, page) {
             page: page
         },
         success: function(result) {
+            if (listRequest !== request) {
+                return;
+            }
             var data = jQuery.parseJSON(result);
-            pageMax = Math.floor(data.total/50);
+            pageMax = Math.max(0, Math.ceil(data.total/50) - 1);
+            if (page > pageMax) {
+                // Keeps an opened mail in the address, and Back doesn't lead to the missing page
+                history.replaceState(null, '', window.location.hash.replace(/^#[a-zA-Z]+\d*/, '#' + folder + pageMax));
+                updateMailList(folder, pageMax, keepSelection);
+                return;
+            }
 
             if ($('#mailList')) {
                 $('#mailList').html(data.html);
@@ -477,7 +513,13 @@ function updateMailList(folder, page) {
             currentFolder = folder;
             enableRestoreFunctionality();
             currentPage = page;
+            var selected = keepSelection ? selectionList : [];
             resetSelectionList();
+            for (var i = 0; i < selected.length; ++i) {
+                if ($('#mail'+selected[i]).length > 0) {
+                    addToSelectionList(selected[i]);
+                }
+            }
 
             if ($('#currentPageIndex')) {
                 $('#currentPageIndex').text(currentPage + 1);
@@ -487,6 +529,10 @@ function updateMailList(folder, page) {
             }
         },
         error: function(jqXHR, textStatus, errorThrown) {
+            if (listRequest !== request) {
+                return;
+            }
+            listRequest = null; // the next change of the address loads again
             if ($('#mailList')) {
                 $('#mailList').html('Unable to load message list');
             }
