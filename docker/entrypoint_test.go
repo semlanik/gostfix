@@ -241,6 +241,48 @@ func TestEntrypointFormatCommands(t *testing.T) {
 	}
 }
 
+func TestEntrypointHealthcheck(t *testing.T) {
+	const ports = "tcp 0 0 0.0.0.0:25 0.0.0.0:* LISTEN\ntcp 0 0 :::65200 :::* LISTEN\ntcp 0 0 127.0.0.1:65201 0.0.0.0:* LISTEN\n"
+	port := func(p string) string { return "tcp 0 0 127.0.0.1:" + p + " 0.0.0.0:* LISTEN\n" }
+	for _, tt := range []struct {
+		name, postfix, listening string
+		healthy                  bool
+	}{
+		{"file", "gostfix:\ninet:127.0.0.1:65201\n", ports, true},
+		{"nothing set", "virtual\nsmtpd\n", ports, true},
+		{"nothing listens", "gostfix:\nsmtpd\n", "", false},
+		{"no web server", "gostfix:\nsmtpd\n", strings.Replace(ports, ":65200", ":1", 1), false},
+		{"no SASL server", "gostfix:\nsmtpd\n", strings.Replace(ports, ":65201", ":1", 1), false},
+		{"other SASL port", "gostfix:\ninet:127.0.0.1:7001\n", strings.Replace(ports, ":65201", ":7001", 1), true},
+		{"SASL server on another host", "gostfix:\ninet:auth.example.com:7001\n", ports, true},
+		{"lmtp", "lmtp:inet:127.0.0.1:65202\nsmtpd\n", ports + port("65202"), true},
+		{"lmtp doesn't listen", "lmtp:inet:127.0.0.1:65202\nsmtpd\n", ports, false},
+		{"similar port", "lmtp:inet:127.0.0.1:65202\nsmtpd\n", ports + port("652020"), false},
+		{"other port", "lmtp:inet:127.0.0.1:7000\nsmtpd\n", ports + port("65202"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEntrypoint(t)
+			e.write("postfix-settings", tt.postfix, 0644)
+			e.write("bin/postconf", stub+"cat "+filepath.Join(e.root, "postfix-settings")+"\n", 0755)
+			e.write("listening", tt.listening, 0644)
+			e.write("bin/netstat", stub+"cat "+filepath.Join(e.root, "listening")+"\n", 0755)
+			log, code := e.run("0", "healthcheck")
+			if (code == 0) != tt.healthy {
+				t.Errorf("exit code %d, healthy: %v", code, tt.healthy)
+			}
+			for _, line := range log {
+				if !strings.HasPrefix(line, "netstat ") && line != "postconf -hx virtual_transport smtpd_sasl_path" {
+					t.Errorf("the check runs %q", line)
+				}
+			}
+		})
+	}
+	dockerfile, err := os.ReadFile("gostfix.Dockerfile")
+	if err != nil || !strings.Contains(string(dockerfile), "CMD /entrypoint.sh healthcheck") {
+		t.Errorf("the image doesn't use the check, %v", err)
+	}
+}
+
 // The version can be asked whatever is wrong with configuration, data or database.
 func TestVersionOfEntrypoint(t *testing.T) {
 	for _, args := range [][]string{{"manage", "version"}, {"manage", "version", "-json"}} {

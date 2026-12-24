@@ -35,6 +35,7 @@ It asks for
 - the mail domain, the host name of the server and the HTTPS port
 - MongoDB: a separate container or the address of an existing server
 - mailboxes: one per account or many per account
+- the way of new mail from postfix to gostfix, see [Delivery](#delivery)
 - the default user
 - the certificate: Let's Encrypt, your own files or self-signed
 
@@ -171,6 +172,35 @@ Back up the whole data directory. `secrets/` contains the MongoDB password and `
 
 `mailbox_mode` in `main.ini` is `single` (one mailbox per account) or `multiple` (default). `tls_cert` and `tls_key` in the
 section `[web]` turn on HTTPS, then no reverse proxy is needed.
+
+## Delivery
+
+`virtual_transport` in the `main.cf` of postfix selects how new mail gets to gostfix. gostfix reads it there at the start, so there
+is no second setting that has to fit. Restart both after a change.
+
+| `virtual_transport` | |
+| --- | --- |
+| `lmtp:inet:127.0.0.1:65202` | gostfix takes the mail directly and confirms it after the database has stored it. There is no mailbox file. Any free port works, gostfix listens on it. It doesn't start if the address is on another host. |
+| `gostfix:` or anything else | The program `transport` appends the mail to a file in `virtual_mailbox_base`. gostfix empties it after the database has stored everything in it. |
+
+gostfix doesn't look at `transport_maps`: LMTP for single domains or addresses needs `virtual_transport`, too.
+
+The port of the SASL server comes from `smtpd_sasl_path` (default 65201). `sasl_port` in `main.ini` isn't used any more.
+
+New installations of the wizard use LMTP. Existing ones keep mailbox files until you choose the other way with "change the settings".
+Mail that is still in mailbox files then is stored too, and the files are removed.
+
+If the database isn't available, no mail is lost. With LMTP it waits in the queue of postfix, which repeats the delivery for 5 days
+and then tells the sender. With mailbox files it stays there. Until it is delivered, the mail is readable on the disk: the
+queue for root and postfix, a mailbox file for every user who can enter the data directory. Attachments are always stored as files.
+
+Without the wizard, LMTP needs these lines in `main.cf`, because postfix breaks long lines otherwise:
+
+```
+virtual_transport = lmtp:inet:127.0.0.1:65202
+lmtp_line_length_limit = 0
+lmtp_destination_concurrency_limit = 2
+```
 
 # Nginx
 

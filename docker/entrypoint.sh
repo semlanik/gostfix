@@ -3,6 +3,7 @@
 #
 #   entrypoint.sh               start the mail server
 #   entrypoint.sh manage ARGS   run gostfixmanage ARGS
+#   entrypoint.sh healthcheck   check that every server listens
 #
 # TLS_CERT and TLS_KEY are the certificate files inside the container.
 set -eu
@@ -40,6 +41,38 @@ tls_changed() {
     [ -r "$TLS_CERT" ] && [ -r "$TLS_KEY" ] || return 1
     ! cmp -s "$TLS_CERT" /etc/postfix/tls/cert.pem || ! cmp -s "$TLS_KEY" /etc/postfix/tls/key.pem
 }
+
+# port_of prints the port of an address of postfix.
+port_of() {
+    echo "${1##*:}"
+}
+
+# gostfix takes these ports from main.cf, too.
+healthcheck() {
+    ports="25 65200"
+    settings=$(postconf -hx virtual_transport smtpd_sasl_path)
+    transport=$(echo "$settings" | sed -n 1p)
+    sasl=$(echo "$settings" | sed -n 2p)
+    case "$transport" in
+    lmtp:*) ports="$ports $(port_of "$transport")" ;;
+    esac
+    case "$sasl" in
+    inet:127.0.0.1:* | inet:\[127.0.0.1]:* | inet:localhost:* | inet:\[localhost]:*) ports="$ports $(port_of "$sasl")" ;;
+    *) ports="$ports 65201" ;;
+    esac
+    listening=$(netstat -ltn)
+    for port in $ports; do
+        case "$listening" in
+        *":$port "*) ;;
+        *) return 1 ;;
+        esac
+    done
+}
+
+if [ "${1:-}" = "healthcheck" ]; then
+    healthcheck
+    exit
+fi
 
 # Has to work whatever is wrong with configuration, data or database.
 if [ "${1:-}" = "manage" ] && [ "${2:-}" = "version" ]; then

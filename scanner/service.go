@@ -27,80 +27,100 @@ package scanner
 
 import (
 	"log"
-
-	"gostfix/common"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
 
 func (ms *MailScanner) ServiceName() string {
+	if ms.watcher == nil {
+		return "Mailbox Importer"
+	}
 	return "Mail Scanner"
 }
 
 func (ms *MailScanner) Run() {
-	defer ms.watcher.Close()
-
-	if err := ms.reconfigure(); err != nil {
-		log.Printf("Mail scanner initial reconfigure failed: %v", err)
-		return
+	// Without watcher the channels are nil, nothing is ever received from them.
+	var events chan fsnotify.Event
+	var watchErrors chan error
+	if ms.watcher != nil {
+		defer ms.watcher.Close()
+		events, watchErrors = ms.watcher.Events, ms.watcher.Errors
 	}
 
+	if ms.ctx.Err() != nil {
+		return
+	}
+	ms.reconfigure()
+	var retry <-chan time.Time
 	for {
+		if !ms.updateError() {
+			retry = nil
+		} else if retry == nil {
+			retry = time.After(ms.retryInterval)
+		}
+
 		select {
-		case signal := <-ms.signalChannel:
-			switch signal {
-			case SignalReconfigure:
-				if err := ms.reconfigure(); err != nil {
-					log.Printf("Mail scanner reconfigure failed: %v", err)
-				}
-			case SignalStop:
-				return
-			}
-		case event, ok := <-ms.watcher.Events:
+		case <-ms.ctx.Done():
+			return
+		case <-ms.reconfigureCh:
+			ms.reconfigure()
+		case <-retry:
+			retry = nil
+			ms.repeatFailed()
+		case event, ok := <-events:
 			if !ok {
 				log.Printf("Unable to read mail watcher event. Mail scanner restart is needed.")
 				return
 			}
-			if event.Op&fsnotify.Write == fsnotify.Write {
-				log.Println("iNotify write")
-
-				mailPath := event.Name
-				mailbox := ""
-				for k, v := range ms.emailMaps {
-					if v == mailPath {
-						mailbox = k
-						break
-					}
-				}
-
-				if mailbox != "" {
-					mails := ms.readMailFile(mailPath)
-					for _, mail := range mails {
-						if err := ms.storage.SaveMail(mailbox, common.Inbox, mail, false); err != nil {
-							log.Printf("Unable to save mail for %s: %v", mailbox, err)
-						}
-					}
-					log.Printf("New email for %s, emails read %d", mailPath, len(mails))
-				} else {
-					log.Printf("Invalid path update triggered: %s", mailPath)
-				}
+			if event.Has(fsnotify.Write) {
+				ms.fileChanged(event.Name)
 			}
-		case err, ok := <-ms.watcher.Errors:
+		case err, ok := <-watchErrors:
 			if !ok {
 				log.Printf("Unable to read mail watcher errors. Mail scanner restart is needed.")
 				return
 			}
-			ms.setError(err)
+			// Events may be lost, so everything is read again.
 			log.Println("Mail watcher error:", err)
+			ms.reconfigure()
 		}
 	}
 }
 
-func (ms *MailScanner) Stop() {
-	select {
-	case ms.signalChannel <- SignalStop:
-	default:
+func (ms *MailScanner) fileChanged(path string) {
+	for mailbox, mailboxPath := range ms.emailMaps {
+		if mailboxPath == path {
+			ms.readMailbox(mailbox)
+			return
+		}
 	}
+	log.Printf("Invalid path update triggered: %s", path)
+}
+
+// repeatFailed also watches files that couldn't be created before.
+func (ms *MailScanner) repeatFailed() {
+	if ms.reconfigureFailed != nil {
+		ms.reconfigure()
+		return
+	}
+	for mailbox := range ms.failed {
+		if ms.ctx.Err() != nil {
+			return
+		}
+		if ms.watcher != nil {
+			if err := ms.watch(ms.emailMaps[mailbox]); err != nil {
+				ms.failed[mailbox] = err
+				continue
+			}
+		}
+		ms.readMailbox(mailbox)
+	}
+}
+
+// Stop also ends a running delivery, its mail stays in the file.
+func (ms *MailScanner) Stop() {
+	ms.cancel()
 }
 
 func (ms *MailScanner) Error() string {

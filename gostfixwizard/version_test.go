@@ -350,7 +350,7 @@ func TestVersionUpdateRefused(t *testing.T) {
 func TestVersionUpdateRefusedWithoutUpdate(t *testing.T) {
 	for label, answers := range map[string][]string{
 		"Restore what is missing": {"y"},
-		"Change the settings":     {"", "", "8443", "", "", "", "", "", "y"},
+		"Change the settings":     {"", "", "8443", "", "", "", "", "", "", "y"},
 	} {
 		t.Run(label, func(t *testing.T) {
 			dir, docker := existing(t)
@@ -415,7 +415,7 @@ func TestVersionUpdateRefusalKeepsAnswers(t *testing.T) {
 	customCompose(t, dir)
 	number := choice(t, docker, dir, "Change the settings")
 	docker.override()
-	out, err := runWizard(t, docker, nil, dir, number, "", "", "8443", "", "", "", "", "", "y", "n")
+	out, err := runWizard(t, docker, nil, dir, number, "", "", "8443", "", "", "", "", "", "", "y", "n")
 	if !errors.Is(err, wizard.ErrOtherImage) {
 		t.Fatalf("err = %v\n%s", err, out)
 	}

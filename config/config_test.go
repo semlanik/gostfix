@@ -94,7 +94,7 @@ func TestLoadConfig_HashMapAndValidationErrors(t *testing.T) {
 	}
 
 	iniPath := filepath.Join(dir, "main.ini")
-	iniContent := "web_port = 8080\nsasl_port = 9090\npostfix_config = " + postfixPath + "\n" +
+	iniContent := "web_port = 8080\npostfix_config = " + postfixPath + "\n" +
 		"[intial_setup]\nenabled = true\npassword = supersecret\n"
 	if err := os.WriteFile(iniPath, []byte(iniContent), 0644); err != nil {
 		t.Fatalf("write main.ini: %v", err)
@@ -107,7 +107,7 @@ func TestLoadConfig_HashMapAndValidationErrors(t *testing.T) {
 	if cfg.MyDomain != "localhost" {
 		t.Errorf("MyDomain = %q, want localhost default", cfg.MyDomain)
 	}
-	if cfg.WebPort != "8080" || cfg.SASLPort != "9090" {
+	if cfg.WebPort != "8080" || cfg.SASLPort != "65201" {
 		t.Errorf("unexpected ports: web=%q sasl=%q", cfg.WebPort, cfg.SASLPort)
 	}
 	if !cfg.SetupEnabled || cfg.SetupPassword != "supersecret" {

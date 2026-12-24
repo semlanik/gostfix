@@ -44,7 +44,6 @@ const (
 
 const (
 	KeyWebPort             = "web_port"
-	KeySASLPort            = "sasl_port"
 	KeyPostfixConfig       = "postfix_config"
 	KeyServiceConfig       = "service_config"
 	KeyAttachmentsPath     = "attachments_path"
@@ -71,13 +70,6 @@ const (
 	MailboxModeMultiple = "multiple" // any number of mailboxes per account
 )
 
-const (
-	PostfixKeyMyDomain              = "mydomain"
-	PostfixKeyVirtualMailboxMaps    = "virtual_mailbox_maps"
-	PostfixKeyVirtualMailboxBase    = "virtual_mailbox_base"
-	PostfixKeyVirtualMailboxDomains = "virtual_mailbox_domains"
-)
-
 // GostfixConfig holds the runtime configuration loaded from main.ini and Postfix main.cf.
 type GostfixConfig struct {
 	WebPort              string
@@ -93,6 +85,7 @@ type GostfixConfig struct {
 	SetupEnabled         bool
 	SetupPassword        string
 	MailboxMode          string
+	LMTPPort             string // "" if new mail comes through mailbox files
 	WebTLSCert           string
 	WebTLSKey            string
 }
@@ -160,11 +153,11 @@ func LoadDataDirs(path string) (mail, attachments string, err error) {
 		return "", "", fmt.Errorf("unable to load %s: %w", path, err)
 	}
 	postfixConfigPath := cfg.Section("").Key(KeyPostfixConfig).String()
-	postfixCfg, err := ini.Load(postfixConfigPath)
+	postfix, err := LoadPostfix(postfixConfigPath)
 	if err != nil {
-		return "", "", fmt.Errorf("unable to load postfix config %s: %w", postfixConfigPath, err)
+		return "", "", err
 	}
-	return postfixCfg.Section("").Key(PostfixKeyVirtualMailboxBase).String(), attachmentsPath(cfg), nil
+	return postfix[PostfixKeyVirtualMailboxBase], attachmentsPath(cfg), nil
 }
 
 func attachmentsPath(cfg *ini.File) string {
@@ -198,12 +191,12 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("unable to find postfix config %s", postfixConfigPath)
 	}
 
-	postfixCfg, err := ini.Load(postfixConfigPath)
+	postfix, err := LoadPostfix(postfixConfigPath)
 	if err != nil {
-		return nil, fmt.Errorf("unable to load %s: %w", postfixConfigPath, err)
+		return nil, err
 	}
 
-	maps := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxMaps).String()
+	maps := postfix[PostfixKeyVirtualMailboxMaps]
 	mapType, mapPath, ok := strings.Cut(maps, ":")
 	if !ok || (mapType != "lmdb" && mapType != "hash") || mapPath == "" {
 		return nil, fmt.Errorf("%s is not set properly in %s: expected lmdb:<path> or hash:<path>, got %q", PostfixKeyVirtualMailboxMaps, postfixConfigPath, maps)
@@ -229,7 +222,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("virtual mailbox map %s does not exist, check %s in %s", resolvedMapPath, PostfixKeyVirtualMailboxMaps, postfixConfigPath)
 	}
 
-	baseDir := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxBase).String()
+	baseDir := postfix[PostfixKeyVirtualMailboxBase]
 	if baseDir != "" {
 		if !utils.DirectoryExists(baseDir) {
 			return nil, fmt.Errorf("base dir %s does not exist, check %s in %s", baseDir, PostfixKeyVirtualMailboxBase, postfixConfigPath)
@@ -238,7 +231,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("base dir is empty, check %s in %s", PostfixKeyVirtualMailboxBase, postfixConfigPath)
 	}
 
-	domains := postfixCfg.Section("").Key(PostfixKeyVirtualMailboxDomains).String()
+	domains := postfix[PostfixKeyVirtualMailboxDomains]
 	var validDomains []string
 	for _, domain := range strings.Fields(domains) {
 		if utils.RegExpUtilsInstance().DomainChecker.MatchString(domain) {
@@ -250,7 +243,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("virtual mailbox domains %q are not configured properly, check %s in %s", domains, PostfixKeyVirtualMailboxDomains, postfixConfigPath)
 	}
 
-	myDomain := postfixCfg.Section("").Key(PostfixKeyMyDomain).String()
+	myDomain := postfix[PostfixKeyMyDomain]
 	if myDomain == "" {
 		myDomain = "localhost"
 	}
@@ -262,10 +255,9 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 
 	registrationEnabled := cfg.Section("").Key(KeyRegistrationEnabled).String()
 
-	saslPort := cfg.Section("").Key(KeySASLPort).String()
-	if saslPort == "" {
-		log.Printf("SASL server port is not specified in configuration file, use default 65201")
-		saslPort = "65201"
+	loginPort := saslPort(postfix)
+	if old := cfg.Section("").Key("sasl_port").String(); old != "" && old != loginPort {
+		log.Printf("sasl_port = %s in %s is not used any more, the port is %s: it comes from %s in %s", old, path, loginPort, PostfixKeySASLPath, postfixConfigPath)
 	}
 
 	webSessionExpireTime, err := time.ParseDuration(cfg.Section(WebSection).Key(WebKeySessionExpireTime).String())
@@ -278,6 +270,10 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	deliveryPort, err := lmtpPort(postfix)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", postfixConfigPath, err)
+	}
 
 	tlsCert := cfg.Section(WebSection).Key(WebKeyTLSCert).String()
 	tlsKey := cfg.Section(WebSection).Key(WebKeyTLSKey).String()
@@ -287,7 +283,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 
 	return &GostfixConfig{
 		WebPort:              webPort,
-		SASLPort:             saslPort,
+		SASLPort:             loginPort,
 		MyDomain:             myDomain,
 		VMailboxBase:         baseDir,
 		VMailboxMaps:         resolvedMapPath,
@@ -299,6 +295,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		SetupEnabled:         initialSetup,
 		SetupPassword:        initialPassword,
 		MailboxMode:          mode,
+		LMTPPort:             deliveryPort,
 		WebTLSCert:           tlsCert,
 		WebTLSKey:            tlsKey,
 	}, nil

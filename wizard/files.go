@@ -80,6 +80,7 @@ func LoadState(dir string) (Options, error) {
 		return o, fmt.Errorf("%s: %w", filepath.Join(dir, stateFile), err)
 	}
 	o.DataDir = dir
+	o.findDelivery()
 	o.findMongoTag()
 
 	if o.Mongo.Mode == MongoExternal {

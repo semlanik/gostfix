@@ -407,6 +407,10 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 					huh.NewOption("One mailbox per account", MailboxSingle),
 					huh.NewOption("Many mailboxes per account", MailboxMultiple),
 				),
+				choice(fio, "How does postfix pass new mail to gostfix?", &o.Delivery,
+					huh.NewOption("Directly with LMTP, mail is only stored in the database", DeliveryLMTP),
+					huh.NewOption("Through mailbox files in the data directory", DeliveryFile),
+				),
 			},
 		},
 		{
@@ -570,6 +574,11 @@ func (o Options) Summary() string {
 		line("Mailboxes", "one per account")
 	} else {
 		line("Mailboxes", "many per account")
+	}
+	if o.Delivery == DeliveryLMTP {
+		line("Delivery", "directly with LMTP")
+	} else {
+		line("Delivery", "through mailbox files")
 	}
 	if o.needsUser() {
 		line("Default user", "%s", o.User.Email)

@@ -26,66 +26,79 @@
 package scanner
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"slices"
 	"sync"
+	"time"
 
-	"gostfix/common"
+	"gostfix/delivery"
 	"gostfix/utils"
 
 	"github.com/fsnotify/fsnotify"
 )
 
-const (
-	SignalReconfigure = iota
-	SignalStop
-)
+const defaultRetryInterval = 30 * time.Second
 
-// MailStorage is the subset of db.Storage required by MailScanner.
+// MailStorage is the subset of db.Storage required by MailScanner, besides the inbox.
 type MailStorage interface {
 	GetAllEmails() ([]string, error)
 	ReadEmailMaps() (map[string]string, error)
-	SaveMail(email, folder string, m *common.Mail, read bool) error
 }
 
+// MailScanner is the delivery.Receiver of the mails in mailbox files.
 type MailScanner struct {
-	watcher         *fsnotify.Watcher
-	emailMaps       map[string]string
-	storage         MailStorage
-	attachmentsPath string
-	signalChannel   chan int
+	watcher       *fsnotify.Watcher // nil if the files are only imported
+	emailMaps     map[string]string
+	storage       MailStorage
+	inbox         *delivery.Inbox
+	reconfigureCh chan struct{}
+	retryInterval time.Duration // between attempts to read what couldn't be stored
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// What has to be repeated. Only used by Run.
+	failed            map[string]error // by mailbox
+	reconfigureFailed error
 
 	mu      sync.Mutex
 	lastErr string
 }
 
-func NewMailScanner(storage MailStorage, attachmentsPath string) (*MailScanner, error) {
+// NewMailScanner creates a scanner that watches the files that postfix writes.
+func NewMailScanner(storage MailStorage, inbox *delivery.Inbox) (*MailScanner, error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
 	}
+	ms := NewMailImporter(storage, inbox)
+	ms.watcher = watcher
+	return ms, nil
+}
 
-	if attachmentsPath != "" && !utils.DirectoryExists(attachmentsPath) {
-		if err := os.MkdirAll(attachmentsPath, 0755); err != nil {
-			_ = watcher.Close()
-			return nil, err
-		}
+// NewMailImporter creates a scanner for the time when postfix doesn't write
+// mailbox files anymore: it stores what is left in them and removes them.
+func NewMailImporter(storage MailStorage, inbox *delivery.Inbox) *MailScanner {
+	ms := &MailScanner{
+		storage:       storage,
+		inbox:         inbox,
+		reconfigureCh: make(chan struct{}, 1),
+		retryInterval: defaultRetryInterval,
+		failed:        map[string]error{},
 	}
-
-	return &MailScanner{
-		watcher:         watcher,
-		storage:         storage,
-		attachmentsPath: attachmentsPath,
-		signalChannel:   make(chan int, 4),
-	}, nil
+	ms.ctx, ms.cancel = context.WithCancel(context.Background())
+	return ms
 }
 
 func (ms *MailScanner) Reconfigure() {
 	select {
-	case ms.signalChannel <- SignalReconfigure:
-	default:
+	case ms.reconfigureCh <- struct{}{}:
+	default: // it will run anyway
 	}
 }
 
@@ -97,68 +110,107 @@ func (ms *MailScanner) checkEmailRegistered(email string) bool {
 	return slices.Contains(emails, email)
 }
 
-func (ms *MailScanner) reconfigure() error {
+// reconfigure reads the mailbox files of all addresses. ReadEmailMaps also
+// updates the map of postfix.
+func (ms *MailScanner) reconfigure() {
 	log.Printf("Reconfiguring mail scanner")
 	emailMaps, err := ms.storage.ReadEmailMaps()
+	ms.reconfigureFailed = err
 	if err != nil {
-		ms.setError(err)
-		return err
+		log.Printf("Mail scanner reconfigure failed: %v", err)
+		return
 	}
 	ms.emailMaps = emailMaps
-
-	for mailbox, mailPath := range ms.emailMaps {
-		if !utils.FileExists(mailPath) {
-			file, err := os.Create(mailPath)
-			if err != nil {
-				fmt.Printf("Unable to create mailbox for watching %s\n", err)
+	clear(ms.failed)
+	for mailbox, path := range emailMaps {
+		if ms.ctx.Err() != nil {
+			return
+		}
+		if ms.watcher != nil {
+			if err := ms.watch(path); err != nil {
+				log.Printf("Unable to watch the mailbox file of %s: %v", mailbox, err)
+				ms.failed[mailbox] = err
 				continue
 			}
-			_ = file.Close()
 		}
-
-		mails := ms.readMailFile(mailPath)
-		for _, mail := range mails {
-			if err := ms.storage.SaveMail(mailbox, common.Inbox, mail, false); err != nil {
-				log.Printf("Unable to save mail for %s: %v", mailbox, err)
-			}
-		}
-		log.Printf("New email for %s, emails read %d", mailPath, len(mails))
-
-		if err := ms.watcher.Add(mailPath); err != nil {
-			fmt.Printf("Unable to add mailbox for watching: %v\n", err)
-		} else {
-			fmt.Printf("Add mail file %s for watching\n", mailPath)
-		}
+		ms.readMailbox(mailbox)
 	}
-	return nil
 }
 
-func (ms *MailScanner) readMailFile(mailPath string) []*common.Mail {
-	log.Println("Read mail file")
-	defer log.Println("Exit read mail file")
-	if !utils.FileExists(mailPath) {
-		return nil
-	}
-
-	file, err := utils.OpenAndLockWait(mailPath)
+// watch has to be called before the file is read, or a mail between both would
+// wait for the next one.
+func (ms *MailScanner) watch(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0644)
 	if err != nil {
-		return nil
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return ms.watcher.Add(path)
+}
+
+// readMailbox stores the mails of a file and remembers whether that worked.
+func (ms *MailScanner) readMailbox(mailbox string) {
+	count, err := ms.readMailFile(mailbox, ms.emailMaps[mailbox])
+	if err != nil {
+		log.Printf("Unable to store the mails of %s, they stay in the mailbox file: %v", mailbox, err)
+		ms.failed[mailbox] = err
+		return
+	}
+	delete(ms.failed, mailbox)
+	if count > 0 {
+		log.Printf("%d new mails for %s", count, mailbox)
+	}
+}
+
+// readMailFile empties or removes the file only after all its mails are stored.
+// The file is locked all the time, so postfix waits.
+func (ms *MailScanner) readMailFile(mailbox, path string) (count int, err error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	file, err := utils.OpenAndLockWait(path)
+	if err != nil {
+		return 0, err
 	}
 	defer file.CloseAndUnlock()
 
-	mails := parseReader(file, ms.attachmentsPath)
-	if len(mails) > 0 {
-		_ = file.Truncate(0)
+	messages, err := readMbox(file, mailbox)
+	if err != nil {
+		return 0, fmt.Errorf("unable to read the mailbox file: %w", err)
 	}
-
-	return mails
+	for _, m := range messages {
+		stored, err := ms.inbox.Deliver(ms.ctx, m.raw, m.envelope)
+		if err != nil {
+			return count, err
+		}
+		if stored {
+			count++
+		}
+	}
+	if ms.watcher == nil {
+		return count, os.Remove(path)
+	}
+	if len(messages) == 0 {
+		return 0, nil // truncating is a change, that would never end
+	}
+	return count, file.Truncate(0)
 }
 
-func (ms *MailScanner) setError(err error) {
-	if err == nil {
-		return
+// updateError reports what has to be repeated, "" if there is nothing.
+func (ms *MailScanner) updateError() (repeat bool) {
+	err := ms.reconfigureFailed
+	for _, failed := range ms.failed {
+		if err == nil {
+			err = failed
+		}
 	}
 	ms.mu.Lock()
-	ms.lastErr = err.Error()
-	ms.mu.Unlock()
+	defer ms.mu.Unlock()
+	ms.lastErr = ""
+	if err != nil {
+		ms.lastErr = err.Error()
+	}
+	return err != nil
 }

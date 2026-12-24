@@ -152,6 +152,9 @@ func (o Options) Validate() error {
 	if o.MailboxMode != MailboxSingle && o.MailboxMode != MailboxMultiple {
 		errs = append(errs, fmt.Errorf("invalid mailbox mode %q", o.MailboxMode))
 	}
+	if o.Delivery != DeliveryLMTP && o.Delivery != DeliveryFile {
+		errs = append(errs, fmt.Errorf("invalid mail delivery %q", o.Delivery))
+	}
 	if err := ValidateEmailIn(o.User.Email, o.Domain); err != nil {
 		errs = append(errs, err)
 	}

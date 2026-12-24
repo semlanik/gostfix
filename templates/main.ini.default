@@ -3,10 +3,9 @@
 ;
 web_port=65200
 
-; SASL authentication server port
-; Default: 65201
-;
-sasl_port=65201
+; Ports of the SASL and LMTP servers, the directory of mailbox files and the way
+; new mail takes from postfix are set in the postfix configuration only, see
+; smtpd_sasl_path, virtual_transport and virtual_mailbox_base there.
 
 ; Path to postfix service configuration.
 ; Usualy is located in /etc/postfix/main.cf

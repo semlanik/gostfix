@@ -19,7 +19,6 @@ const (
 var masterCF []byte
 
 const mainIni = `web_port = 65200
-sasl_port = 65201
 postfix_config = /etc/postfix/main.cf
 service_config = data/gostfix.json
 attachments_path = /postfix/attachments
@@ -52,8 +51,12 @@ maillog_file = /dev/stdout
 virtual_mailbox_domains = %[2]s
 virtual_mailbox_base = /postfix
 virtual_mailbox_maps = lmdb:/postfix/vmailbox
-virtual_transport = gostfix:
+virtual_transport = %[3]s
 gostfix_destination_recipient_limit = 1
+lmtp_destination_concurrency_limit = 2
+lmtp_line_length_limit = 0
+minimal_backoff_time = 60s
+queue_run_delay = 60s
 smtpd_tls_cert_file = /etc/postfix/tls/cert.pem
 smtpd_tls_key_file = /etc/postfix/tls/key.pem
 smtpd_tls_security_level = may
@@ -102,7 +105,11 @@ func RenderServiceConfig(o Options) ([]byte, error) {
 }
 
 func RenderPostfixMain(o Options) ([]byte, error) {
-	return fmt.Appendf(nil, mainCF, o.Hostname, o.Domain), nil
+	transport := "gostfix:"
+	if o.Delivery == DeliveryLMTP {
+		transport = "lmtp:inet:127.0.0.1:65202"
+	}
+	return fmt.Appendf(nil, mainCF, o.Hostname, o.Domain, transport), nil
 }
 
 func RenderPostfixMaster(o Options) ([]byte, error) {

@@ -342,22 +342,29 @@ func (s *Storage) RemoveEmail(user string, email string) error {
 }
 
 func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) error {
+	return s.insertMail(context.Background(), primitive.NewObjectID(), email, folder, m, read)
+}
+
+// insertMail stores the mail and notifies the listeners.
+func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, folder string, m *common.Mail, read bool, opts ...*options.CollectionOptions) error {
 	user := &struct {
 		User string
 	}{}
 
-	if err := s.emailsCollection.FindOne(context.Background(), bson.M{"email": email}).Decode(user); err != nil {
+	if err := s.emailsCollection.FindOne(ctx, bson.M{"email": email}).Decode(user); err != nil {
 		return err
 	}
 
-	mailsCollection := s.db.Collection(qualifiedMailCollection(user.User))
-	result, err := mailsCollection.InsertOne(context.Background(), &struct {
+	mailsCollection := s.db.Collection(qualifiedMailCollection(user.User), opts...)
+	_, err := mailsCollection.InsertOne(ctx, &struct {
+		ID     primitive.ObjectID `bson:"_id"`
 		Email  string
 		Mail   *common.Mail
 		Folder string
 		Read   bool
 		Trash  bool
 	}{
+		ID:     id,
 		Email:  email,
 		Mail:   m,
 		Folder: folder,
@@ -368,17 +375,12 @@ func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) erro
 		return err
 	}
 
-	var insertedID string
-	if oid, ok := result.InsertedID.(primitive.ObjectID); ok {
-		insertedID = oid.Hex()
-	}
-
 	var mailCopy *common.Mail
 	if m != nil {
 		mailCopy, _ = proto.Clone(m).(*common.Mail)
 	}
 	s.notifyNewMail(email, common.MailMetadata{
-		Id:     insertedID,
+		Id:     id.Hex(),
 		Email:  email,
 		Read:   read,
 		Trash:  false,
@@ -387,7 +389,7 @@ func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) erro
 		Mail:   mailCopy,
 	})
 
-	stats, err := s.GetEmailStats(user.User, email, folder)
+	stats, err := s.emailStats(ctx, user.User, email, folder)
 	if err == nil {
 		s.notifyMailboxUpdate(email, []*common.FolderStat{stats})
 	}
@@ -481,6 +483,10 @@ func (s *Storage) GetUserInfo(user string) (*common.UserInfo, error) {
 }
 
 func (s *Storage) GetEmailStats(user string, email string, folder string) (*common.FolderStat, error) {
+	return s.emailStats(context.Background(), user, email, folder)
+}
+
+func (s *Storage) emailStats(ctx context.Context, user, email, folder string) (*common.FolderStat, error) {
 	stat := &common.FolderStat{
 		Folder: folder,
 	}
@@ -501,25 +507,25 @@ func (s *Storage) GetEmailStats(user string, email string, folder string) (*comm
 		}
 	}
 
-	cur, err := mailsCollection.Aggregate(context.Background(), bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "total"}})
+	cur, err := mailsCollection.Aggregate(ctx, bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "total"}})
 	if err != nil {
 		return stat, err
 	}
-	if cur.Next(context.Background()) {
+	if cur.Next(ctx) {
 		_ = cur.Decode(stat)
 	}
-	_ = cur.Close(context.Background())
+	_ = cur.Close(ctx)
 
 	matchFilter["read"] = false
 
-	cur, err = mailsCollection.Aggregate(context.Background(), bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "unread"}})
+	cur, err = mailsCollection.Aggregate(ctx, bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "unread"}})
 	if err != nil {
 		return stat, err
 	}
-	if cur.Next(context.Background()) {
+	if cur.Next(ctx) {
 		_ = cur.Decode(stat)
 	}
-	_ = cur.Close(context.Background())
+	_ = cur.Close(ctx)
 
 	return stat, nil
 }
@@ -662,7 +668,7 @@ func (s *Storage) ReadEmailMaps() (map[string]string, error) {
 
 	base := s.vmailboxBase
 	if base == "" {
-		base = "/postfix"
+		base = config.DefaultMailboxBase
 	}
 
 	emailMaps := make(map[string]string, len(registeredEmails))

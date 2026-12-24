@@ -66,3 +66,24 @@ func TestDeliverEscapesSeparators(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// Postfix tells where its configuration is, gostfix reads the same directory.
+func TestRunWritesWhereGostfixReads(t *testing.T) {
+	conf, mail := t.TempDir(), t.TempDir()
+	t.Setenv("MAIL_CONFIG", conf)
+	if code := run([]string{"bob@example.com"}, strings.NewReader("From a\n")); code != 75 {
+		t.Errorf("without main.cf: exit code %d, want 75, which makes postfix try again", code)
+	}
+	if err := os.WriteFile(filepath.Join(conf, "main.cf"), []byte("virtual_mailbox_base = "+mail+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"bob@example.com"}, strings.NewReader("From a\n")); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(mail, "bob@example.com")); err != nil {
+		t.Error(err)
+	}
+	if run(nil, strings.NewReader("")) == 0 {
+		t.Error("no error without a mailbox")
+	}
+}

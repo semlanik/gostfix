@@ -34,6 +34,6 @@ WORKDIR /gostfix
 EXPOSE 25 587 65200
 VOLUME ["/postfix", "/var/spool/postfix"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=4 \
-    CMD for port in 25 65200 65201; do netstat -ltn | grep -q ":$port " || exit 1; done
+    CMD /entrypoint.sh healthcheck
 
 ENTRYPOINT ["/entrypoint.sh"]

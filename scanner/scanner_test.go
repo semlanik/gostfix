@@ -9,6 +9,7 @@
 package scanner
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -19,22 +20,27 @@ import (
 	"time"
 
 	"gostfix/common"
+	"gostfix/delivery"
 )
 
 type savedMail struct {
-	email  string
-	folder string
-	mail   *common.Mail
-	read   bool
+	email string
+	id    string
+	mail  *common.Mail
 }
 
+// fakeMailStorage refuses an ID that it has, like the database.
 type fakeMailStorage struct {
-	mu       sync.Mutex
-	emails   []string
-	maps     map[string]string
-	mapsErr  error
-	saved    []savedMail
-	savedCh  chan savedMail
+	mu      sync.Mutex
+	emails  []string
+	maps    map[string]string
+	mapsErr error
+	saveErr map[string]error // by subject
+	block   chan struct{}    // closed when a delivery waits for its end, nil: none waits
+	saved   []savedMail
+	savedCh chan savedMail
+
+	attempts, reads int // of DeliverMail and ReadEmailMaps
 }
 
 func newFakeMailStorage(maps map[string]string) *fakeMailStorage {
@@ -58,6 +64,7 @@ func (f *fakeMailStorage) GetAllEmails() ([]string, error) {
 func (f *fakeMailStorage) ReadEmailMaps() (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	if f.mapsErr != nil {
 		return nil, f.mapsErr
 	}
@@ -68,16 +75,79 @@ func (f *fakeMailStorage) ReadEmailMaps() (map[string]string, error) {
 	return out, nil
 }
 
-func (f *fakeMailStorage) SaveMail(email, folder string, m *common.Mail, read bool) error {
-	sm := savedMail{email: email, folder: folder, mail: m, read: read}
+func (f *fakeMailStorage) HasEmail(context.Context, string) (bool, error) { return true, nil }
+
+func (f *fakeMailStorage) DeliverMail(ctx context.Context, email, id string, m *common.Mail) error {
+	if f.block != nil {
+		close(f.block)
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attempts++
+	if err := f.saveErr[m.Header.Subject]; err != nil {
+		return err
+	}
+	for _, s := range f.saved {
+		if s.id == id {
+			return common.ErrMailExists
+		}
+	}
+	sm := savedMail{email: email, id: id, mail: m}
 	f.saved = append(f.saved, sm)
-	f.mu.Unlock()
 	select {
 	case f.savedCh <- sm:
 	default:
 	}
 	return nil
+}
+
+// setSaveErr refuses the mails with these subjects from now on.
+func (f *fakeMailStorage) setSaveErr(err error, subjects ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveErr = map[string]error{}
+	for _, subject := range subjects {
+		f.saveErr[subject] = err
+	}
+}
+
+// counts returns the calls of DeliverMail and ReadEmailMaps.
+func (f *fakeMailStorage) counts() (attempts, reads int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts, f.reads
+}
+
+func (f *fakeMailStorage) mails() []savedMail {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]savedMail(nil), f.saved...)
+}
+
+// parseMbox delivers everything in a mailbox file of bob@example.com.
+func parseMbox(t *testing.T, text, attachments string) []*common.Mail {
+	t.Helper()
+	messages, err := readMbox(strings.NewReader(text), "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newFakeMailStorage(nil)
+	inbox, err := delivery.NewInbox(storage, attachments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range messages {
+		if _, err := inbox.Deliver(context.Background(), m.raw, m.envelope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mails []*common.Mail
+	for _, saved := range storage.mails() {
+		mails = append(mails, saved.mail)
+	}
+	return mails
 }
 
 func TestParseReader_MultiplePlainAndEncodedHeaders(t *testing.T) {
@@ -104,12 +174,16 @@ func TestParseReader_MultiplePlainAndEncodedHeaders(t *testing.T) {
 		"From incomplete@example.com Mon Jan  1 12:00:00 2025",
 		"From: incomplete@example.com",
 		"",
-		"Missing To and Date headers should be skipped.",
+		"Missing To and Date headers.",
 	}, "\n")
 
-	mails := parseReader(strings.NewReader(mbox), "")
-	if len(mails) != 2 {
-		t.Fatalf("len(mails) = %d, want 2", len(mails))
+	mails := parseMbox(t, mbox, "")
+	if len(mails) != 3 {
+		t.Fatalf("len(mails) = %d, want 3", len(mails))
+	}
+	// Postfix has accepted it, so it may not disappear.
+	if m := mails[2]; m.Header.To != "bob@example.com" || m.Header.Date == 0 || !strings.Contains(m.Body.PlainText, "Missing To") {
+		t.Errorf("incomplete mail: %v", m)
 	}
 
 	if mails[0].Header.From != `"Alice" <alice@example.com>` {
@@ -164,7 +238,7 @@ func TestParseReader_MultipartWithAttachment(t *testing.T) {
 		"",
 	}, "\n")
 
-	mails := parseReader(strings.NewReader(mbox), attachDir)
+	mails := parseMbox(t, mbox, attachDir)
 	if len(mails) != 1 {
 		t.Fatalf("len(mails) = %d, want 1", len(mails))
 	}
@@ -215,10 +289,7 @@ func TestMailScannerLifecycleAndWatch(t *testing.T) {
 		"alice@example.com": mboxPath,
 	})
 
-	ms, err := NewMailScanner(storage, attachDir)
-	if err != nil {
-		t.Fatalf("NewMailScanner: %v", err)
-	}
+	ms := newScanner(t, storage, false, attachDir)
 	if ms.ServiceName() != "Mail Scanner" {
 		t.Errorf("ServiceName() = %q", ms.ServiceName())
 	}
@@ -235,7 +306,7 @@ func TestMailScannerLifecycleAndWatch(t *testing.T) {
 	// Expect initial message parsed & saved
 	select {
 	case got := <-storage.savedCh:
-		if got.email != "alice@example.com" || got.folder != common.Inbox || got.mail.Header.Subject != "Initial" {
+		if got.email != "alice@example.com" || got.mail.Header.Subject != "Initial" {
 			t.Errorf("unexpected initial saved mail: %+v", got)
 		}
 	case <-time.After(2 * time.Second):
@@ -279,25 +350,25 @@ func TestMailScannerLifecycleAndWatch(t *testing.T) {
 	}
 }
 
-func TestMailScannerReconfigureError(t *testing.T) {
-	storage := newFakeMailStorage(nil)
+// The database may start after gostfix.
+func TestMailScannerRepeatsReconfigure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alice@example.com")
+	storage := newFakeMailStorage(map[string]string{"alice@example.com": path})
 	storage.mapsErr = errors.New("db unavailable")
+	ms := run(t, storage, false, t.TempDir())
+	eventually(t, "the error", func() bool { return ms.Error() == "db unavailable" })
 
-	ms, err := NewMailScanner(storage, t.TempDir())
-	if err != nil {
-		t.Fatalf("NewMailScanner: %v", err)
-	}
-	ms.Run()
-	if ms.Error() != "db unavailable" {
-		t.Errorf("Error() = %q, want %q", ms.Error(), "db unavailable")
-	}
+	storage.mu.Lock()
+	storage.mapsErr = nil
+	storage.mu.Unlock()
+	eventually(t, "the mailbox file", func() bool { _, err := os.Stat(path); return err == nil && ms.Error() == "" })
 }
 
 // The transport adds ">" to body lines that look like the start of a message.
 func TestParseReaderRestoresEscapedLines(t *testing.T) {
 	message := "From a@example.com Mon Jan  1 10:00:00 2025\nFrom: a@example.com\nTo: b@example.com\nDate: Mon, 01 Jan 2025 10:00:00 +0000\n\n" +
 		">From Alice\n>>From Bob\n>From\n> From Carol\n>Fromage\n"
-	mails := parseReader(strings.NewReader(message+message), t.TempDir())
+	mails := parseMbox(t, message+strings.Replace(message, "10:00:00 2025", "10:00:01 2025", 1), t.TempDir())
 	if len(mails) != 2 {
 		t.Fatalf("%d mails, want 2", len(mails))
 	}

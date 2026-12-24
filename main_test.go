@@ -11,11 +11,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"gostfix/common"
+	"gostfix/config"
+	"gostfix/lmtp"
 	"gostfix/service"
 )
 
@@ -100,6 +103,74 @@ func TestGostfixEngineLifecycle(t *testing.T) {
 	}
 	if finalStats[1].Status != service.NanoServiceStatus_NanoServiceError || finalStats[1].Error != "boom" {
 		t.Errorf("svc2 final status = %v (err=%q), want Error(boom)", finalStats[1].Status, finalStats[1].Error)
+	}
+}
+
+func TestLMTPOnlyInside(t *testing.T) {
+	cfg := &config.GostfixConfig{LMTPPort: "0", AttachmentsPath: t.TempDir()}
+	receivers, err := newReceivers(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := receivers[1].(*lmtp.Server)
+	done := make(chan struct{})
+	go func() { defer close(done); server.Run() }()
+	for deadline := time.Now().Add(3 * time.Second); server.Addr() == "" && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.HasPrefix(server.Addr(), "127.0.0.1:") {
+		t.Errorf("the server listens on %q", server.Addr())
+	}
+	server.Stop()
+	<-done
+}
+
+type slowService struct{ *fakeService }
+
+func (s slowService) Stop() {
+	time.Sleep(300 * time.Millisecond)
+	s.fakeService.Stop()
+}
+
+// Docker kills the container 10 s after the signal, however many services wait
+// for something.
+func TestServicesStopTogether(t *testing.T) {
+	var services []service.NanoService
+	for _, name := range []string{"a", "b", "c", "d"} {
+		services = append(services, slowService{newFakeService(name, "")})
+	}
+	stop := make(chan struct{})
+	close(stop)
+	began := time.Now()
+	NewGostfixEngineWithServices(services...).RunUntil(stop)
+	if took := time.Since(began); took > 900*time.Millisecond {
+		t.Errorf("the end took %v", took)
+	}
+}
+
+func TestReceivers(t *testing.T) {
+	names := func(lmtpPort string) string {
+		cfg := &config.GostfixConfig{LMTPPort: lmtpPort, MyDomain: "example.com", AttachmentsPath: t.TempDir()}
+		receivers, err := newReceivers(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, s := range receivers {
+			names = append(names, s.ServiceName())
+		}
+		for _, r := range receivers {
+			r.Stop() // Run only releases what it has then
+			r.Run()
+		}
+		return strings.Join(names, ", ")
+	}
+	if got := names(""); got != "Mail Scanner" {
+		t.Errorf("file: %s", got)
+	}
+	// Without the importer mail would be left in files, a scanner would create them.
+	if got := names("0"); got != "Mailbox Importer, LMTP Server" {
+		t.Errorf("lmtp: %s", got)
 	}
 }
 

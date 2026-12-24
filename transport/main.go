@@ -35,9 +35,9 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-)
 
-const defaultPostfixDir = "/postfix"
+	"gostfix/config"
+)
 
 func deliver(baseDir, mailbox string, r io.Reader) error {
 	if mailbox == "" || strings.Contains(mailbox, "/") || strings.Contains(mailbox, "\\") || mailbox == "." || mailbox == ".." {
@@ -91,20 +91,33 @@ func escapeSeparators(message []byte) []byte {
 	return append(message[:start:start], separatorLike.ReplaceAll(message[start:], []byte(">$0"))...)
 }
 
+// tryAgain is EX_TEMPFAIL: postfix keeps the mail, any other code returns it to the sender.
+const tryAgain = 75
+
 func main() {
-	args := os.Args[1:]
+	os.Exit(run(os.Args[1:], os.Stdin))
+}
+
+func run(args []string, mail io.Reader) int {
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "Usage: transport <mailbox>")
-		os.Exit(1)
+		return 1
 	}
 
-	baseDir := os.Getenv("GOSTFIX_POSTFIX_DIR")
-	if baseDir == "" {
-		baseDir = defaultPostfixDir
+	// Postfix sets the variable for the programs that it runs.
+	configDir := os.Getenv("MAIL_CONFIG")
+	if configDir == "" {
+		configDir = "/etc/postfix"
 	}
-
-	if err := deliver(baseDir, args[0], os.Stdin); err != nil {
+	baseDir, err := config.MailboxBase(filepath.Join(configDir, "main.cf"))
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return tryAgain
 	}
+
+	if err := deliver(baseDir, args[0], mail); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }

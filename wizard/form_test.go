@@ -29,6 +29,7 @@ func TestAskOptionsContainerLetsEncrypt(t *testing.T) {
 		"1", // MongoDB container
 		"",  // generate its password
 		"2", // many mailboxes
+		"2", // mailbox files
 		"bob@other.org", "alice@example.com",
 		"Alice A",
 		"short", "alice-password", "different", "alice-password",
@@ -51,6 +52,9 @@ func TestAskOptionsContainerLetsEncrypt(t *testing.T) {
 	}
 	if o.Mongo.Mode != MongoContainer || len(o.Mongo.Password) != generatedPasswordLength {
 		t.Errorf("mongo = %+v", o.Mongo)
+	}
+	if o.Delivery != DeliveryFile {
+		t.Errorf("delivery = %q", o.Delivery)
 	}
 	if o.MailboxMode != MailboxMultiple || !slices.Equal(o.User.ExtraEmails, []string{"info@example.com", "sales@example.com"}) {
 		t.Errorf("mailboxes = %s %v", o.MailboxMode, o.User.ExtraEmails)
@@ -83,7 +87,7 @@ func TestAskOptionsExternalFiles(t *testing.T) {
 	fio, out := answers(
 		"example.com", "mx.example.com", "",
 		"2", "mongodb://localhost", "localhost", "27018", "root", "p@ss:word",
-		"1",
+		"1", "",
 		"alice@example.com", "", "", "",
 		"2", filepath.Join(certDir, "missing"), certFile, certFile, keyFile,
 	)
@@ -99,7 +103,7 @@ func TestAskOptionsExternalFiles(t *testing.T) {
 	if o.Mongo != (MongoOptions{Mode: MongoExternal, Host: "localhost", Port: 27018, User: "root", Password: "p@ss:word"}) {
 		t.Errorf("mongo = %+v", o.Mongo)
 	}
-	if o.WebPort != 443 || o.MailboxMode != MailboxSingle || o.Cert.CertFile != certFile || o.Cert.KeyFile != keyFile {
+	if o.WebPort != 443 || o.MailboxMode != MailboxSingle || o.Delivery != DeliveryLMTP || o.Cert.CertFile != certFile || o.Cert.KeyFile != keyFile {
 		t.Errorf("options = %+v", o)
 	}
 	if !strings.Contains(o.Summary(), "host.docker.internal") {
@@ -115,7 +119,7 @@ func TestAskOptionsKeepsPreviousAnswers(t *testing.T) {
 	want := o
 
 	// Neither a password of the existing user nor more mailboxes are asked.
-	fio, out := answers("", "", "", "", "", "", "", "", "", "", "", "")
+	fio, out := answers("", "", "", "", "", "", "", "", "", "", "", "", "")
 	if err := AskOptions(context.Background(), fio, &o); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -135,7 +139,7 @@ func TestAskOptionsNewDatabaseNeedsUser(t *testing.T) {
 	o.Mongo = MongoOptions{Mode: MongoExternal, Host: "db.example.com", Port: 27017}
 	o.User.Password = ""
 	o.MarkUserCreated()
-	fio, out := answers("", "", "", "", "", "27018", "", "", "", "", "", "alice-password", "alice-password", "")
+	fio, out := answers("", "", "", "", "", "27018", "", "", "", "", "", "", "alice-password", "alice-password", "")
 	if err := AskOptions(context.Background(), fio, &o); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -200,7 +204,7 @@ func TestPromptsCanBeCancelled(t *testing.T) {
 }
 
 func TestPromptsShowLabelsAndDefaults(t *testing.T) {
-	fio, out := answers("", "", "", "", "", "", "", "", "", "")
+	fio, out := answers("", "", "", "", "", "", "", "", "", "", "")
 	o := testOptions(t)
 	o.MarkUserCreated()
 	o.MailboxMode = MailboxMultiple
@@ -210,7 +214,7 @@ func TestPromptsShowLabelsAndDefaults(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[example.com]:", "[mail.example.com]:", "HTTPS port of the web interface [443]:",
-		"Database server [1]", "How are mailboxes handled? [2]", "TLS certificate for mail and web [3]",
+		"Database server [1]", "How are mailboxes handled? [2]", "How does postfix pass new mail to gostfix? [1]", "TLS certificate for mail and web [3]",
 		"[alice@example.com]:", "Full name (optional) [Alice A]:", "[info@example.com]:",
 	} {
 		if !strings.Contains(out.String(), want) {

@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"gostfix/config"
-
-	"gopkg.in/go-ini/ini.v1"
 )
 
 // RecoverOptions reads the answers from the generated files, as far as possible.
@@ -18,15 +16,16 @@ func RecoverOptions(dir string) Options {
 	o := DefaultOptions()
 	o.DataDir = dir
 
-	cf, err := ini.LoadSources(ini.LoadOptions{SkipUnrecognizableLines: true}, filepath.Join(dir, "config", "main.cf"))
+	cf, err := config.LoadPostfix(filepath.Join(dir, "config", "main.cf"))
 	if err == nil {
-		if value := cf.Section("").Key("mydomain").String(); value != "" {
+		if value := cf["mydomain"]; value != "" {
 			o.Domain = value
 		}
-		if value := cf.Section("").Key("myhostname").String(); value != "" {
+		if value := cf["myhostname"]; value != "" {
 			o.Hostname = value
 		}
 	}
+	o.findDelivery()
 
 	mailboxPath := filepath.Join(dir, "config", "main.ini")
 	if _, err := os.Stat(mailboxPath); err == nil {
@@ -109,6 +108,19 @@ func RecoverOptions(dir string) Options {
 
 	o.findMongoTag()
 	return o
+}
+
+// findDelivery reads the way of delivery from main.cf. Without the file it's the
+// one of new installations: they lose nothing of what is left in mailbox files.
+func (o *Options) findDelivery() {
+	cf, err := config.LoadPostfix(filepath.Join(o.DataDir, "config", "main.cf"))
+	if err != nil {
+		return
+	}
+	o.Delivery = DeliveryFile
+	if config.UsesLMTP(cf) {
+		o.Delivery = DeliveryLMTP
+	}
 }
 
 func fileExists(path string) bool {

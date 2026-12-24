@@ -46,7 +46,7 @@
 
 - [ ] **Install and update without questions.** Command line arguments, a configuration file, or both, so that an
   installation or an update runs without going through the wizard, for example in a script.
-  - Every answer of the forms can be given: data directory, domain, ports, MongoDB, mailbox mode, user and certificate.
+  - Every answer of the forms can be given: data directory, domain, ports, MongoDB, mailbox mode, delivery, user and certificate.
   - The action can be given too: install, update, restore, change the settings, go back, update MongoDB.
 
   To consider:
@@ -73,7 +73,6 @@
   | Section | Key | |
   | --- | --- | --- |
   | | `web_port` | port of the web interface |
-  | | `sasl_port` | port of the SASL server, postfix has to use the same |
   | | `postfix_config` | path of the postfix `main.cf` |
   | | `service_config` | path of the database configuration |
   | | `attachments_path` | directory of the attachments |

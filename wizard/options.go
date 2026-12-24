@@ -5,6 +5,8 @@ package wizard
 import (
 	"net"
 	"strconv"
+
+	"gostfix/config"
 )
 
 type MongoMode string
@@ -18,8 +20,16 @@ const (
 type MailboxMode string
 
 const (
-	MailboxSingle   MailboxMode = "single"
-	MailboxMultiple MailboxMode = "multiple"
+	MailboxSingle   MailboxMode = config.MailboxModeSingle
+	MailboxMultiple MailboxMode = config.MailboxModeMultiple
+)
+
+// DeliveryMode is how postfix passes new mail to gostfix, see virtual_transport in main.cf.
+type DeliveryMode string
+
+const (
+	DeliveryLMTP DeliveryMode = "lmtp"
+	DeliveryFile DeliveryMode = "file"
 )
 
 type CertMode string
@@ -39,6 +49,7 @@ type Options struct {
 	WebPort     int          `json:"webPort"`
 	Mongo       MongoOptions `json:"mongo"`
 	MailboxMode MailboxMode  `json:"mailboxMode"`
+	Delivery    DeliveryMode `json:"-"` // main.cf has it
 	User        UserOptions  `json:"user"`
 	Cert        CertOptions  `json:"cert"`
 	// CreatedUser and CreatedIn are the default user and its database once a
@@ -134,6 +145,7 @@ func DefaultOptions() Options {
 		WebPort:     443,
 		Mongo:       MongoOptions{Mode: MongoContainer, Port: 27017},
 		MailboxMode: MailboxSingle,
+		Delivery:    DeliveryLMTP,
 		Cert:        CertOptions{Mode: CertLetsEncrypt},
 	}
 }

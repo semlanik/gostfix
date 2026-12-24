@@ -19,7 +19,6 @@ func TestRenderMainIni(t *testing.T) {
 		t.Fatalf("RenderMainIni: %v", err)
 	}
 	want := `web_port = 65200
-sasl_port = 65201
 postfix_config = /etc/postfix/main.cf
 service_config = data/gostfix.json
 attachments_path = /postfix/attachments
@@ -119,7 +118,7 @@ func TestRenderPostfixMain(t *testing.T) {
 		"smtpd_relay_restrictions":            "permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination",
 		"smtpd_tls_auth_only":                 "yes",
 		"smtpd_sasl_path":                     "inet:127.0.0.1:65201",
-		"virtual_transport":                   "gostfix:",
+		"virtual_transport":                   "lmtp:inet:127.0.0.1:65202",
 		"virtual_mailbox_maps":                "lmdb:/postfix/vmailbox",
 		"maillog_file":                        "/dev/stdout",
 		"smtpd_tls_cert_file":                 "/etc/postfix/tls/cert.pem",
@@ -142,8 +141,8 @@ func TestRenderPostfixMain(t *testing.T) {
 			t.Errorf("%s = %q (present: %v), want %q", name, value, ok, want)
 		}
 	}
-	if len(values) != 36 {
-		t.Errorf("%d parameters, want 36", len(values))
+	if len(values) != 40 {
+		t.Errorf("%d parameters, want 40", len(values))
 	}
 }
 

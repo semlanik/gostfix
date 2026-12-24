@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gostfix/config"
+
 	"gopkg.in/go-ini/ini.v1"
 )
 
@@ -27,7 +29,7 @@ func checkMainIni(got, want []byte) error {
 	}
 
 	var errs []error
-	for _, key := range []string{"web_port", "sasl_port", "postfix_config", "service_config", "attachments_path"} {
+	for _, key := range []string{"web_port", "postfix_config", "service_config", "attachments_path"} {
 		errs = append(errs, checkINIValue(gotINI.Section(""), wantINI.Section(""), key)...)
 	}
 	for _, key := range []string{"tls_cert", "tls_key"} {
@@ -66,11 +68,11 @@ func checkMainCF(got, want []byte) error {
 	if strings.TrimSpace(string(got)) == "" {
 		return errors.New("the file is empty")
 	}
-	gotCF, err := ini.Load(got)
+	gotCF, err := config.ParsePostfix(got)
 	if err != nil {
 		return fmt.Errorf("parse main.cf: %w", err)
 	}
-	wantCF, err := ini.Load(want)
+	wantCF, err := config.ParsePostfix(want)
 	if err != nil {
 		return fmt.Errorf("parse expected main.cf: %w", err)
 	}
@@ -81,7 +83,9 @@ func checkMainCF(got, want []byte) error {
 		"virtual_mailbox_maps", "virtual_transport", "gostfix_destination_recipient_limit",
 		"smtpd_sasl_type", "smtpd_sasl_path", "smtpd_tls_cert_file", "smtpd_tls_key_file",
 	} {
-		errs = append(errs, checkINIValue(gotCF.Section(""), wantCF.Section(""), key)...)
+		if gotCF[key] != wantCF[key] {
+			errs = append(errs, fmt.Errorf("%s is %q, expected %q", key, gotCF[key], wantCF[key]))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -105,7 +109,7 @@ func checkMasterCF(got, want []byte) error {
 		"smtp inet", "submission inet", "postlog unix-dgram",
 		"pickup unix", "cleanup unix", "qmgr unix", "tlsmgr unix", "rewrite unix",
 		"bounce unix", "defer unix", "trace unix", "verify unix", "proxymap unix",
-		"smtp unix", "error unix", "retry unix", "anvil unix", "gostfix unix",
+		"smtp unix", "error unix", "retry unix", "anvil unix", "gostfix unix", "lmtp unix",
 	} {
 		gotService, ok := gotServices[name]
 		if !ok {

@@ -58,7 +58,7 @@ func checkiniServiceLine(want []byte, service string) string {
 
 func TestCheckMainIni(t *testing.T) {
 	want, _, _ := checkiniRender(t)
-	keys := []string{"web_port", "sasl_port", "postfix_config", "service_config", "attachments_path", "tls_cert", "tls_key"}
+	keys := []string{"web_port", "postfix_config", "service_config", "attachments_path", "tls_cert", "tls_key"}
 	for _, key := range keys {
 		for _, remove := range []bool{false, true} {
 			name := "replace"
@@ -163,7 +163,7 @@ func TestCheckMainCF(t *testing.T) {
 func TestCheckMasterCF(t *testing.T) {
 	_, _, want := checkiniRender(t)
 	services := []string{"smtp inet", "submission inet", "postlog unix-dgram"}
-	for _, name := range []string{"pickup", "cleanup", "qmgr", "tlsmgr", "rewrite", "bounce", "defer", "trace", "verify", "proxymap", "smtp", "error", "retry", "anvil", "gostfix"} {
+	for _, name := range []string{"pickup", "cleanup", "qmgr", "tlsmgr", "rewrite", "bounce", "defer", "trace", "verify", "proxymap", "smtp", "error", "retry", "anvil", "gostfix", "lmtp"} {
 		services = append(services, name+" unix")
 	}
 	for _, service := range services {
@@ -195,8 +195,7 @@ func TestCheckMasterCF(t *testing.T) {
 		})
 	}
 	t.Run("accepted changes", func(t *testing.T) {
-		got := strings.Replace(string(want), checkiniServiceLine(want, "lmtp unix"), "# no lmtp", 1)
-		got = strings.Replace(got, checkiniServiceLine(want, "smtp inet"), "smtp inet n - n - 50 smtpd -v", 1)
+		got := strings.Replace(string(want), checkiniServiceLine(want, "smtp inet"), "smtp inet n - n - 50 smtpd -v", 1)
 		got += "smtps inet n - n - - smtpd\n  -o smtpd_tls_wrappermode=yes\n"
 		if err := checkMasterCF([]byte(got), want); err != nil {
 			t.Errorf("unexpected error: %v", err)

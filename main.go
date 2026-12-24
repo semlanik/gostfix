@@ -42,6 +42,8 @@ import (
 	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
+	"gostfix/delivery"
+	"gostfix/lmtp"
 	"gostfix/sasl"
 	"gostfix/scanner"
 	"gostfix/service"
@@ -117,12 +119,12 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		return nil, fmt.Errorf("unable to initialize authenticator: %w", err)
 	}
 
-	mailScanner, err := scanner.NewMailScanner(storage, cfg.AttachmentsPath)
+	receivers, err := newReceivers(cfg, storage)
 	if err != nil {
 		if vm != nil {
 			_ = vm.Close()
 		}
-		return nil, fmt.Errorf("unable to initialize mail scanner: %w", err)
+		return nil, fmt.Errorf("unable to initialize mail delivery: %w", err)
 	}
 
 	saslService := sasl.NewSaslServerWithAuth(authenticator, "127.0.0.1:"+cfg.SASLPort)
@@ -136,7 +138,7 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		Config:        cfg,
 		Storage:       storage,
 		Authenticator: authenticator,
-		Scanner:       mailScanner,
+		Scanner:       receivers,
 		Watcher:       e,
 		TemplatesDir:  "data/templates",
 		StaticDir:     "data",
@@ -148,7 +150,11 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		return nil, fmt.Errorf("unable to initialize web server: %w", err)
 	}
 
-	e.services = []service.NanoService{saslService, mailScanner, webServer}
+	e.services = []service.NanoService{saslService}
+	for _, receiver := range receivers {
+		e.services = append(e.services, receiver)
+	}
+	e.services = append(e.services, webServer)
 	e.stats = make([]*service.NanoServiceStats, len(e.services))
 	for i, s := range e.services {
 		e.stats[i] = &service.NanoServiceStats{
@@ -157,6 +163,25 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		}
 	}
 	return e, nil
+}
+
+// newReceivers returns everything that takes mail from postfix.
+func newReceivers(cfg *config.GostfixConfig, storage *db.Storage) (delivery.Receivers, error) {
+	inbox, err := delivery.NewInbox(storage, cfg.AttachmentsPath)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LMTPPort != "" {
+		return delivery.Receivers{
+			scanner.NewMailImporter(storage, inbox), // of mail from the time before
+			lmtp.NewServer(inbox, "127.0.0.1:"+cfg.LMTPPort, cfg.MyDomain),
+		}, nil
+	}
+	mailScanner, err := scanner.NewMailScanner(storage, inbox)
+	if err != nil {
+		return nil, err
+	}
+	return delivery.Receivers{mailScanner}, nil
 }
 
 // Run starts all services and blocks until a SIGINT/SIGTERM is received.
@@ -199,8 +224,9 @@ func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
 	<-stopCh
 
 	log.Printf("Server is stopping")
+	// At once: some wait a few seconds for what is running.
 	for _, s := range e.services {
-		s.Stop()
+		wg.Go(s.Stop)
 	}
 	wg.Wait()
 	if e.cleanup != nil {
