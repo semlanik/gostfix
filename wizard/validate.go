@@ -37,6 +37,17 @@ func ValidateMongoHost(s string) error {
 	return nil
 }
 
+// certificateName is a file name that is safe in paths and shell scripts.
+var certificateName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+
+// ValidateAddress accepts an IP of this machine. All addresses are the empty text.
+func ValidateAddress(s string) error {
+	if ip := net.ParseIP(s); ip == nil || ip.IsUnspecified() {
+		return fmt.Errorf("%q is not an IP address of this machine, like 127.0.0.1", s)
+	}
+	return nil
+}
+
 func ValidateFullName(s string) error {
 	if s == "" {
 		return nil
@@ -125,8 +136,13 @@ func (o Options) Validate() error {
 		errs = append(errs, fmt.Errorf("invalid web port %d", o.WebPort))
 	case o.WebPort == 25 || o.WebPort == 587:
 		errs = append(errs, fmt.Errorf("web port %d is used by the mail server", o.WebPort))
-	case o.WebPort == 80 && o.Cert.Mode == CertLetsEncrypt:
+	case o.WebPort == 80 && o.Cert.Mode == CertLetsEncrypt && o.Cert.Webroot == "":
 		errs = append(errs, errors.New("web port 80 is needed by Let's Encrypt"))
+	}
+	for _, address := range []string{o.WebAddress, o.MailAddress} {
+		if err := emptyOr(ValidateAddress)(address); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if o.Mongo.Mode != MongoContainer && o.Mongo.Mode != MongoExternal {
 		errs = append(errs, fmt.Errorf("invalid MongoDB mode %q", o.Mongo.Mode))
@@ -181,11 +197,18 @@ func (o Options) Validate() error {
 		errs = append(errs, fmt.Errorf("invalid certificate mode %q", o.Cert.Mode))
 	}
 	if o.Cert.Mode == CertLetsEncrypt {
-		if err := ValidateEmail(o.Cert.Email); err != nil {
+		if o.Cert.Name != "" {
+			// certbot has an account already.
+			if !certificateName.MatchString(o.Cert.Name) {
+				errs = append(errs, fmt.Errorf("invalid name of the certificate %q", o.Cert.Name))
+			}
+		} else if err := ValidateEmail(o.Cert.Email); err != nil {
 			errs = append(errs, err)
-		}
-		if !o.Cert.AgreeTOS {
+		} else if !o.Cert.AgreeTOS {
 			errs = append(errs, errors.New("Let's Encrypt terms must be accepted"))
+		}
+		if o.Cert.Webroot != "" && (!filepath.IsAbs(o.Cert.Webroot) || ValidateSecretLine(o.Cert.Webroot) != nil) {
+			errs = append(errs, fmt.Errorf("the directory of the web server %q isn't an absolute path", o.Cert.Webroot))
 		}
 	}
 	if o.Cert.Mode == CertFiles {

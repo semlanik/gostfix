@@ -9,13 +9,15 @@ import (
 	"strings"
 	"testing"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 	"gostfix/wizard"
 )
 
 // The variable of the caller would change what the wizard checks.
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv("COMPOSE_FILE")
+	wizard.PortAnswers = func(int) bool { return false } // other servers of this machine
+	checkPorts = func(wizard.Options, *wizard.Options) error { return nil }
 	os.Exit(m.Run())
 }
 
@@ -69,7 +71,7 @@ func TestVersionOption(t *testing.T) {
 	if err := run(context.Background(), []string{"-source", "/no/such/directory", "-version"}, strings.NewReader(""), &out, runner); err != nil {
 		t.Fatal(err)
 	}
-	if want := "gostfixwizard " + common.ThisBuild().String() + ", data format 1\n"; out.String() != want || len(runner.commands) != 0 {
+	if want := "gostfixwizard " + build.ThisBuild().String() + ", data format 1\n"; out.String() != want || len(runner.commands) != 0 {
 		t.Errorf("%q, want %q, commands %q", out.String(), want, runner.commands)
 	}
 }
@@ -350,7 +352,7 @@ func TestVersionUpdateRefused(t *testing.T) {
 func TestVersionUpdateRefusedWithoutUpdate(t *testing.T) {
 	for label, answers := range map[string][]string{
 		"Restore what is missing": {"y"},
-		"Change the settings":     {"", "", "8443", "", "", "", "", "", "", "y"},
+		"Change the settings":     {"", "", "", "8443", "", "", "", "", "", "", "", "", "y"},
 	} {
 		t.Run(label, func(t *testing.T) {
 			dir, docker := existing(t)
@@ -415,7 +417,7 @@ func TestVersionUpdateRefusalKeepsAnswers(t *testing.T) {
 	customCompose(t, dir)
 	number := choice(t, docker, dir, "Change the settings")
 	docker.override()
-	out, err := runWizard(t, docker, nil, dir, number, "", "", "8443", "", "", "", "", "", "", "y", "n")
+	out, err := runWizard(t, docker, nil, dir, number, "", "", "", "8443", "", "", "", "", "", "", "", "", "y", "n")
 	if !errors.Is(err, wizard.ErrOtherImage) {
 		t.Fatalf("err = %v\n%s", err, out)
 	}

@@ -17,7 +17,8 @@ type Container struct {
 	Service string // name in compose.yaml
 	Dir     string // data directory it was created from
 	Running bool
-	OneOff  bool // created by "compose run"
+	OneOff  bool   // created by "compose run"
+	Project string // of compose
 }
 
 const containerFormat = `{{.ID}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}|{{.Label "com.docker.compose.project.working_dir"}}`
@@ -65,6 +66,7 @@ func ListContainers(ctx context.Context, r Runner, dir string) ([]Container, err
 			ID:      fields[0],
 			Service: fields[3],
 			Dir:     fields[5],
+			Project: fields[2],
 			Running: running,
 			OneOff:  strings.EqualFold(fields[4], "True"),
 		})

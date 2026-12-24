@@ -21,7 +21,7 @@ import (
 type Problem struct{ Path, Text string }
 
 // Missing tells what a repair has to ask, because it can't be restored.
-type Missing struct{ UserPassword, MongoPassword, Certificate bool }
+type Missing struct{ UserPassword, MongoPassword, Certificate, Certbot bool }
 
 // Inspection is the condition of an installation.
 type Inspection struct {
@@ -33,6 +33,7 @@ type Inspection struct {
 	Locked   string   // why nothing may be changed
 	Ask      Missing
 	Versions Versions
+	Adoption *Adoption // set if compose.yaml was written by hand
 
 	mongoTag  string // of the official MongoDB image in compose.yaml, or ""
 	imageGone bool   // the one of gostfix
@@ -72,6 +73,26 @@ func Inspect(dir string, now time.Time) (Inspection, error) {
 	i.checkState(dir)
 	if mode := info.Mode().Perm(); mode&0077 != 0 {
 		i.problem("", "the data directory is accessible by other users (mode %o)", mode)
+	}
+	if i.Adoption, err = FindAdoption(dir); err != nil {
+		return i, err
+	}
+	if i.Adoption != nil {
+		// Everything is written again, so only the data counts.
+		i.Problems = nil
+		i.checkData()
+		if found := RecoverOptions(dir).Mongo; i.StateOK && i.Options.Mongo.Password == "" && i.Options.Mongo.User == found.User {
+			// Taking over was interrupted before it copied the password.
+			i.Options.Mongo.Password = found.Password
+		}
+		i.note("this installation wasn't made by gostfixwizard. Taking it over makes it a normal one, so that the wizard can update it")
+		i.Ask = Missing{}
+		if i.Adoption.Conflict != "" {
+			i.note("it can't be taken over: %s", i.Adoption.Conflict)
+		} else if len(i.Adoption.Moved) > 0 {
+			i.note("these settings would move to %s: %s", overrideFile, strings.Join(i.Adoption.Moved, ", "))
+		}
+		return i, nil
 	}
 	if err := i.checkConfig(); err != nil {
 		return i, err
@@ -260,18 +281,19 @@ func (i *Inspection) checkData() {
 
 func (i *Inspection) checkCertificate(now time.Time) {
 	o := &i.Options
-	if o.Cert.Mode == CertLetsEncrypt {
-		i.checkLetsEncrypt()
-		return
-	}
 	cert, key := filepath.Join(o.DataDir, certFile), filepath.Join(o.DataDir, keyFile)
 	_, _, err := LoadKeyPair(cert, key, o.Hostname, now)
-	if err != nil {
+	if errors.Is(err, fs.ErrPermission) {
+		i.note("the certificate can't be checked, it belongs to root")
+	} else if err != nil {
 		i.problem(certFile, "the certificate can't be used: %s", oneLine(err))
 	} else if _, _, soon := LoadKeyPair(cert, key, o.Hostname, now.Add(renewBefore)); soon != nil {
 		i.note("the certificate expires within 30 days")
 	}
-	if o.Cert.Mode == CertFiles {
+	switch o.Cert.Mode {
+	case CertLetsEncrypt:
+		i.checkLetsEncrypt(now)
+	case CertFiles:
 		if _, _, original := LoadKeyPair(o.Cert.CertFile, o.Cert.KeyFile, o.Hostname, now); original != nil {
 			i.Ask.Certificate = err != nil
 			if err == nil {
@@ -281,18 +303,24 @@ func (i *Inspection) checkCertificate(now time.Time) {
 	}
 }
 
-func (i *Inspection) checkLetsEncrypt() {
-	live := filepath.Join(i.Options.DataDir, "letsencrypt", "live", i.Options.certName())
-	for _, name := range []string{"fullchain.pem", "privkey.pem"} {
-		_, err := os.Stat(filepath.Join(live, name)) // follows the link to the archive
-		if errors.Is(err, fs.ErrPermission) {
-			i.note("the Let's Encrypt certificate can't be checked, its directory belongs to root")
-			return
-		}
-		if err != nil {
-			i.problem("letsencrypt", "the Let's Encrypt certificate of %s is missing", i.Options.certName())
-			return
-		}
+// checkLetsEncrypt looks at the certbot of this machine.
+func (i *Inspection) checkLetsEncrypt(now time.Time) {
+	o := &i.Options
+	name, err := FindCertificate(*o, now)
+	hook, hookErr := "", error(nil)
+	if err == nil && name != "" {
+		hook, hookErr = HookOf(o.DataDir)
+	}
+	if err = errors.Join(err, hookErr); err != nil {
+		i.note("the renewal of the certificate can't be checked: %s", oneLine(err))
+		return
+	}
+	o.Cert.Name = name
+	if name == "" {
+		i.Ask.Certbot = true
+		i.problem("", "the certbot of this machine has no valid certificate for %s", o.Hostname)
+	} else if hook != name {
+		i.problem("", "gostfix doesn't get the certificate when certbot renews it")
 	}
 }
 
@@ -300,14 +328,15 @@ func (i *Inspection) checkLetsEncrypt() {
 func (i *Inspection) AddContainers(containers []Container, imageExists bool) {
 	i.imageGone = !imageExists
 	if !imageExists {
-		i.problem("", "the image %s is missing", imageTag)
+		image := imageTag
+		if i.Adoption != nil {
+			image = i.Adoption.Image
+		}
+		i.problem("", "the image %s is missing", image)
 	}
 	services := []string{serviceGostfix}
 	if i.Options.Mongo.Mode == MongoContainer {
 		services = append(services, serviceMongo)
-	}
-	if i.Options.Cert.Mode == CertLetsEncrypt {
-		services = append(services, serviceCertbot)
 	}
 	for _, service := range services {
 		index := slices.IndexFunc(containers, func(c Container) bool { return c.Service == service && !c.OneOff })
@@ -346,7 +375,7 @@ func (i Inspection) WriteReport(out io.Writer) error {
 func (i Inspection) report(render func(lipgloss.Style, ...string) string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", i.Options.Summary())
-	if !i.StateOK {
+	if !i.StateOK && i.Adoption == nil {
 		b.WriteString("Your answers are lost, the values above were read from the other files or are defaults.\n\n")
 	}
 	if v := i.Versions; v.Checked {
@@ -361,7 +390,9 @@ func (i Inspection) report(render func(lipgloss.Style, ...string) string) string
 		b.WriteString("\n")
 	}
 	if len(i.Problems) == 0 {
-		b.WriteString("The configuration is valid and complete. The content of mail and database wasn't checked.\n")
+		if i.Adoption == nil {
+			b.WriteString("The configuration is valid and complete. The content of mail and database wasn't checked.\n")
+		}
 	} else {
 		b.WriteString("Missing or broken:\n")
 		for _, p := range i.Problems {

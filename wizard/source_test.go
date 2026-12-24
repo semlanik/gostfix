@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 )
 
 func writeSource(t *testing.T) string {
@@ -34,17 +34,17 @@ func writeSource(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	writeTestVersion(t, dir, common.Version, common.DataFormat)
+	writeTestVersion(t, dir, build.Version, build.DataFormat)
 	return dir
 }
 
 func writeTestVersion(t *testing.T, dir, version string, format int) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, "common"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "build"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	data := fmt.Sprintf("package common\n\nconst Version = %q\nconst DataFormat = %d\n", version, format)
-	if err := os.WriteFile(filepath.Join(dir, "common", "version.go"), []byte(data), 0644); err != nil {
+	data := fmt.Sprintf("package build\n\nconst Version = %q\nconst DataFormat = %d\n", version, format)
+	if err := os.WriteFile(filepath.Join(dir, "internal", "build", "version.go"), []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -80,11 +80,11 @@ func TestCheckSource(t *testing.T) {
 			writeTestFile(t, filepath.Join(dir, "wizard", "extra.go"), "package wizard\n")
 		}, wantErr: true, want: "extra.go"},
 		{name: "another version", change: func(t *testing.T, dir string) {
-			writeTestVersion(t, dir, "other", common.DataFormat)
+			writeTestVersion(t, dir, "other", build.DataFormat)
 		}, wantErr: true, want: "other"},
 		{name: "another format", change: func(t *testing.T, dir string) {
-			writeTestVersion(t, dir, common.Version, common.DataFormat+1)
-		}, wantErr: true, want: fmt.Sprint(common.DataFormat + 1)},
+			writeTestVersion(t, dir, build.Version, build.DataFormat+1)
+		}, wantErr: true, want: fmt.Sprint(build.DataFormat + 1)},
 		{name: "missing directory", change: func(t *testing.T, dir string) {
 			if err := os.RemoveAll(filepath.Join(dir, "wizard")); err != nil {
 				t.Fatal(err)

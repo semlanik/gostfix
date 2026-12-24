@@ -147,40 +147,38 @@ func TestRenderComposeExternalFiles(t *testing.T) {
 	assertEqual(t, "password file", project.Secrets["dbpassword"].File, "./secrets/external-dbpassword")
 }
 
+// certbot belongs to the machine: the container only sees copies of its files.
 func TestRenderComposeLetsEncrypt(t *testing.T) {
-	for staging, name := range map[bool]string{false: "mail.example.com", true: "mail.example.com-staging"} {
+	o := testOptions(t)
+	_, want := renderProject(t, o)
+	o.Cert = CertOptions{Mode: CertLetsEncrypt, Name: "mail.example.com", Staging: true}
+	if _, got := renderProject(t, o); got != want {
+		t.Errorf("not the same as with other certificates:\n%s", got)
+	}
+}
+
+func TestRenderComposeAddresses(t *testing.T) {
+	for _, tt := range []struct {
+		web, mail string
+		closed    bool
+		want      []string
+	}{
+		{"", "", true, []string{"25:25", "443:65200"}},
+		{"127.0.0.1", "192.0.2.1", false, []string{"192.0.2.1:25:25", "192.0.2.1:587:587", "127.0.0.1:443:65200"}},
+		{"::1", "2001:db8::1", true, []string{"[2001:db8::1]:25:25", "[::1]:443:65200"}},
+	} {
 		o := testOptions(t)
-		o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.org", AgreeTOS: true, Staging: staging}
-		project, text := renderProject(t, o)
-
-		gostfix := project.Services[serviceGostfix]
-		assertEqual(t, "TLS_CERT", gostfix.Environment["TLS_CERT"], "/etc/letsencrypt/live/"+name+"/fullchain.pem")
-		assertEqual(t, "TLS_KEY", gostfix.Environment["TLS_KEY"], "/etc/letsencrypt/live/"+name+"/privkey.pem")
-		assertEqual(t, "volumes", gostfix.mounts(), []string{
-			"./config:/config:ro", "./letsencrypt:/etc/letsencrypt:ro", "./mail:/postfix", "./queue:/var/spool/postfix",
-		})
-
-		certbot := project.Services[serviceCertbot]
-		assertEqual(t, "certbot image", certbot.Image, "certbot/certbot")
-		assertEqual(t, "certbot restart", certbot.Restart, "unless-stopped")
-		assertEqual(t, "certbot ports", certbot.Ports, []string{"80:80"})
-		assertEqual(t, "certbot volumes", certbot.mounts(), []string{"./letsencrypt:/etc/letsencrypt"})
-		if len(certbot.Entrypoint) != 3 || !strings.Contains(certbot.Entrypoint[2], "certbot renew") {
-			t.Errorf("certbot entrypoint = %q", certbot.Entrypoint)
-		}
-		if !strings.Contains(text, "wait $$!") {
-			t.Error("compose would interpolate $!")
-		}
+		o.WebAddress, o.MailAddress, o.NoSubmission = tt.web, tt.mail, tt.closed
+		project, _ := renderProject(t, o)
+		assertEqual(t, "ports", project.Services[serviceGostfix].Ports, tt.want)
 	}
 }
 
 func TestRenderComposeEscapesVariables(t *testing.T) {
 	o := testOptions(t)
 	o.Hostname, o.Domain = "a$HOME", "b${HOME}"
-	o.Cert = CertOptions{Mode: CertLetsEncrypt}
 	project, _ := renderProject(t, o)
 	gostfix := project.Services[serviceGostfix]
 	assertEqual(t, "hostname", gostfix.Hostname, "a$$HOME")
 	assertEqual(t, "extra_hosts", gostfix.ExtraHosts, []string{"b$${HOME}:127.0.0.1"})
-	assertEqual(t, "TLS_KEY", gostfix.Environment["TLS_KEY"], "/etc/letsencrypt/live/a$$HOME/privkey.pem")
 }

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -69,7 +71,43 @@ func VerifyRunning(ctx context.Context, r Runner, dir, imageID string) error {
 // CheckComposeImage returns ErrOtherImage if compose would start another image
 // of gostfix than the wizard builds. Other errors mean that it isn't known.
 func CheckComposeImage(ctx context.Context, r Runner, compose []string, dir string) error {
-	command := composeCommand(compose, Options{DataDir: dir}, []string{"config", "--format", "json"})
+	return checkComposeImage(ctx, r, composeCommand(compose, Options{DataDir: dir}, nil))
+}
+
+// CheckComposeFiles does the same for files that aren't in the data directory
+// yet, and returns every error: compose has to understand them.
+func CheckComposeFiles(ctx context.Context, r Runner, compose []string, dir string, files []File) error {
+	tmp, err := os.MkdirTemp("", "gostfixwizard")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	command := slices.Clone(compose)
+	override := filepath.Join(dir, overrideFile)
+	if exists(override) && !slices.ContainsFunc(files, func(f File) bool { return f.Path == overrideFile }) {
+		data, err := os.ReadFile(override) // it stays
+		if err != nil {
+			return err
+		}
+		files = append(slices.Clone(files), File{Path: overrideFile, Data: data})
+	}
+	for _, name := range []string{composeFile, overrideFile} {
+		for _, f := range files {
+			if f.Path != name {
+				continue
+			}
+			path := filepath.Join(tmp, name)
+			if err := os.WriteFile(path, f.Data, 0600); err != nil {
+				return err
+			}
+			command = append(command, "-f", path)
+		}
+	}
+	return checkComposeImage(ctx, r, append(command, "--project-directory", dir))
+}
+
+func checkComposeImage(ctx context.Context, r Runner, command []string) error {
+	command = append(command, "config", "--format", "json")
 	var out bytes.Buffer
 	// The answer is the whole configuration, so no error may contain it.
 	if err := r.Run(ctx, nil, &out, command[0], command[1:]...); err != nil {

@@ -42,16 +42,23 @@ const (
 
 // Options are the answers of the user. Passwords are never serialized.
 type Options struct {
-	DataDir     string       `json:"-"`
-	SourceDir   string       `json:"sourceDir"`
-	Domain      string       `json:"domain"`
-	Hostname    string       `json:"hostname"`
-	WebPort     int          `json:"webPort"`
-	Mongo       MongoOptions `json:"mongo"`
-	MailboxMode MailboxMode  `json:"mailboxMode"`
-	Delivery    DeliveryMode `json:"-"` // main.cf has it
-	User        UserOptions  `json:"user"`
-	Cert        CertOptions  `json:"cert"`
+	DataDir   string `json:"-"`
+	SourceDir string `json:"sourceDir"`
+	Domain    string `json:"domain"`
+	Hostname  string `json:"hostname"`
+	WebPort   int    `json:"webPort"`
+	// WebAddress is the IP of this machine that a web server in front of gostfix
+	// uses, "" if users connect directly.
+	WebAddress string `json:"webAddress,omitempty"`
+	// MailAddress is the IP of this machine for the ports 25 and 587, "" is all.
+	MailAddress string `json:"mailAddress,omitempty"`
+	// NoSubmission closes port 587, so mail programs can't send.
+	NoSubmission bool         `json:"noSubmission,omitempty"`
+	Mongo        MongoOptions `json:"mongo"`
+	MailboxMode  MailboxMode  `json:"mailboxMode"`
+	Delivery     DeliveryMode `json:"-"` // main.cf has it
+	User         UserOptions  `json:"user"`
+	Cert         CertOptions  `json:"cert"`
 	// CreatedUser and CreatedIn are the default user and its database once a
 	// deployment succeeded, see MarkUserCreated.
 	CreatedUser string `json:"createdUser,omitempty"`
@@ -59,6 +66,8 @@ type Options struct {
 	// Fresh is set if the data directory is moved away before anything is
 	// written: its present content doesn't count.
 	Fresh bool `json:"-"`
+	// TakeOver is set if the installation wasn't made by the wizard.
+	TakeOver bool `json:"-"`
 	// Migrate converts the data to the format of the new image before anything
 	// else uses it.
 	Migrate bool `json:"-"`
@@ -107,6 +116,11 @@ type CertOptions struct {
 	Staging  bool     `json:"staging,omitempty"`
 	CertFile string   `json:"certFile,omitempty"`
 	KeyFile  string   `json:"keyFile,omitempty"`
+	// Name is what certbot calls the certificate, "" if it has to be requested.
+	Name string `json:"name,omitempty"`
+	// Webroot is where the web server of this machine finds its files, "" if
+	// certbot answers on port 80 itself.
+	Webroot string `json:"webroot,omitempty"`
 }
 
 // Names of the services in compose.yaml.
@@ -125,7 +139,10 @@ const (
 // StateFile is written by SaveState.
 const (
 	StateFile   = stateFile
-	ComposeFile = composeFile
+	ProjectName = projectName
+	// ServiceGostfix is the name of the mail server in compose.yaml.
+	ServiceGostfix = serviceGostfix
+	ComposeFile    = composeFile
 )
 
 // imageTag is the image built from the source directory.
@@ -157,6 +174,13 @@ func (o Options) needsUser() bool {
 }
 
 // MarkUserCreated remembers that the default user exists in the current database.
+func (o *Options) setUserExists(exists bool) {
+	o.CreatedUser, o.CreatedIn = "", ""
+	if exists {
+		o.MarkUserCreated()
+	}
+}
+
 func (o *Options) MarkUserCreated() {
 	o.CreatedUser, o.CreatedIn = o.User.Email, o.database()
 }

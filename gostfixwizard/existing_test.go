@@ -262,13 +262,13 @@ func snapshot(t *testing.T, dir string) string {
 	return b.String()
 }
 
-var readOnly = regexp.MustCompile(`^(docker (info|ps|image inspect|inspect --type container|run --rm --pull never --network none --entrypoint /gostfix/bin/gostfix \S+ -version -json$)|docker compose version --short$|docker compose --project-directory \S+ config --format json$|git -C \S+ (rev-parse|status|rev-list))( |$)`)
+var readOnly = regexp.MustCompile(`^(docker (info|ps|image inspect|inspect --type container|run --rm --pull never --network none --entrypoint /gostfix/bin/gostfix \S+ -version -json$)|docker compose version --short$|docker compose --project-directory \S+ config --format json$|git -c safe.directory=\S+ -C \S+ (rev-parse|status|rev-list))( |$)`)
 
 func TestExistingNothingWithoutConfirmation(t *testing.T) {
 	for name, answers := range map[string][]string{
 		"restore": {"2", "n"},
-		"change":  {"3", "", "", "8443", "", "", "", "", "", "", "n"},
-		"clean":   {"4", "example.com", "", "", "1", "", "1", "", "alice@example.com", "", "", "", "3", "n"},
+		"change":  {"3", "", "", "", "8443", "", "", "", "", "", "", "", "", "n"},
+		"clean":   {"4", "example.com", "", "", "", "", "", "1", "", "1", "", "alice@example.com", "", "", "", "3", "n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, docker := existing(t)
@@ -303,7 +303,7 @@ func TestExistingNothingWithoutConfirmation(t *testing.T) {
 var announcedBackup = regexp.MustCompile(`data-\d{4}-\d\d-\d\d-\d{6}-backup\b`)
 
 // externalMongo answers everything between the directory and the confirmation.
-var externalMongo = []string{"example.com", "", "", "2", "db.example.net", "", "", "", "1", "", "alice@example.com", "", "", "", "3"}
+var externalMongo = []string{"example.com", "", "", "", "", "", "2", "db.example.net", "", "", "", "1", "", "alice@example.com", "", "", "", "3"}
 
 func existingExternal(t *testing.T) string {
 	t.Helper()
@@ -322,7 +322,7 @@ func TestExistingPlanFailsBeforeAnythingHappens(t *testing.T) {
 	parent, docker := filepath.Dir(dir), &fakeDocker{dir: dir}
 	before := snapshot(t, parent)
 	// Change the settings: MongoDB in a container.
-	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "1", "", "", "", "", "", "", "", "", "y")
+	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "1", "", "", "", "", "", "", "", "", "y")
 	if err == nil || !strings.Contains(err.Error(), "already has a database") {
 		t.Errorf("err = %v\n%s", err, out)
 	}
@@ -370,7 +370,7 @@ func TestExistingFailedBackup(t *testing.T) {
 			dir, docker := existing(t)
 			prepare(docker)
 			before, _ := os.ReadFile(filepath.Join(dir, "compose.yaml"))
-			out, err := runWizard(t, docker, nil, dir, "2", "", "", "8443", "", "", "", "", "", "", "y")
+			out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
 			if err == nil {
 				t.Fatalf("no error\n%s", out)
 			}
@@ -480,7 +480,7 @@ func TestExistingRestoreWithoutAnswers(t *testing.T) {
 			}
 			// Restore, then all questions with recovered defaults: domain, host, port, MongoDB, mailboxes, delivery,
 			// user, name, password twice, certificate mode, its two files.
-			out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "alice@example.com", "", "new-password", "new-password", "", "", "", "y")
+			out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "", "", "", "alice@example.com", "", "new-password", "new-password", "", "", "", "y")
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -526,7 +526,7 @@ func TestExistingWithoutStart(t *testing.T) {
 			}
 		}
 	}
-	out, err := runWizard(t, docker, []string{"-no-start"}, dir, "2", "", "", "8443", "", "", "", "", "", "", "y")
+	out, err := runWizard(t, docker, []string{"-no-start"}, dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -553,7 +553,7 @@ func TestExistingAbortedDeployTellsThatTheServerIsStopped(t *testing.T) {
 		}
 	}
 	var out strings.Builder
-	in := strings.NewReader(strings.Join([]string{dir, "2", "", "", "8443", "", "", "", "", "", "", "y"}, "\n") + "\n")
+	in := strings.NewReader(strings.Join([]string{dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y"}, "\n") + "\n")
 	err := run(ctx, []string{"-accessible", "-source", ".."}, in, &out, docker)
 	if !errors.Is(err, wizard.ErrAborted) {
 		t.Errorf("err = %v, want ErrAborted", err)
@@ -587,7 +587,7 @@ func TestExistingRestoreKeepsOtherServices(t *testing.T) {
 func TestExistingFailedDeployNamesBackup(t *testing.T) {
 	dir, docker := existing(t)
 	docker.fail = "--force-recreate"
-	out, err := runWizard(t, docker, nil, dir, "2", "", "", "8443", "", "", "", "", "", "", "y")
+	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
 	if names := backups(t, dir); err == nil || len(names) != 1 || !strings.Contains(err.Error(), names[0]) {
 		t.Errorf("%v\n%s", err, out)
 	}
@@ -603,7 +603,7 @@ func TestExistingCancelledBackupStartsAgain(t *testing.T) {
 		}
 	}
 	args := []string{"-accessible", "-source", ".."}
-	in := strings.NewReader(strings.Join([]string{dir, "2", "", "", "8443", "", "", "", "", "", "", "y"}, "\n") + "\n")
+	in := strings.NewReader(strings.Join([]string{dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y"}, "\n") + "\n")
 	if err := run(ctx, args, in, io.Discard, docker); !errors.Is(err, wizard.ErrAborted) {
 		t.Errorf("err = %v, want ErrAborted", err)
 	}
@@ -638,7 +638,7 @@ func TestExistingFailedWriteStaysStopped(t *testing.T) {
 			_ = os.MkdirAll(filepath.Join(state, "x"), 0755)
 		}
 	}
-	_, err := runWizard(t, docker, nil, dir, "2", "", "", "8443", "", "", "", "", "", "", "y")
+	_, err := runWizard(t, docker, nil, dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
 	if names := backups(t, dir); err == nil || len(names) != 1 || !strings.Contains(err.Error(), names[0]) {
 		t.Errorf("the error doesn't name the backup: %v", err)
 	}

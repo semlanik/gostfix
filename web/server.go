@@ -38,6 +38,7 @@ import (
 	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
+	"gostfix/internal/build"
 	"gostfix/service"
 
 	"github.com/gorilla/sessions"
@@ -45,7 +46,7 @@ import (
 
 // thisBuild is only shown to users who are signed in: the commit tells strangers
 // which fixes are missing. Tests replace it.
-var thisBuild = common.ThisBuild
+var thisBuild = build.ThisBuild
 
 const (
 	CookieSessionToken = "gostfix_session"
@@ -300,6 +301,6 @@ func (s *Server) error(code int, text string, w http.ResponseWriter) {
 	}{
 		Code:    code,
 		Text:    text,
-		Version: common.Version,
+		Version: build.Version,
 	}))
 }

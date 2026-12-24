@@ -31,7 +31,7 @@ import (
 	"log"
 	"net/http"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 	"gostfix/utils"
 )
 
@@ -52,7 +52,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, s.templater.ExecuteRegister(&struct {
 			Version string
 			Domain  string
-		}{common.Version, s.activeConfig().MyDomain}))
+		}{build.Version, s.activeConfig().MyDomain}))
 		return
 	case http.MethodPost:
 		user := r.FormValue("user")
@@ -110,7 +110,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, s.templater.ExecuteLogin(&struct {
 		Version string
 		Signup  template.HTML
-	}{common.Version, signupTemplate}))
+	}{build.Version, signupTemplate}))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

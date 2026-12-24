@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"gostfix/common"
 	"gostfix/db"
+	"gostfix/internal/build"
 )
 
 type fakeManager struct {
@@ -208,11 +208,11 @@ func TestVersionCommand(t *testing.T) {
 			func() (string, error) { return "", nil }, strings.NewReader(""), &out)
 		return out.String(), err
 	}
-	if out, err := run("version"); err != nil || out != "gostfixmanage "+common.ThisBuild().String()+", data format 1\n" {
+	if out, err := run("version"); err != nil || out != "gostfixmanage "+build.ThisBuild().String()+", data format 1\n" {
 		t.Errorf("%q, %v", out, err)
 	}
-	var b common.Build
-	if out, err := run("version", "-json"); err != nil || json.Unmarshal([]byte(out), &b) != nil || b != common.ThisBuild() {
+	var b build.Build
+	if out, err := run("version", "-json"); err != nil || json.Unmarshal([]byte(out), &b) != nil || b != build.ThisBuild() {
 		t.Errorf("%q, %v", out, err)
 	}
 	for _, args := range [][]string{{"version", "now"}, {"version", "-x"}} {

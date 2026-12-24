@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"gostfix/common"
 	"gostfix/config"
+	"gostfix/internal/build"
 	"gostfix/lmtp"
 	"gostfix/service"
 )
@@ -179,12 +179,12 @@ func TestVersionOption(t *testing.T) {
 	if _, done, err := parseArgs([]string{"-version"}, &out); !done || err != nil {
 		t.Errorf("done = %v, err = %v", done, err)
 	}
-	if want := "gostfix " + common.ThisBuild().String() + ", data format 1\n"; out.String() != want {
+	if want := "gostfix " + build.ThisBuild().String() + ", data format 1\n"; out.String() != want {
 		t.Errorf("output %q, want %q", out.String(), want)
 	}
 	out.Reset()
-	var b common.Build
-	if _, done, err := parseArgs([]string{"-version", "-json"}, &out); !done || err != nil || json.Unmarshal(out.Bytes(), &b) != nil || b != common.ThisBuild() {
+	var b build.Build
+	if _, done, err := parseArgs([]string{"-version", "-json"}, &out); !done || err != nil || json.Unmarshal(out.Bytes(), &b) != nil || b != build.ThisBuild() {
 		t.Errorf("done = %v, err = %v, output %q", done, err, out.String())
 	}
 

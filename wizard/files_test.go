@@ -59,6 +59,16 @@ func install(t *testing.T, o Options) {
 	}
 }
 
+func TestInspectDataDirHandWritten(t *testing.T) {
+	dir := writeHandWritten(t, handWritten)
+	if err := os.Remove(filepath.Join(dir, "config", "main.ini")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := InspectDataDir(dir); err != nil || got != DirInstalled {
+		t.Errorf("InspectDataDir = %v, %v", got, err)
+	}
+}
+
 func TestInspectDataDir(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "foreign", "x"), "")
@@ -302,7 +312,7 @@ func TestWriteFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, mode := range map[string]fs.FileMode{
-		"": 0700, "config": 0755, "secrets": 0700, "certs": 0700, "mail": 0755, "queue": 0755, "db": 0755, "letsencrypt": 0755,
+		"": 0700, "config": 0755, "secrets": 0700, "certs": 0700, "mail": 0755, "queue": 0755, "db": 0755,
 		"config/x": 0644, "secrets/s": 0644, stateFile: 0600,
 	} {
 		assertMode(t, filepath.Join(dir, path), mode)

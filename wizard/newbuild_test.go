@@ -368,14 +368,11 @@ func TestStartNewChecks(t *testing.T) {
 	}
 }
 
-func TestStartNewIgnoresOptionalFailure(t *testing.T) {
+func TestStartNewWithDockerCompose(t *testing.T) {
 	o := deployOptions(t)
-	o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.org", AgreeTOS: true}
 	d := workingDocker(o.DataDir)
-	d.fail = "stop certbot"
-	var out bytes.Buffer
-	if err := StartNew(context.Background(), d, []string{"docker-compose"}, o, "sha256:new", &out); err != nil || !strings.Contains(out.String(), errCommand.Error()) {
-		t.Fatalf("%v\n%s", err, out.String())
+	if err := StartNew(context.Background(), d, []string{"docker-compose"}, o, "sha256:new", io.Discard); err != nil {
+		t.Fatal(err)
 	}
 	if len(d.lines) < 3 || d.lines[2] != "docker-compose --project-directory "+o.DataDir+composeQuestion || strings.Contains(strings.Join(d.lines, "\n"), "docker compose") {
 		t.Errorf("not with docker-compose: %q", d.lines)

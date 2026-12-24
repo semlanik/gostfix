@@ -2,6 +2,8 @@ package wizard
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -27,13 +29,14 @@ type foundService struct {
 // checkCompose needs of them.
 func readCompose(data []byte) (composeDoc, error) {
 	var found struct {
+		Name     string                   `yaml:"name"`
 		Services map[string]yaml.Node     `yaml:"services"`
 		Secrets  map[string]secretFileDoc `yaml:"secrets"`
 	}
 	if err := yaml.Unmarshal(data, &found); err != nil {
 		return composeDoc{}, err
 	}
-	doc := composeDoc{Services: map[string]serviceDoc{}, Secrets: found.Secrets}
+	doc := composeDoc{Name: found.Name, Services: map[string]serviceDoc{}, Secrets: found.Secrets}
 	for _, name := range []string{serviceGostfix, serviceMongo, serviceCertbot} {
 		node, ok := found.Services[name]
 		if !ok {
@@ -188,6 +191,12 @@ func portText(v any) string {
 	port := text(long["target"])
 	if published := text(long["published"]); published != "" {
 		port = published + ":" + port
+		if address := text(long["host_ip"]); address != "" {
+			if strings.Contains(address, ":") {
+				address = "[" + address + "]"
+			}
+			port = address + ":" + port
+		}
 	}
 	if protocol := text(long["protocol"]); protocol != "" && protocol != "tcp" {
 		port += "/" + protocol
@@ -215,4 +224,22 @@ func volumeOf(v any) volumeDoc {
 		volume.ReadOnly = volume.ReadOnly || option == "ro"
 	}
 	return volume
+}
+
+// published returns where a port in the notation of portText is reachable, or
+// false if that isn't fixed.
+func published(port string) (hostPort, bool) {
+	i := strings.LastIndex(port, ":")
+	if i < 0 {
+		return hostPort{}, false
+	}
+	address, number := "", port[:i]
+	if i := strings.LastIndex(number, ":"); i >= 0 {
+		address, number = strings.Trim(number[:i], "[]"), number[i+1:]
+	}
+	if ip := net.ParseIP(address); ip != nil && ip.IsUnspecified() {
+		address = ""
+	}
+	n, err := strconv.Atoi(number)
+	return hostPort{address, n}, err == nil
 }

@@ -32,8 +32,8 @@ import (
 	"fmt"
 	"io"
 
-	"gostfix/common"
 	"gostfix/db"
+	"gostfix/internal/build"
 )
 
 // formatStore is the data whose format is checked and migrated.
@@ -95,7 +95,7 @@ func runVersion(args []string, out io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	return common.WriteVersion(out, "gostfixmanage", *asJSON)
+	return build.WriteVersion(out, "gostfixmanage", *asJSON)
 }
 
 // runFormat runs "check-format" and "migrate".

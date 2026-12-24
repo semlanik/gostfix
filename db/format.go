@@ -18,7 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -44,7 +44,7 @@ var (
 type migration func(ctx context.Context, d Data) error
 
 // migrations[i] changes format i+1 to i+2.
-var migrations [common.DataFormat - 1]migration
+var migrations [build.DataFormat - 1]migration
 
 // marker is stored in every place.
 type marker struct {
@@ -75,7 +75,7 @@ func (d Data) places() []place {
 
 // CheckFormat returns nil if this gostfix can use the data.
 func CheckFormat(ctx context.Context, d Data) error {
-	return checkPlaces(ctx, d.places(), common.DataFormat, false)
+	return checkPlaces(ctx, d.places(), build.DataFormat, false)
 }
 
 // CheckFormatIs checks for another format than the one of this gostfix.
@@ -85,7 +85,7 @@ func CheckFormatIs(ctx context.Context, d Data, want int) error {
 
 // InitFormat is CheckFormat that also marks empty places.
 func InitFormat(ctx context.Context, d Data) error {
-	return checkPlaces(ctx, d.places(), common.DataFormat, true)
+	return checkPlaces(ctx, d.places(), build.DataFormat, true)
 }
 
 // Migrate changes the data to the format of this gostfix. Nothing else may use it.

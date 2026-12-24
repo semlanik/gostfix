@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -443,9 +443,9 @@ func TestNewStorageRefusesFormat(t *testing.T) {
 		m    marker
 		want error
 	}{
-		{"newer", marker{common.DataFormat + 1, 0}, ErrNewerFormat},
-		{"migrating", marker{common.DataFormat, common.DataFormat}, ErrMigrating},
-		{"migrating to a newer one", marker{common.DataFormat, common.DataFormat + 1}, ErrNewerFormat},
+		{"newer", marker{build.DataFormat + 1, 0}, ErrNewerFormat},
+		{"migrating", marker{build.DataFormat, build.DataFormat}, ErrMigrating},
+		{"migrating to a newer one", marker{build.DataFormat, build.DataFormat + 1}, ErrNewerFormat},
 	} {
 		mt.Run(tt.name, func(mt *mtest.T) {
 			mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch,
@@ -471,8 +471,8 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 		m    marker
 		want error
 	}{
-		{"newer", marker{common.DataFormat + 1, 0}, ErrNewerFormat},
-		{"migrating", marker{common.DataFormat, common.DataFormat}, ErrMigrating},
+		{"newer", marker{build.DataFormat + 1, 0}, ErrNewerFormat},
+		{"migrating", marker{build.DataFormat, build.DataFormat}, ErrMigrating},
 	} {
 		mt.Run(tt.name, func(mt *mtest.T) {
 			dir := mt.TempDir()
@@ -482,7 +482,7 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 				mt.Fatal(err)
 			}
 			mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch,
-				bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: common.DataFormat}}))
+				bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: build.DataFormat}}))
 			if _, err := NewStorageFromDatabase(mt.DB, WithVMailboxBase(dir), WithAttachmentsPath(attachments)); !errors.Is(err, tt.want) {
 				mt.Errorf("error = %v, want %v", err, tt.want)
 			}

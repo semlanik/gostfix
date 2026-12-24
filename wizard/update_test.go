@@ -30,7 +30,7 @@ func TestStepsMigrate(t *testing.T) {
 		if index < 0 {
 			t.Fatalf("%s: no migration: %+v", name, steps)
 		}
-		if want := []string{"run", "--rm", "-T", "gostfix", "manage", "migrate"}; !slices.Equal(steps[index].Args, want) || steps[index].Optional {
+		if want := []string{"run", "--rm", "-T", "gostfix", "manage", "migrate"}; !slices.Equal(steps[index].Args, want) {
 			t.Errorf("%s: step = %+v, want %q", name, steps[index], want)
 		}
 		for i, step := range steps {
@@ -493,7 +493,14 @@ func TestMarkUsed(t *testing.T) {
 		}
 	}
 
-	o := container
+	// A hand-written installation has no state, but it uses the same database.
+	o := RecoverOptions(writeHandWritten(t, handWritten))
+	o.Attempt = &Recovery{Backup: writeHandWritten(t, handWritten)}
+	if o.MarkUsed(); o.Attempt.AllData || !o.Attempt.External {
+		t.Errorf("hand-written: %+v", *o.Attempt)
+	}
+
+	o = container
 	o.MarkUsed() // nothing to mark
 	o.Previous = &Recovery{Backup: filepath.Join(t.TempDir(), "gone")}
 	o.MarkUsed()

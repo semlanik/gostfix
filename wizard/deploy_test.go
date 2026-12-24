@@ -82,12 +82,6 @@ func TestSteps(t *testing.T) {
 		o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.com", Staging: true}
 		o.User.ExtraEmails = []string{"bob@example.com", "carol@example.com"}
 		want := []Step{
-			{Title: "Stop certificate renewal", Args: []string{"stop", "certbot"}, Optional: true},
-			{Title: "Request the Let's Encrypt certificate", Args: []string{
-				"run", "--rm", "--service-ports", "--entrypoint", "certbot", "certbot", "certonly",
-				"--standalone", "--non-interactive", "--agree-tos", "--keep-until-expiring", "-m",
-				"admin@example.com", "--cert-name", "mail.example.com-staging", "-d", "mail.example.com", "--staging",
-			}},
 			{Title: "Start MongoDB", Args: []string{"up", "-d", "--wait", "mongo"}},
 			{Title: "Create the default user", Args: []string{
 				"run", "--rm", "-T", "gostfix", "manage", "user", "add", "alice@example.com",
@@ -130,12 +124,6 @@ func TestStepsVariants(t *testing.T) {
 	}
 
 	o := testOptions(t)
-	o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.com", AgreeTOS: true}
-	if got := commands(o); strings.Contains(got, "staging") || !strings.Contains(got, "--cert-name mail.example.com -d mail.example.com") {
-		t.Errorf("production certificate:\n%s", got)
-	}
-
-	o = testOptions(t)
 	o.User.FullName = ""
 	if got := commands(o); strings.Contains(got, "-full-name") || !strings.Contains(got, "user add") {
 		t.Errorf("no full name:\n%s", got)

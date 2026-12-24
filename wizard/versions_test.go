@@ -111,7 +111,7 @@ func TestGitDistance(t *testing.T) {
 
 func TestGitSourceBuild(t *testing.T) {
 	g := newGitRepository(t)
-	g.write("common/version.go", "package common\n\nconst (\n\tVersion = \"1.0\"\n\tDataFormat = 1\n)\n")
+	g.write("internal/build/version.go", "package build\n\nconst (\n\tVersion = \"1.0\"\n\tDataFormat = 1\n)\n")
 	g.write(".dockerignore", ".git\ndocs\n/gostfix\n**/*.pb.go\n")
 	g.write(".gitignore", "ignored.go\n")
 	g.git("add", ".")
@@ -157,11 +157,47 @@ func TestGitSourceBuild(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(g.dir, "docs")); err != nil {
 		t.Fatal(err)
 	}
-	g.write("common/version.go", "package common\n\nconst Version = \"1.0\"\n")
+	g.write("internal/build/version.go", "package build\n\nconst Version = \"1.0\"\n")
 	check("changed file", clean.Revision+"+")
 	g.git("checkout", "-q", ".")
 	g.git("mv", ".gitignore", "renamed")
 	check("renamed file", clean.Revision+"+")
+}
+
+// The wizard runs as root, and the source may belong to a user.
+func TestGitSourceOfAnotherUser(t *testing.T) {
+	g := newGitRepository(t)
+	g.write("internal/build/version.go", "package build\n\nconst Version = \"1.0\"\n")
+	g.git("add", ".")
+	first := g.commit("1")
+	second := g.commit("2")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(g.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	if exec.Command("git", "-C", g.dir, "rev-parse", "HEAD").Run() == nil {
+		t.Skip("this git doesn't check the owner")
+	}
+	for _, dir := range []string{g.dir, link} {
+		if got, err := SourceBuild(context.Background(), realGit{}, dir); err != nil || got.Revision != second.Revision {
+			t.Errorf("SourceBuild(%s) = %+v, %v, want %s", dir, got, err, second.Revision)
+		}
+		if got := CommitDistance(context.Background(), realGit{}, dir, first, second); got != (Distance{Known: true, Added: 1}) {
+			t.Errorf("CommitDistance(%s) = %+v", dir, got)
+		}
+	}
+}
+
+func TestSourceBuildReportsGit(t *testing.T) {
+	g := newGitRepository(t)
+	g.write("internal/build/version.go", "package build\n\nconst Version = \"1.0\"\n")
+	if err := os.WriteFile(filepath.Join(g.dir, ".git", "HEAD"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := SourceBuild(context.Background(), realGit{}, g.dir); err == nil || !strings.Contains(err.Error(), "commit") {
+		t.Errorf("SourceBuild = %+v, %v", got, err)
+	}
 }
 
 func TestDistanceReport(t *testing.T) {

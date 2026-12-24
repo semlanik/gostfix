@@ -174,39 +174,10 @@ func TestCheckCompose(t *testing.T) {
 		}
 	})
 
-	t.Run("certbot", func(t *testing.T) {
-		o := testOptions(t)
-		o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "a@example.org", AgreeTOS: true}
-		want, err := RenderCompose(o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		certTests := []struct {
-			name    string
-			change  func(*composeDoc)
-			wantErr bool
-		}{
-			{"missing service", func(d *composeDoc) { delete(d.Services, "certbot") }, true},
-			{"entrypoint", func(d *composeDoc) { editService(d, "certbot", func(s *serviceDoc) { s.Entrypoint = nil }) }, true},
-			{"port", func(d *composeDoc) { editService(d, "certbot", func(s *serviceDoc) { s.Ports = nil }) }, true},
-			{"volume", func(d *composeDoc) { editService(d, "certbot", func(s *serviceDoc) { s.Volumes = nil }) }, true},
-			{"image", func(d *composeDoc) { editService(d, "certbot", func(s *serviceDoc) { s.Image = "other" }) }, false},
-		}
-		for _, tc := range certTests {
-			t.Run(tc.name, func(t *testing.T) {
-				var doc composeDoc
-				if err := yaml.Unmarshal(want, &doc); err != nil {
-					t.Fatal(err)
-				}
-				tc.change(&doc)
-				got, err := yaml.Marshal(doc)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := checkCompose(got, want); (err != nil) != tc.wantErr {
-					t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
-				}
-			})
+	t.Run("certbot container of an older wizard", func(t *testing.T) {
+		old := strings.NewReplacer("./certs", "./letsencrypt", "/certs", "/etc/letsencrypt").Replace(string(want))
+		if err := checkCompose([]byte(old), want); err == nil {
+			t.Fatal("the old certificates were accepted")
 		}
 	})
 

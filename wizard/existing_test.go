@@ -33,14 +33,14 @@ func TestAskAction(t *testing.T) {
 func TestAskMissing(t *testing.T) {
 	fio, out := answers()
 	o := testOptions(t)
-	if err := AskMissing(context.Background(), fio, &o, Missing{}); err != nil || out.Len() != 0 {
+	if err := AskMissing(context.Background(), fio, &recordingRunner{}, &o, Missing{}); err != nil || out.Len() != 0 {
 		t.Errorf("nothing is missing, but: %v\n%s", err, out)
 	}
 
 	cert, key := writeTestPair(t, "mail.example.com", "example.com", testClock())
 	o.User.Password, o.Mongo.Password = "", ""
 	fio, out = answers("new-password", "new-password", "mongo-secret", cert, key)
-	if err := AskMissing(context.Background(), fio, &o, Missing{UserPassword: true, MongoPassword: true, Certificate: true}); err != nil {
+	if err := AskMissing(context.Background(), fio, &recordingRunner{}, &o, Missing{UserPassword: true, MongoPassword: true, Certificate: true}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if o.User.Password != "new-password" || o.Mongo.Password != "mongo-secret" || o.Cert.CertFile != cert || o.Cert.KeyFile != key {

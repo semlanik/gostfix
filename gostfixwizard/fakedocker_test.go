@@ -8,18 +8,20 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 	"gostfix/wizard"
 )
 
 // installedBuild is the source that the tests run with, and the image that
 // fakeDocker has.
-var installedBuild = wizard.Build{Version: common.Version, Revision: "111111111111", Format: common.DataFormat}
+var installedBuild = wizard.Build{Version: build.Version, Revision: "111111111111", Format: build.DataFormat}
 
 // fakeDocker behaves like Docker with an installation whose containers run.
 type fakeDocker struct {
@@ -42,6 +44,10 @@ type fakeDocker struct {
 	composes string                  // image that compose starts, "" is gostfix:local
 	starts   string                  // image ID that a start uses, whatever compose says
 	distance string                  // answer of "git rev-list", "" is one commit newer
+
+	project string // of the containers, "" is gostfix
+	removed bool   // there are no containers
+	certbot bool   // the container of older versions runs
 
 	mongo *fakeMongo // nil: MongoDB isn't looked at
 }
@@ -80,7 +86,9 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 	starts := strings.Contains(command, " up ") && strings.Contains(command, "--force-recreate")
 	if starts { // also containers of a failed start run
 		f.stopped = false
-		f.runs = f.tags[f.composed()]
+		f.runs = f.tags[f.composed(args)]
+		f.removed, f.certbot = false, false // --remove-orphans
+		f.project = f.projectIn(args)
 		if f.starts != "" {
 			f.runs = f.starts
 		}
@@ -103,16 +111,34 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 		if f.stopped {
 			state = "exited"
 		}
+		if f.removed {
+			return nil
+		}
+		if f.certbot {
+			_, _ = io.WriteString(out, "c|running|gostfix|certbot|False|"+f.dir+"\n")
+		}
+		project := f.project
+		if project == "" {
+			project = "gostfix"
+		}
 		for i, service := range []string{"gostfix", "mongo"} {
 			if service == "mongo" && f.mongo != nil {
 				state = f.mongo.state()
 			}
-			_, _ = io.WriteString(out, string(rune('a'+i))+"|"+state+"|gostfix|"+service+"|False|"+f.dir+"\n")
+			_, _ = io.WriteString(out, string(rune('a'+i))+"|"+state+"|"+project+"|"+service+"|False|"+f.dir+"\n")
 		}
 		return nil
 	case strings.Contains(command, "cp -a /source/. /backup/"):
 		record()
 		return copyMounts(args)
+	case strings.HasSuffix(command, " down --remove-orphans"):
+		if i := slices.Index(args, "-p"); args[i+1] == f.project || args[i+1] == "gostfix" && f.project == "" {
+			f.removed = true
+		}
+	case command == "docker stop c":
+		f.certbot = false
+	case command == "docker start c":
+		f.certbot = true
 	case strings.HasPrefix(command, "docker stop "):
 		f.stopped = !f.noStop
 	case strings.HasPrefix(command, "docker start "):
@@ -136,7 +162,7 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 		return f.askVersion(f.find(args[len(args)-3]), out)
 	case strings.HasSuffix(command, " config --format json"):
 		record()
-		answerConfig(out, f.composed())
+		answerConfig(out, f.composed(args))
 		return nil
 	case strings.Contains(command, " rev-list "):
 		record()
@@ -168,11 +194,42 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 	return f.fakeRunner.Run(ctx, stdin, out, name, args...)
 }
 
-func (f *fakeDocker) composed() string {
+var (
+	composeImage   = regexp.MustCompile(`image: "?(gostfix:[\w.-]+)`)
+	composeProject = regexp.MustCompile(`(?m)^name: (\S+)`)
+)
+
+// composeText returns the files that compose reads.
+func (f *fakeDocker) composeText(args []string) string {
+	var text []byte
+	for i, arg := range args {
+		if arg == "-f" {
+			data, _ := os.ReadFile(args[i+1])
+			text = append(append(text, data...), '\n')
+		}
+	}
+	if len(text) == 0 {
+		text, _ = os.ReadFile(filepath.Join(f.dir, "compose.yaml"))
+	}
+	return string(text)
+}
+
+// composed returns the image of gostfix, the last file counts.
+func (f *fakeDocker) composed(args []string) string {
 	if f.composes != "" {
 		return f.composes
 	}
+	if found := composeImage.FindAllStringSubmatch(f.composeText(args), -1); len(found) > 0 {
+		return found[len(found)-1][1]
+	}
 	return "gostfix:local"
+}
+
+func (f *fakeDocker) projectIn(args []string) string {
+	if found := composeProject.FindStringSubmatch(f.composeText(args)); found != nil {
+		return found[1]
+	}
+	return "gostfix"
 }
 
 func (f *fakeDocker) askVersion(id string, out io.Writer) error {

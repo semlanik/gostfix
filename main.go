@@ -39,10 +39,10 @@ import (
 	"syscall"
 
 	"gostfix/auth"
-	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
 	"gostfix/delivery"
+	"gostfix/internal/build"
 	"gostfix/lmtp"
 	"gostfix/sasl"
 	"gostfix/scanner"
@@ -275,7 +275,7 @@ func parseArgs(args []string, out io.Writer) (profile, done bool, err error) {
 		return false, false, err
 	}
 	if *version {
-		return false, true, common.WriteVersion(out, "gostfix", *asJSON)
+		return false, true, build.WriteVersion(out, "gostfix", *asJSON)
 	}
 	if *asJSON {
 		err = errors.New("-json needs -version")
@@ -300,7 +300,7 @@ func main() {
 		defer profile.Start().Stop()
 	}
 
-	log.Printf("gostfix %s", common.ThisBuild())
+	log.Printf("gostfix %s", build.ThisBuild())
 	engine, err := NewGostfixEngine()
 	if err != nil {
 		log.Fatalf("Unable to initialize gostfix engine: %v", err)

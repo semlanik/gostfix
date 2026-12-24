@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 	"gostfix/wizard"
 )
 
@@ -53,6 +53,7 @@ func (execRunner) Run(ctx context.Context, stdin io.Reader, out io.Writer, name 
 var (
 	writeFiles  = wizard.WriteFiles
 	sourceBuild = wizard.SourceBuild
+	checkPorts  = wizard.CheckPorts
 )
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner wizard.Runner) (err error) {
@@ -70,7 +71,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	}
 
 	if *version {
-		return common.WriteVersion(out, "gostfixwizard", false)
+		return build.WriteVersion(out, "gostfixwizard", false)
 	}
 
 	sourceDir, err := findSource(*source)
@@ -109,6 +110,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if err := o.Validate(); err != nil {
 		return fmt.Errorf("the answers can't be used, nothing was written:\n%w", err)
 	}
+	if err := checkCertbot(ctx, runner, o, old); err != nil {
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
 	now := time.Now()
 	files, err := wizard.Plan(o, now)
 	if err != nil {
@@ -138,30 +142,57 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	if old != nil {
 		defer func() { err = old.addBackup(out, err) }()
 	}
+	if !*noStart {
+		if err := checkPorts(o, old.published()); err != nil {
+			return fmt.Errorf("%w\nNothing was changed", err)
+		}
+	}
 	if replaces && !*noStart {
 		compose, err := wizard.DetectCompose(ctx, runner)
 		if err != nil {
 			return fmt.Errorf("%w\nNothing was changed", err)
 		}
-		summary := o.Summary()
+		userCreated := o // the summary of a user that was just created
 		if err := old.deploy(ctx, fio, runner, compose, &o, files); err != nil {
 			return err
 		}
+		userCreated.Cert = o.Cert
+		summary := userCreated.Summary()
 		fmt.Fprintf(out, "\nThe mail server is running.\n\n%s\n", summary)
-		finish(out, compose, o, userGenerated)
+		finish(ctx, runner, out, compose, o, userGenerated)
 		return nil
 	}
 	var compose []string
 	newID := ""
-	if old != nil && !*noStart {
-		// A clean installation: the old server runs until the new one can start.
-		compose, newID, err = prepareClean(ctx, runner, o, files, out)
+	if !*noStart {
+		if old != nil {
+			// A clean installation: the old server runs until the new one can start.
+			compose, newID, err = prepareClean(ctx, runner, o, files, out)
+		} else if o.Cert.Mode == wizard.CertLetsEncrypt {
+			// Requests are limited, so none is made for a server that can't be built.
+			// Without Docker the files are written, the user starts it later.
+			if compose, err = wizard.DetectCompose(ctx, runner); err == nil {
+				newID, err = buildNew(ctx, runner, o, *o.Installed, out)
+			} else if errors.Is(err, wizard.ErrNoCompose) || errors.Is(err, wizard.ErrNoDaemon) {
+				err = nil
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return wizard.ErrAborted
 			}
 			return fmt.Errorf("%w\nNothing was changed", err)
 		}
+	}
+	files, err = obtain(ctx, runner, out, &o, files, old.running())
+	if err != nil {
+		if newID != "" {
+			discard(ctx, runner, wizard.ImageNew)
+		}
+		if ctx.Err() != nil {
+			return wizard.ErrAborted
+		}
+		return fmt.Errorf("%w\nNothing was changed", err)
 	}
 	if old != nil {
 		if err := old.backUp(ctx, runner, out, o.DataDir); err != nil {
@@ -172,6 +203,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		}
 	}
 	err = writeFiles(o.DataDir, files)
+	if err == nil {
+		err = setHook(o)
+	}
 	if err == nil && replaces {
 		o.MarkUsed()
 		err = wizard.SaveState(o.DataDir, o)
@@ -199,6 +233,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		if userGenerated {
 			fmt.Fprintf(out, "\nGenerated password of %s, enter it when asked: %s\n", o.User.Email, o.User.Password)
 		}
+		notes(ctx, runner, out, o)
 	}
 
 	if newID == "" {
@@ -229,7 +264,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		return err
 	}
 	fmt.Fprintf(out, "\nThe mail server is running.\n\n%s\n", summary)
-	finish(out, compose, o, userGenerated)
+	finish(ctx, runner, out, compose, o, userGenerated)
 	return nil
 }
 
@@ -307,10 +342,10 @@ func ask(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, sourceDir
 	}
 	o.DataDir = dir
 	o.SourceDir = sourceDir
-	return o, nil, wizard.AskOptions(ctx, fio, &o)
+	return o, nil, wizard.AskOptions(ctx, fio, runner, &o)
 }
 
-func finish(out io.Writer, compose []string, o wizard.Options, userGenerated bool) {
+func finish(ctx context.Context, runner wizard.Runner, out io.Writer, compose []string, o wizard.Options, userGenerated bool) {
 	if userGenerated {
 		fmt.Fprintf(out, "Generated password of %s: %s\nIt is not stored anywhere, write it down now.\n\n", o.User.Email, o.User.Password)
 	}
@@ -325,6 +360,7 @@ Manage the server:
   %[3]s run --rm gostfix manage user add NAME@%[2]s
   %[3]s restart gostfix      (needed after every change of users or mailboxes)
 `, o.Hostname, o.Domain, command)
+	notes(ctx, runner, out, o)
 }
 
 // findSource looks for the gostfix checkout: the given directory, or the current
@@ -361,6 +397,11 @@ func findSource(given string) (string, error) {
 		}
 	}
 	return "", errors.New("the gostfix source directory was not found, use -source")
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func isSource(dir string) bool {

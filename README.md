@@ -32,14 +32,33 @@ go run ./gostfixwizard
 It asks for
 
 - the data directory: mail, database, certificates, postfix queue and configuration are stored there
-- the mail domain, the host name of the server and the HTTPS port
+- the mail domain and the host name of the server
 - MongoDB: a separate container or the address of an existing server
 - mailboxes: one per account or many per account
 - the way of new mail from postfix to gostfix, see [Delivery](#delivery)
 - the default user
+- how users reach the web interface: directly, or through a web server of this machine, see below
+- the address for the mail ports, and whether mail programs can send through port 587
 - the certificate: Let's Encrypt, your own files or self-signed
 
 Empty passwords are generated.
+
+## Certificates
+
+The containers only use copies in `certs/` of the data directory. With Let's Encrypt the certbot of this machine requests and renews
+the certificate, so it has to be installed, for example with `apt install certbot`, and the wizard has to run as root. The other
+kinds of certificates need neither.
+
+- If certbot has a valid certificate for the host name already, it is used and nothing is requested.
+- Otherwise certbot proves the host name on port 80: it listens there itself, or it writes to the directory of your web server.
+- The wizard installs `/etc/letsencrypt/renewal-hooks/deploy/gostfix`. After a renewal certbot runs it, it copies the certificate
+  to `certs/`, and gostfix and postfix use it within a minute. If you choose another kind of certificate later, the hook is removed.
+
+## Behind a web server
+
+If nginx or another web server has port 443 already, choose "Through a web server of this machine". gostfix is only open on the
+address and port you enter then, by default `127.0.0.1:65200`, with HTTPS. At the end the wizard prints a `server` block for nginx.
+It never changes the web server itself.
 
 ## Existing data directory
 
@@ -53,6 +72,7 @@ everything that is missing or broken, and asks what to do:
 - change the settings: asks all questions again, with the current settings as defaults
 - update MongoDB, if the container has an older version than new installations get, see below
 - go back to the version or the settings before, see below
+- take over an installation that was made without the wizard, see below
 - create a new clean installation
 
 Everything except keeping it stops the mail server and makes a backup first, next to the data directory, for example
@@ -66,6 +86,19 @@ in its place and replace its content instead, as root with `cp -a`. The image `g
 
 Lost mail, a lost database and a lost password of the MongoDB container can't be restored by the wizard, only from a backup.
 Only one installation per machine is possible: another one with a different data directory is stopped too.
+
+## Take over an installation without the wizard
+
+If the data directory has a `compose.yaml` with the service `gostfix` that you wrote yourself, the wizard can make it a normal
+installation. Then updates work as described below.
+
+It reads the settings from the files and shows them as defaults: addresses, ports, database, certificate. Settings that it doesn't
+have, like networks, log limits and more services, move to `compose.override.yaml`. That file is yours, the wizard never changes it
+later. The users in the database and their passwords stay. If something fails, or with "Go back" in the menu, your own `compose.yaml`
+runs again.
+
+`config/`, `mail/`, `queue/` and `db/` have to be in the data directory, the wizard says so if they aren't. Containers and networks
+of the old compose project are removed, the new one is called `gostfix`.
 
 ## Update
 
@@ -147,7 +180,7 @@ If gostfix runs without a container, `gostfix -version` and `gostfixmanage versi
 
 | Flag | |
 | --- | --- |
-| `-no-start` | only write the files and print the commands that start the server, not possible for an update or going back |
+| `-no-start` | only write the files and print the commands that start the server, not possible for an update, taking over or going back |
 | `-accessible` | plain prompts instead of full screen forms |
 | `-source DIR` | gostfix source directory, if it isn't the current one |
 | `-version` | print the version of the wizard and exit |
@@ -155,7 +188,10 @@ If gostfix runs without a container, `gostfix -version` and `gostfixmanage versi
 Before you start:
 
 - `mail.example.com` needs an A record and `example.com` an MX record that points to it
-- ports 25, 587 and the HTTPS port must be free and reachable, for Let's Encrypt also port 80
+- ports 25, 587 and the one of the web interface must be free, the wizard checks that. They have to be reachable from outside, except
+  587 if you close it, and the one of the web interface behind a web server
+- Let's Encrypt needs certbot on this machine, `sudo` for the wizard, and port 80 reachable: free if certbot listens there itself,
+  otherwise answered by your web server. If certbot has the certificate already, port 80 only matters for its renewal
 - an existing MongoDB server on the same machine has to accept connections from the Docker network, not only from `127.0.0.1`
 
 Manage users and mailboxes in the data directory, then restart gostfix, otherwise postfix doesn't know new addresses:
@@ -166,7 +202,10 @@ docker compose run --rm gostfix manage email add bob@example.com info@example.co
 docker compose restart gostfix
 ```
 
-Back up the whole data directory. `secrets/` contains the MongoDB password and `certs/` or `letsencrypt/` the private key.
+Back up the whole data directory. `secrets/` contains the MongoDB password and `certs/` the private key.
+
+An installation of an older version may have a certbot container. The next update removes it and uses the certbot of this machine;
+the wizard asks for the contact e-mail again. `letsencrypt/` in the data directory is only needed to go back then.
 
 # Configuration
 

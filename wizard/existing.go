@@ -17,6 +17,7 @@ const (
 	ActionUpdate
 	ActionGoBack
 	ActionUpdateMongo
+	ActionTakeOver
 )
 
 // Versions compares an installation with the source the wizard deploys.
@@ -56,7 +57,11 @@ func (i Inspection) Actions() []Action {
 	}
 	v := i.Versions
 	if i.Blocked == "" {
-		if i.mongoUnfinished() {
+		if i.Adoption != nil {
+			if i.Adoption.Conflict == "" && v.Checked && !v.Older() {
+				actions = append(actions, ActionTakeOver)
+			}
+		} else if i.mongoUnfinished() {
 			// Everything else would skip the checks of the data.
 		} else if !v.Checked || !v.Older() {
 			if v.Checked && !v.Same() {
@@ -88,11 +93,12 @@ func (i Inspection) mongoUnfinished() bool {
 func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 	fio = fio.form()
 	labels := map[Action]string{
-		ActionKeep:    "Keep it and exit",
-		ActionRestore: "Restore what is missing",
-		ActionChange:  "Change the settings",
-		ActionClean:   "Create a new clean installation",
-		ActionUpdate:  "Update gostfix to " + i.Versions.Source.String(),
+		ActionKeep:     "Keep it and exit",
+		ActionRestore:  "Restore what is missing",
+		ActionChange:   "Change the settings",
+		ActionClean:    "Create a new clean installation",
+		ActionTakeOver: "Take it over, gostfix becomes " + i.Versions.Source.String(),
+		ActionUpdate:   "Update gostfix to " + i.Versions.Source.String(),
 	}
 	description := "Everything except keeping it makes a backup first."
 	if from, _ := i.CanUpdateMongo(); i.Options.MongoUpdate != nil {
@@ -126,7 +132,7 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 }
 
 // AskMissing asks what a repair can't restore.
-func AskMissing(ctx context.Context, fio FormIO, o *Options, m Missing) error {
+func AskMissing(ctx context.Context, fio FormIO, r Runner, o *Options, m Missing) error {
 	if m == (Missing{}) {
 		return nil
 	}
@@ -137,7 +143,13 @@ func AskMissing(ctx context.Context, fio FormIO, o *Options, m Missing) error {
 	user.hidden = not(m.UserPassword)
 	certificate := certificateSection(fio, o, func() string { return o.Hostname })
 	certificate.hidden = not(m.Certificate)
-	return fio.run(ctx, []section{
+	certbot := newCertbotAnswers(o, func() string { return o.Hostname })
+	sections := []section{certbot.accountSection(fio), certbot.proofSection(fio), certbot.directorySection(fio)}
+	for i := range sections {
+		hidden := sections[i].hidden
+		sections[i].hidden = func() bool { return !m.Certbot || hidden() }
+	}
+	err := fio.run(ctx, append([]section{
 		user,
 		{
 			title:  "Existing MongoDB server",
@@ -145,14 +157,18 @@ func AskMissing(ctx context.Context, fio FormIO, o *Options, m Missing) error {
 			fields: []huh.Field{fio.password("Password of "+o.Mongo.User, "", &o.Mongo.Password, ValidateSecretLine)},
 		},
 		certificate,
-	})
+	}, sections...))
+	if err == nil && m.Certbot {
+		certbot.apply()
+	}
+	return err
 }
 
 // CopyImage returns the image that CopyData uses, built tells whether the one of
 // gostfix exists.
-func CopyImage(built bool) string {
-	if built {
-		return imageTag
+func CopyImage(imageID string) string {
+	if imageID != "" {
+		return imageID
 	}
 	return copyImage
 }

@@ -30,7 +30,7 @@ func CommitDistance(ctx context.Context, r Runner, sourceDir string, installed, 
 	}
 
 	var out bytes.Buffer
-	if err := r.Run(ctx, nil, &out, "git", "-C", sourceDir, "rev-parse", "--is-shallow-repository"); err != nil {
+	if err := git(ctx, r, &out, sourceDir, "rev-parse", "--is-shallow-repository"); err != nil {
 		return Distance{}
 	}
 	if strings.TrimSpace(out.String()) != "false" {
@@ -39,7 +39,7 @@ func CommitDistance(ctx context.Context, r Runner, sourceDir string, installed, 
 
 	out.Reset()
 	revisionRange := installedRevision + "..." + sourceRevision
-	if err := r.Run(ctx, nil, &out, "git", "-C", sourceDir, "rev-list", "--left-right", "--count", revisionRange, "--"); err != nil {
+	if err := git(ctx, r, &out, sourceDir, "rev-list", "--left-right", "--count", revisionRange, "--"); err != nil {
 		return Distance{}
 	}
 

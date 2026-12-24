@@ -1,7 +1,7 @@
 package wizard
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -68,11 +68,14 @@ func RenderCompose(o Options) ([]byte, error) {
 	const restart = "unless-stopped"
 	secrets := []string{"dbuser", "dbpassword"}
 
-	certDir, certs := "/certs", bind("./certs", "/certs", true)
-	if o.Cert.Mode == CertLetsEncrypt {
-		// The live directory has links to ../../archive, mount everything.
-		certDir = "/etc/letsencrypt/live/" + literal(o.certName())
-		certs = bind("./letsencrypt", "/etc/letsencrypt", true)
+	var ports []string
+	hostPorts := o.hostPorts()
+	for i, p := range hostPorts {
+		port := strconv.Itoa(p.Port)
+		if i == len(hostPorts)-1 {
+			port = "65200" // the web interface
+		}
+		ports = append(ports, p.publish(port))
 	}
 
 	gostfix := serviceDoc{
@@ -81,18 +84,18 @@ func RenderCompose(o Options) ([]byte, error) {
 		Restart:    restart,
 		Hostname:   literal(o.Hostname),
 		Environment: map[string]string{
-			"TLS_CERT": certDir + "/fullchain.pem",
-			"TLS_KEY":  certDir + "/privkey.pem",
+			"TLS_CERT": "/certs/fullchain.pem",
+			"TLS_KEY":  "/certs/privkey.pem",
 		},
 		// The web interface submits mail to the domain, that is this container.
 		ExtraHosts: []string{literal(o.Domain) + ":127.0.0.1"},
-		Ports:      []string{"25:25", "587:587", fmt.Sprintf("%d:65200", o.WebPort)},
+		Ports:      ports,
 		Secrets:    secrets,
 		Volumes: []volumeDoc{
 			bind("./config", "/config", true),
 			bind("./mail", "/postfix", false),
 			bind("./queue", "/var/spool/postfix", false),
-			certs,
+			bind("./certs", "/certs", true),
 		},
 	}
 	services := map[string]serviceDoc{}
@@ -123,15 +126,6 @@ func RenderCompose(o Options) ([]byte, error) {
 		gostfix.ExtraHosts = append(gostfix.ExtraHosts, dockerHost+":host-gateway")
 	}
 
-	if o.Cert.Mode == CertLetsEncrypt {
-		services[serviceCertbot] = serviceDoc{
-			Image:      "certbot/certbot",
-			Restart:    restart,
-			Entrypoint: []string{"/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --quiet; sleep 12h & wait " + literal("$!") + "; done"},
-			Ports:      []string{"80:80"},
-			Volumes:    []volumeDoc{bind("./letsencrypt", "/etc/letsencrypt", false)},
-		}
-	}
 	services[serviceGostfix] = gostfix
 
 	user, password := o.secretFiles()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,10 +22,9 @@ type Runner interface {
 
 // Step is one docker compose command of the deployment.
 type Step struct {
-	Title    string
-	Args     []string // arguments after "docker compose --project-directory DIR"
-	Stdin    string   // secret input, never shown
-	Optional bool     // a failure doesn't stop the deployment
+	Title string
+	Args  []string // arguments after "docker compose --project-directory DIR"
+	Stdin string   // secret input, never shown
 }
 
 var (
@@ -56,21 +56,6 @@ var startStep = Step{Title: "Start all services", Args: []string{"up", "-d", "--
 // Steps returns the compose commands that deploy o. Repeating them is safe.
 func Steps(o Options) []Step {
 	var steps []Step
-	if o.Cert.Mode == CertLetsEncrypt {
-		request := []string{
-			"run", "--rm", "--service-ports", "--entrypoint", "certbot", serviceCertbot, "certonly",
-			"--standalone", "--non-interactive", "--agree-tos", "--keep-until-expiring", "-m", o.Cert.Email,
-			"--cert-name", o.certName(), "-d", o.Hostname,
-		}
-		if o.Cert.Staging {
-			request = append(request, "--staging")
-		}
-		steps = append(steps,
-			// It holds port 80 if the deployment is repeated.
-			Step{Title: "Stop certificate renewal", Args: []string{"stop", serviceCertbot}, Optional: true},
-			Step{Title: "Request the Let's Encrypt certificate", Args: request},
-		)
-	}
 	if o.Mongo.Mode == MongoContainer {
 		steps = append(steps, Step{Title: "Start MongoDB", Args: []string{"up", "-d", "--wait", serviceMongo}})
 	}
@@ -181,10 +166,6 @@ func BuildImage(ctx context.Context, r Runner, o Options, tag string, b Build, o
 func Start(ctx context.Context, r Runner, compose []string, o Options, out io.Writer) error {
 	for _, step := range Steps(o) {
 		err := runStep(ctx, r, out, step.Title, step.Stdin, composeCommand(compose, o, step.Args))
-		if err != nil && step.Optional && ctx.Err() == nil {
-			fmt.Fprintf(out, "%v (ignored)\n", err)
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -204,7 +185,41 @@ func CheckData(ctx context.Context, r Runner, compose []string, o Options, want 
 	if want != 0 {
 		args = append(args, "-expect", strconv.Itoa(want))
 	}
-	return runStep(ctx, r, out, "Check the format of the data", "", composeCommand(compose, o, args))
+	files, clean, err := useLocalImage(o.DataDir)
+	if err != nil {
+		return err
+	}
+	defer clean()
+	return runStep(ctx, r, out, "Check the format of the data", "", composeCommand(append(slices.Clone(compose), files...), o, args))
+}
+
+// useLocalImage returns the arguments that make compose start gostfix:local with a
+// hand-written compose.yaml, which names another image.
+func useLocalImage(dir string) (args []string, clean func(), err error) {
+	clean = func() {}
+	path := filepath.Join(dir, composeFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, clean, nil // compose reports it
+	}
+	if doc, err := readCompose(data); err != nil || doc.Services[serviceGostfix].Image == imageTag {
+		return nil, clean, nil
+	}
+	tmp, err := os.MkdirTemp("", "gostfixwizard")
+	if err != nil {
+		return nil, clean, err
+	}
+	clean = func() { os.RemoveAll(tmp) }
+	image := filepath.Join(tmp, composeFile)
+	if err := os.WriteFile(image, []byte("services: {"+serviceGostfix+": {image: \""+imageTag+"\"}}\n"), 0600); err != nil {
+		clean()
+		return nil, func() {}, err
+	}
+	args = []string{"-f", path}
+	if override := filepath.Join(dir, overrideFile); exists(override) {
+		args = append(args, "-f", override)
+	}
+	return append(args, "-f", image), clean, nil
 }
 
 func runStep(ctx context.Context, r Runner, out io.Writer, title, stdin string, command []string) error {

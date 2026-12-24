@@ -133,9 +133,6 @@ func TestInspectFindsProblems(t *testing.T) {
 		{"certificate missing", nil, remove("certs"), []string{"certs/fullchain.pem"}, Missing{}},
 		{"key of another certificate", nil, write("certs/privkey.pem", "x"), []string{"certs/fullchain.pem"}, Missing{}},
 		{"external password missing", external, remove("secrets/external-dbpassword"), []string{"secrets/external-dbpassword"}, Missing{MongoPassword: true}},
-		{"letsencrypt missing", func(o *Options) {
-			o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.org", AgreeTOS: true}
-		}, remove("letsencrypt"), []string{"letsencrypt"}, Missing{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -361,35 +358,136 @@ func TestInspectWithoutDocker(t *testing.T) {
 	}
 }
 
-func TestInspectLetsEncrypt(t *testing.T) {
-	o := installed(t, func(o *Options) {
-		o.Cert = CertOptions{Mode: CertLetsEncrypt, Email: "admin@example.org", AgreeTOS: true, Staging: true}
+// installedWithCertbot has the certificate of certbot in its data directory.
+func installedWithCertbot(t *testing.T) Options {
+	t.Helper()
+	letsEncrypt(t)
+	issue(t, "mail.example.com", "mail.example.com", realIssuer, testNow)
+	return installed(t, func(o *Options) {
+		o.Cert = CertOptions{Mode: CertLetsEncrypt, Name: "mail.example.com"}
+		files, err := CertificateFiles(*o, testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			writeTestFile(t, filepath.Join(o.DataDir, f.Path), string(f.Data))
+		}
+		if err := InstallHook(*o); err != nil {
+			t.Fatal(err)
+		}
 	})
-	le := filepath.Join(o.DataDir, "letsencrypt")
-	live := filepath.Join(le, "live", "mail.example.com-staging")
-	writeTestFile(t, filepath.Join(le, "accounts", "x"), "x")
-	if got := problemPaths(inspect(t, o.DataDir)); !slices.Equal(got, []string{"letsencrypt"}) {
-		t.Errorf("no certificate: %q", got)
+}
+
+func TestInspectLetsEncrypt(t *testing.T) {
+	check := func(name string, o Options, ask Missing, certName string, want ...string) {
+		t.Helper()
+		i := inspect(t, o.DataDir)
+		var texts []string
+		for _, p := range i.Problems {
+			texts = append(texts, p.Text)
+		}
+		if len(texts) != len(want) || !i.StateOK || i.Ask != ask || i.Options.Cert.Name != certName {
+			t.Errorf("%s: problems %q, ask %+v, certificate %q", name, texts, i.Ask, i.Options.Cert.Name)
+			return
+		}
+		for n := range want {
+			if !strings.Contains(texts[n], want[n]) {
+				t.Errorf("%s: problem %q, want %q", name, texts[n], want[n])
+			}
+		}
 	}
-	writeTestFile(t, filepath.Join(live, "fullchain.pem"), "x")
-	if err := os.Symlink("../../archive/privkey1.pem", filepath.Join(live, "privkey.pem")); err != nil {
+	const host = "mail.example.com"
+	o := installedWithCertbot(t)
+	check("complete", o, Missing{}, host)
+	if err := RemoveHook(o.DataDir); err != nil {
 		t.Fatal(err)
 	}
-	if got := problemPaths(inspect(t, o.DataDir)); !slices.Equal(got, []string{"letsencrypt"}) {
-		t.Errorf("broken link: %q", got)
+	check("no hook", o, Missing{}, host, "renew")
+	if err := os.RemoveAll(filepath.Join(LetsEncryptDir, "live")); err != nil {
+		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(le, "archive", "privkey1.pem"), "x")
-	if i := inspect(t, o.DataDir); len(i.Problems)+len(i.Notes) != 0 {
-		t.Errorf("complete: %+v", i)
+	check("certbot lost it", o, Missing{Certbot: true}, "", "certbot")
+	if err := os.RemoveAll(filepath.Join(o.DataDir, "certs")); err != nil {
+		t.Fatal(err)
 	}
+	check("no copy", o, Missing{Certbot: true}, "", "certificate", "certbot")
+}
+
+func TestInspectLetsEncryptWithoutRoot(t *testing.T) {
 	if os.Getuid() == 0 {
-		return
+		t.Skip("root may read everything")
 	}
-	if err := os.Chmod(filepath.Join(le, "live"), 0); err != nil {
-		t.Fatal(err)
+	o := installedWithCertbot(t)
+	live, key := filepath.Join(LetsEncryptDir, "live"), filepath.Join(o.DataDir, keyFile)
+	defer os.Chmod(live, 0700)
+	for _, path := range []string{live, key} {
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		i := inspect(t, o.DataDir)
+		if len(i.Problems) != 0 || len(i.Notes) == 0 || i.Options.Cert.Name != "mail.example.com" || i.Ask != (Missing{}) {
+			t.Errorf("%s isn't readable: %+v", path, i)
+		}
 	}
-	defer os.Chmod(filepath.Join(le, "live"), 0700)
-	if i := inspect(t, o.DataDir); len(i.Problems) != 0 || len(i.Notes) != 1 {
-		t.Errorf("not accessible: %+v", i)
+}
+
+func TestInspectHandWritten(t *testing.T) {
+	letsEncrypt(t)
+	issue(t, "mail.example.com", "mail.example.com", realIssuer, testNow)
+	i := inspect(t, writeHandWritten(t, handWritten))
+	if i.Adoption == nil || i.StateOK || len(i.Problems) != 0 || i.Blocked != "" {
+		t.Fatalf("%+v", i)
+	}
+	for _, source := range []Build{oldBuild, newBuild} {
+		i.AddVersions(Versions{Checked: true, Installed: oldBuild, Source: source})
+		if want := []Action{ActionKeep, ActionTakeOver, ActionClean}; !slices.Equal(i.Actions(), want) {
+			t.Errorf("actions = %v, want %v", i.Actions(), want)
+		}
+	}
+	i.AddVersions(Versions{Checked: true, Installed: Build{Format: 3}, Source: newBuild})
+	if want := []Action{ActionKeep, ActionClean}; !slices.Equal(i.Actions(), want) {
+		t.Errorf("older source: actions = %v, want %v", i.Actions(), want)
+	}
+	dir := writeHandWritten(t, handWritten)
+	writeTestFile(t, filepath.Join(dir, overrideFile), "services: {}\n")
+	i = inspect(t, dir)
+	i.AddVersions(Versions{Checked: true, Installed: oldBuild, Source: newBuild})
+	if want := []Action{ActionKeep, ActionClean}; !slices.Equal(i.Actions(), want) || !strings.Contains(i.Report(), i.Adoption.Conflict) {
+		t.Errorf("conflict: actions = %v, want %v\n%s", i.Actions(), want, i.Report())
+	}
+}
+
+func TestSelectHandWritten(t *testing.T) {
+	letsEncrypt(t)
+	dir := writeHandWritten(t, handWritten)
+	cf := filepath.Join(dir, "config", "main.cf")
+	data, _ := os.ReadFile(cf)
+	writeTestFile(t, cf, "# mine\n"+string(data))
+	i := inspect(t, dir)
+	paths := func(o Options) (Selection, []string) {
+		o.SourceDir, o.User = "/src", UserOptions{Email: "alice@example.com"}
+		o.MarkUserCreated()
+		files, err := Plan(o, testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := i.Select(files)
+		var written []string
+		for _, f := range s.Files {
+			written = append(written, f.Path)
+		}
+		return s, written
+	}
+	s, written := paths(i.Options)
+	if want := []string{composeFile, "secrets/external-dbuser", "secrets/external-dbpassword"}; !slices.Equal(written, want) {
+		t.Errorf("written = %q, want %q", written, want)
+	}
+	if want, _ := RenderPostfixMain(i.Options); s.Rendered["config/main.cf"] != Hash(want) || !slices.Equal(s.Kept, []string{"config/main.cf"}) {
+		t.Errorf("rendered %q, kept %q", s.Rendered, s.Kept)
+	}
+	o := i.Options
+	o.Delivery = DeliveryFile
+	if s, written := paths(o); !slices.Contains(written, "config/main.cf") || !slices.Contains(s.Lost, "config/main.cf") {
+		t.Errorf("other answers: written %q, lost %q", written, s.Lost)
 	}
 }

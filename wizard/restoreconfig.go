@@ -1,7 +1,9 @@
 package wizard
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -75,6 +77,22 @@ func RestoreConfig(backup, dir string) error {
 	}
 	if err := replaceFile(filepath.Join(dir, composeFile), composeData, composeInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("replace %s: %w", filepath.Join(dir, composeFile), err)
+	}
+
+	if !exists(filepath.Join(backup, stateFile)) {
+		// The wizard moved settings to this file when it took over.
+		path := filepath.Join(dir, overrideFile)
+		data, err := os.ReadFile(filepath.Join(backup, overrideFile))
+		if err == nil {
+			err = replaceFile(path, data, 0644)
+		} else if errors.Is(err, fs.ErrNotExist) {
+			if err = os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("restore %s: %w", path, err)
+		}
 	}
 
 	for _, name := range subdirs {

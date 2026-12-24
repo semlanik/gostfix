@@ -35,8 +35,8 @@ func TestCommitDistanceCommand(t *testing.T) {
 		t.Fatalf("CommitDistance() = %+v, want %+v", got, want)
 	}
 	wantCommands := [][]string{
-		{"git", "-C", "/src", "rev-parse", "--is-shallow-repository"},
-		{"git", "-C", "/src", "rev-list", "--left-right", "--count", "3a9ce3b11111...448372887f6b", "--"},
+		{"git", "-c", "safe.directory=/src", "-C", "/src", "rev-parse", "--is-shallow-repository"},
+		{"git", "-c", "safe.directory=/src", "-C", "/src", "rev-list", "--left-right", "--count", "3a9ce3b11111...448372887f6b", "--"},
 	}
 	if len(r.commands) != len(wantCommands) {
 		t.Fatalf("ran %d commands, want %d: %v", len(r.commands), len(wantCommands), r.commands)

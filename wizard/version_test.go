@@ -55,11 +55,11 @@ func TestBuild(t *testing.T) {
 
 func TestSourceBuild(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "common"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "build"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "common", "version.go")
-	source := "package common\nconst (\n Version = \"1.2.3\"\n DataFormat = 2\n)\n"
+	path := filepath.Join(dir, "internal", "build", "version.go")
+	source := "package build\nconst (\n Version = \"1.2.3\"\n DataFormat = 2\n)\n"
 	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +67,8 @@ func TestSourceBuild(t *testing.T) {
 		t.Fatalf("parseVersion() = %q, %d, %v", version, format, err)
 	}
 	r := &versionRunner{outputs: map[string]string{
-		"git -C " + dir + " rev-parse --short=12 HEAD":                   "abc123\n",
-		"git -C " + dir + " status --porcelain -z --untracked-files=all": "",
+		"git -c safe.directory=" + dir + " -C " + dir + " rev-parse --short=12 HEAD":                   "abc123\n",
+		"git -c safe.directory=" + dir + " -C " + dir + " status --porcelain -z --untracked-files=all": "",
 	}}
 	got, err := SourceBuild(context.Background(), r, dir)
 	if err != nil || got != (Build{Version: "1.2.3", Revision: "abc123", Format: 2}) {
@@ -78,7 +78,7 @@ func TestSourceBuild(t *testing.T) {
 		t.Fatalf("commands = %v", r.commands)
 	}
 
-	head, status := "git -C "+dir+" rev-parse --short=12 HEAD", "git -C "+dir+" status --porcelain -z --untracked-files=all"
+	head, status := "git -c safe.directory="+dir+" -C "+dir+" rev-parse --short=12 HEAD", "git -c safe.directory="+dir+" -C "+dir+" status --porcelain -z --untracked-files=all"
 	failed := errors.New("failed")
 	for name, tt := range map[string]struct {
 		status string
@@ -104,10 +104,10 @@ func TestSourceBuild(t *testing.T) {
 		source  string
 		wantErr bool
 	}{
-		{"package common\nconst Version = \"1.2.3\"\n", false},
-		{"package common\nconst Version = 1\n", true},
-		{"package common\nconst Version = \"1\"\nconst DataFormat = \"2\"\n", true},
-		{"package common\nconst Version = \"1\"\nconst DataFormat = 0\n", true},
+		{"package build\nconst Version = \"1.2.3\"\n", false},
+		{"package build\nconst Version = 1\n", true},
+		{"package build\nconst Version = \"1\"\nconst DataFormat = \"2\"\n", true},
+		{"package build\nconst Version = \"1\"\nconst DataFormat = 0\n", true},
 	} {
 		if err := os.WriteFile(path, []byte(tt.source), 0o644); err != nil {
 			t.Fatal(err)
@@ -117,7 +117,7 @@ func TestSourceBuild(t *testing.T) {
 			t.Errorf("parseVersion(%q) error = %v, wantErr %v", tt.source, err, tt.wantErr)
 		}
 	}
-	if err := os.WriteFile(path, []byte("package common\nconst Version = \"1\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("package build\nconst Version = \"1\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, format, err := parseVersion(path); err != nil || format != 1 {

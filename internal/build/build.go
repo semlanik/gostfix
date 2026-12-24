@@ -1,4 +1,4 @@
-package common
+package build
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// revision is set by the linker: -ldflags "-X gostfix/common.revision=REV".
+// revision is set by the linker: -ldflags "-X gostfix/internal/build.revision=REV".
 var revision string
 
 // Build identifies a gostfix.

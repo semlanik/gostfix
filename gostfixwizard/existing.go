@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gostfix/wizard"
@@ -25,6 +26,37 @@ type installation struct {
 	runs       bool // the wizard went back after a failure
 }
 
+// image is the name of the installed image in compose.yaml.
+func (e *installation) image() string {
+	if a := e.inspection.Adoption; a != nil {
+		return a.Image
+	}
+	return wizard.ImageLocal
+}
+
+// running returns the containers of the installation, e may be nil.
+func (e *installation) running() []wizard.Container {
+	if e == nil {
+		return nil
+	}
+	return e.containers
+}
+
+// published returns the options with the ports that are free once the containers
+// stop, or nil.
+func (e *installation) published() *wizard.Options {
+	for _, c := range e.running() {
+		if c.Service == wizard.ServiceGostfix && c.Running && !c.OneOff {
+			if e.inspection.Broken(wizard.ComposeFile) {
+				return &e.inspection.Options
+			}
+			o := wizard.RecoverOptions(e.inspection.Options.DataDir)
+			return &o
+		}
+	}
+	return nil
+}
+
 func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, dir, sourceDir string, noStart bool) (wizard.Options, *installation, error) {
 	// Renaming a link would leave the data where it is.
 	dir, err := filepath.EvalSymlinks(dir)
@@ -41,7 +73,7 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 		e.containers, err = wizard.ListContainers(ctx, runner, dir)
 	}
 	if err == nil {
-		e.imageID, err = wizard.ImageID(ctx, runner, wizard.ImageLocal)
+		e.imageID, err = wizard.ImageID(ctx, runner, e.image())
 	}
 	if ctx.Err() != nil {
 		return wizard.Options{}, nil, wizard.ErrAborted
@@ -65,8 +97,8 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 	if e.action, err = wizard.AskAction(ctx, fio, e.inspection); err != nil {
 		return wizard.Options{}, nil, err
 	}
-	if noStart && (e.action == wizard.ActionGoBack || e.action == wizard.ActionUpdateMongo || e.action != wizard.ActionKeep && e.action != wizard.ActionClean && !e.inspection.Versions.Same()) {
-		return wizard.Options{}, nil, errors.New("another version needs the containers for the backup, the data and the way back, so it can't be installed with -no-start. Nothing was changed")
+	if noStart && (e.action == wizard.ActionTakeOver || e.action == wizard.ActionGoBack || e.action == wizard.ActionUpdateMongo || e.action != wizard.ActionKeep && e.action != wizard.ActionClean && !e.inspection.Versions.Same()) {
+		return wizard.Options{}, nil, errors.New("another version or taking over needs the containers for the backup, the data and the way back, so it can't be installed with -no-start. Nothing was changed")
 	}
 	o := e.inspection.Options
 	if e.action == wizard.ActionClean {
@@ -74,12 +106,13 @@ func askExisting(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, d
 		o.Fresh = true
 	}
 	o.DataDir, o.SourceDir = dir, sourceDir
+	o.TakeOver = e.action == wizard.ActionTakeOver
 	switch {
 	case e.action == wizard.ActionKeep, e.action == wizard.ActionGoBack, e.action == wizard.ActionUpdateMongo:
 	case (e.action == wizard.ActionRestore || e.action == wizard.ActionUpdate) && e.inspection.StateOK:
-		err = wizard.AskMissing(ctx, fio, &o, e.inspection.Ask)
+		err = wizard.AskMissing(ctx, fio, runner, &o, e.inspection.Ask)
 	default:
-		err = wizard.AskOptions(ctx, fio, &o)
+		err = wizard.AskOptions(ctx, fio, runner, &o)
 	}
 	return o, e, err
 }
@@ -89,6 +122,12 @@ func (e *installation) describe(o wizard.Options) string {
 	text := e.describeUpdate() + "The mail server will be stopped and its data is copied to " + e.backup + " first. This may take a while."
 	if e.action == wizard.ActionClean {
 		text = "The mail server will be stopped and the existing installation is moved to " + e.backup + "."
+	}
+	if a := e.inspection.Adoption; a != nil && e.action == wizard.ActionTakeOver {
+		text = "This becomes a normal installation of gostfixwizard. " + text
+		if len(a.Moved) > 0 {
+			text += "\nSettings that the wizard doesn't have move to compose.override.yaml, where you can change them: " + strings.Join(a.Moved, ", ") + "."
+		}
 	}
 	if o.Mongo.Mode == wizard.MongoExternal || e.inspection.Options.Mongo.Mode == wizard.MongoExternal {
 		text += "\nThe external MongoDB server is neither backed up nor cleaned, its data stays as it is."
@@ -105,7 +144,7 @@ func (e *installation) backUp(ctx context.Context, runner wizard.Runner, out io.
 		if e.action == wizard.ActionClean {
 			err = wizard.MoveData(dir, e.backup)
 		} else {
-			err = wizard.CopyData(ctx, runner, out, wizard.CopyImage(e.imageID != ""), dir, e.backup)
+			err = wizard.CopyData(ctx, runner, out, wizard.CopyImage(e.imageID), dir, e.backup)
 		}
 	}
 	if err == nil {

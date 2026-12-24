@@ -71,7 +71,7 @@ func runWizard(t *testing.T, runner wizard.Runner, flags []string, lines ...stri
 // Directory, server, MongoDB container, single mailbox, delivery, user with a generated
 // password, self-signed certificate, confirmation.
 func firstRun(dir string) []string {
-	return []string{dir, "example.com", "", "", "1", "", "1", "", "alice@example.com", "", "", "", "3", "y"}
+	return []string{dir, "example.com", "", "1", "", "", "", "1", "", "1", "", "alice@example.com", "", "", "", "3", "y"}
 }
 
 var generatedPassword = regexp.MustCompile(`Generated password of alice@example.com[^:]*: (\S+)`)
@@ -120,7 +120,7 @@ func TestWizardDeploysAndRunsAgain(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "db", "WiredTiger"), "users")
 	again := &fakeDocker{dir: dir}
-	out, err = runWizard(t, again, nil, dir, "2", "", "", "8443", "", "", "", "", "", "", "y")
+	out, err = runWizard(t, again, nil, dir, "2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
 	if err != nil {
 		t.Fatalf("second run: %v\n%s", err, out)
 	}
@@ -243,7 +243,7 @@ func TestFindSource(t *testing.T) {
 // The library for the forms panics in this case.
 func TestWizardInputEndsAfterWrongChoice(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	out, err := runWizard(t, &fakeRunner{}, nil, dir, "example.com", "", "", "7")
+	out, err := runWizard(t, &fakeRunner{}, nil, dir, "example.com", "", "7")
 	if !errors.Is(err, wizard.ErrAborted) {
 		t.Errorf("err = %v, want ErrAborted\n%s", err, out)
 	}

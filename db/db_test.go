@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"gostfix/common"
+	"gostfix/internal/build"
 	"gostfix/vmailbox"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -56,7 +57,7 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 
 	mt.Run("creates allEmails view when absent", func(mt *mtest.T) {
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: common.DataFormat}}),
+			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: build.DataFormat}}),
 			mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch, bson.D{
 				{Key: "name", Value: "users"},
 				{Key: "type", Value: "collection"},
@@ -77,7 +78,7 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 
 	mt.Run("skips view creation when allEmails exists", func(mt *mtest.T) {
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: common.DataFormat}}),
+			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: build.DataFormat}}),
 			mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch, bson.D{
 				{Key: "name", Value: "allEmails"},
 				{Key: "type", Value: "view"},

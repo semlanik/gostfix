@@ -316,12 +316,14 @@ func ConfirmDefault(ctx context.Context, fio FormIO, title, description string, 
 
 // AskOptions asks everything except the data directory. The current values of o
 // are the defaults. Empty passwords mean "generate", see FillPasswords.
-func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
+func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 	fio = fio.form()
-	webPort, mongoPort := strconv.Itoa(o.WebPort), strconv.Itoa(o.Mongo.Port)
+	mongoPort := strconv.Itoa(o.Mongo.Port)
 	if o.Mongo.Port == 0 {
 		mongoPort = "27017"
 	}
+	web := newWebAnswers(*o)
+	usersExist := o.TakeOver
 	extra := strings.Join(o.User.ExtraEmails, ", ")
 	storedUser, storedPassword := o.Mongo.User, o.Mongo.Password
 
@@ -350,6 +352,9 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 		if current.Mongo.Mode == MongoExternal {
 			current.Mongo.Port, _ = ParsePort(mongoPort)
 		}
+		if o.TakeOver {
+			current.setUserExists(usersExist)
+		}
 		return current.needsUser()
 	}
 
@@ -357,6 +362,7 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 	userPassword.hidden = func() bool { return !needsUser() }
 	certificateFiles := certificateSection(fio, o, hostname)
 	certificateFiles.hidden = certMode(CertFiles)
+	certbot := newCertbotAnswers(o, hostname)
 
 	err := fio.run(ctx, []section{
 		{
@@ -364,13 +370,21 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 			fields: []huh.Field{
 				fio.input("Mail domain", "the part after @, for example example.com", &o.Domain, ValidateDomain),
 				fio.input("Host name of this server", "empty = mail.<domain>, needs a public DNS record", &o.Hostname, emptyOr(ValidateDomain)),
-				fio.input("HTTPS port of the web interface", "", &webPort, func(s string) error {
-					port, err := ParsePort(s)
-					if err == nil && (port == 25 || port == 587) {
-						err = errors.New("ports 25 and 587 are used by the mail server")
+			},
+		},
+		web.accessSection(fio),
+		web.directSection(fio),
+		web.serverSection(fio),
+		{
+			title: "Mail ports",
+			fields: []huh.Field{
+				fio.input("Address of this machine for the ports 25 and 587", allAddresses+" or an IP", &web.mail, func(s string) error {
+					if s == allAddresses {
+						return nil
 					}
-					return err
+					return ValidateAddress(s)
 				}),
+				yesNo("Can mail programs send through port 587?", &web.submission, func(bool) error { return nil }),
 			},
 		},
 		{
@@ -414,6 +428,13 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 			},
 		},
 		{
+			title:  "Users",
+			hidden: func() bool { return !o.TakeOver },
+			fields: []huh.Field{
+				yesNo("Does the database have its users already? They and their passwords stay as they are.", &usersExist, func(bool) error { return nil }),
+			},
+		},
+		{
 			title: "Default user",
 			fields: []huh.Field{
 				fio.input("E-mail address", "also the login name", &o.User.Email, func(s string) error {
@@ -444,27 +465,27 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 			title: "Certificate",
 			fields: []huh.Field{
 				choice(fio, "TLS certificate for mail and web", &o.Cert.Mode,
-					huh.NewOption("Let's Encrypt (public host name, port 80 reachable)", CertLetsEncrypt),
+					huh.NewOption("Let's Encrypt, with the certbot of this machine", CertLetsEncrypt),
 					huh.NewOption("My own certificate files", CertFiles),
 					huh.NewOption("Self-signed, for tests", CertSelfSigned),
-				),
+				).Validate(check(fio, func(mode CertMode) error {
+					if mode != CertLetsEncrypt {
+						return nil
+					}
+					return CheckCertbot(ctx, r)
+				})),
 			},
 		},
 		{
-			title:       "Let's Encrypt",
-			description: "Terms of service: https://letsencrypt.org/repository/",
-			hidden:      certMode(CertLetsEncrypt),
+			title:  "Let's Encrypt",
+			hidden: certMode(CertLetsEncrypt),
 			fields: []huh.Field{
-				fio.input("Contact e-mail", "for problems with the certificate", &o.Cert.Email, ValidateEmail),
-				yesNo("Do you agree to the terms of service?", &o.Cert.AgreeTOS, func(agree bool) error {
-					if !agree {
-						return errors.New("Let's Encrypt requires the agreement, go back to choose another certificate")
-					}
-					return nil
-				}),
 				yesNo("Use the staging server (untrusted test certificates)?", &o.Cert.Staging, func(bool) error { return nil }),
 			},
 		},
+		certbot.accountSection(fio),
+		certbot.proofSection(fio),
+		certbot.directorySection(fio),
 		certificateFiles,
 	})
 	if err != nil {
@@ -472,12 +493,16 @@ func AskOptions(ctx context.Context, fio FormIO, o *Options) error {
 	}
 
 	o.Hostname = hostname()
-	o.WebPort, _ = ParsePort(webPort)
+	web.apply(o)
+	certbot.apply()
 	if o.Mongo.Mode == MongoExternal {
 		o.Mongo.Port, _ = ParsePort(mongoPort)
 		if o.Mongo.Password == "" && o.Mongo.User == storedUser {
 			o.Mongo.Password = storedPassword
 		}
+	}
+	if o.TakeOver {
+		o.setUserExists(usersExist)
 	}
 	o.User.ExtraEmails = nil
 	if o.MailboxMode == MailboxMultiple {
@@ -559,7 +584,19 @@ func (o Options) Summary() string {
 	}
 	line("Data directory", "%s", o.DataDir)
 	line("Mail domain", "%s", o.Domain)
-	line("Web interface", "https://%s", o.webAddress())
+	if o.WebAddress == "" {
+		line("Web interface", "https://%s", o.webAddress())
+	} else {
+		line("Web interface", "https://%s, through a web server of this machine to https://%s", o.Hostname, hostPort{o.WebAddress, o.WebPort})
+	}
+	mail := "ports 25 and 587"
+	if o.NoSubmission {
+		mail = "port 25, mail programs can't send"
+	}
+	if o.MailAddress != "" {
+		mail += " on " + o.MailAddress
+	}
+	line("Mail server", "%s", mail)
 	if o.Mongo.Mode == MongoContainer {
 		line("MongoDB", "separate container")
 	} else {
@@ -580,7 +617,9 @@ func (o Options) Summary() string {
 	} else {
 		line("Delivery", "through mailbox files")
 	}
-	if o.needsUser() {
+	if o.User.Email == "" {
+		// a hand-written installation, it isn't known yet
+	} else if o.needsUser() {
 		line("Default user", "%s", o.User.Email)
 	} else {
 		line("Default user", "%s (exists, unchanged)", o.User.Email)
@@ -594,7 +633,15 @@ func (o Options) Summary() string {
 		if o.Cert.Staging {
 			staging = " (staging)"
 		}
-		line("Certificate", "Let's Encrypt for %s%s", o.Hostname, staging)
+		source := "new"
+		if o.Cert.Name != "" {
+			source = o.Cert.Name + " of the certbot of this machine"
+		} else if o.Cert.Webroot != "" {
+			source += ", certbot uses the web server with " + o.Cert.Webroot
+		} else {
+			source += ", certbot needs port 80"
+		}
+		line("Certificate", "Let's Encrypt for %s%s, %s", o.Hostname, staging, source)
 	case CertFiles:
 		line("Certificate", "%s", o.Cert.CertFile)
 	case CertSelfSigned:

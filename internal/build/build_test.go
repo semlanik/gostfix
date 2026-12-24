@@ -1,4 +1,4 @@
-package common
+package build
 
 import (
 	"encoding/json"

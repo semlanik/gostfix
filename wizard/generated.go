@@ -50,6 +50,9 @@ type Selection struct {
 	Kept  []string // changed by hand, they stay
 	New   []string // written next to a kept file, as NAME.new
 	Lost  []string // changed by hand but unusable now, they are only in the backup
+	// Rendered has the hashes of the planned files that aren't written, because
+	// those of a hand-written installation do the same.
+	Rendered map[string]string
 }
 
 type generatedFile struct {
@@ -113,6 +116,10 @@ func (i Inspection) Select(files []File) Selection {
 			s.Files = append(s.Files, f)
 			continue
 		}
+		if i.Adoption != nil {
+			s.adopt(i.Options, generated, f, found)
+			continue
+		}
 		change := Compare(found, f.Data, i.Options.Generated[f.Path])
 		if !i.StateOK {
 			// The answers may be other ones, so nothing that was found can stay.
@@ -148,4 +155,23 @@ func (i Inspection) Select(files []File) Selection {
 		}
 	}
 	return s
+}
+
+// adopt keeps a hand-written file if it does the same as the one of the wizard,
+// but never compose.yaml: the other files are only used with the right one.
+func (s *Selection) adopt(found Options, generated generatedFile, f File, data []byte) {
+	if bytes.Equal(data, f.Data) {
+		return
+	}
+	old, err := generated.render(found)
+	if f.Path != composeFile && err == nil && bytes.Equal(old, f.Data) && generated.check(data, f.Data) == nil {
+		s.Kept = append(s.Kept, f.Path)
+		if s.Rendered == nil {
+			s.Rendered = map[string]string{}
+		}
+		s.Rendered[f.Path] = Hash(f.Data)
+		return
+	}
+	s.Files = append(s.Files, f)
+	s.Lost = append(s.Lost, f.Path)
 }

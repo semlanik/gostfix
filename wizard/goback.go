@@ -105,6 +105,9 @@ func (o *Options) MarkUsed() {
 		}
 		marked := *r // other copies of the options share it
 		backup, err := LoadState(r.Backup)
+		if r.HandWritten() {
+			backup, err = RecoverOptions(r.Backup), nil
+		}
 		same := err == nil && o.SameDatabase(backup)
 		if err != nil || o.Migrate || o.MongoUpdate != nil || !same {
 			marked.AllData = true

@@ -14,7 +14,7 @@ RUN go install google.golang.org/protobuf/cmd/protoc-gen-go \
     && protoc --go_out=. -Icommon common/gostfix.proto \
     && protoc --go_out=. -Iservice service/service.proto \
     && mkdir -p /out \
-    && go build -ldflags "-X gostfix/common.revision=$GOSTFIX_REVISION" -o /out/ . ./gostfixmanage ./transport
+    && go build -ldflags "-X gostfix/internal/build.revision=$GOSTFIX_REVISION" -o /out/ . ./gostfixmanage ./transport
 
 FROM alpine:3.23
 

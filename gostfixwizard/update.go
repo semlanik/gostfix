@@ -21,7 +21,7 @@ func (e *installation) installedVersion(ctx context.Context, runner wizard.Runne
 	o := e.inspection.Options
 	note := ""
 	if e.imageID != "" {
-		e.build, note = wizard.InstalledBuild(ctx, runner, wizard.ImageLocal)
+		e.build, note = wizard.InstalledBuild(ctx, runner, e.image())
 	} else if o.Installed != nil {
 		e.build = *o.Installed
 	}
@@ -61,6 +61,8 @@ func (e *installation) needsMigration() bool {
 	format := e.build.DataFormat()
 	if o.Installed != nil {
 		format = min(format, o.Installed.DataFormat())
+	} else if e.inspection.Adoption != nil && e.imageID != "" {
+		// The image tells it.
 	} else if !e.inspection.StateOK {
 		format = 1 // whether the data was converted is lost, converting it again is harmless
 	}
@@ -80,6 +82,14 @@ func (e *installation) selectFiles(o *wizard.Options, files []wizard.File) []wiz
 		e.files = i.Select(files)
 	}
 	o.Generated = wizard.Recorded(wizard.Recorded(i.Options.Generated, i.Matching(files)), e.files.Files)
+	for path, hash := range e.files.Rendered {
+		o.Generated[path] = hash
+	}
+	if e.action == wizard.ActionTakeOver {
+		// First, so that an interrupted run can be repeated: until compose.yaml is
+		// replaced this is still a hand-written installation.
+		e.files.Files = append(i.Adoption.OverrideFile(), e.files.Files...)
+	}
 	return e.files.Files
 }
 
@@ -153,7 +163,9 @@ func confirmed(ok bool, err error) error {
 func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, compose []string, o *wizard.Options, files []wizard.File) error {
 	out := fio.Out
 	var err error
-	if !e.inspection.Broken(wizard.ComposeFile) { // else it is replaced, so its image doesn't count
+	if e.action == wizard.ActionTakeOver {
+		err = wizard.CheckComposeFiles(ctx, runner, compose, o.DataDir, files)
+	} else if !e.inspection.Broken(wizard.ComposeFile) { // else it is replaced, so its image doesn't count
 		err = wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, o.DataDir))
 	}
 	newID := ""
@@ -161,6 +173,13 @@ func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wiz
 		newID, err = buildNew(ctx, runner, *o, e.source, out)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return wizard.ErrAborted
+		}
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
+	if files, err = obtain(ctx, runner, out, o, files, e.containers); err != nil {
+		discard(ctx, runner, wizard.ImageNew)
 		if ctx.Err() != nil {
 			return wizard.ErrAborted
 		}
@@ -181,6 +200,9 @@ func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wiz
 // replace installs what was built. o always has the recovery point afterwards.
 func (e *installation) replace(ctx context.Context, runner wizard.Runner, compose []string, o *wizard.Options, files []wizard.File, newID string, out io.Writer) error {
 	found := e.inspection.Options
+	if e.action == wizard.ActionTakeOver {
+		found = *o // what was found isn't complete, nothing can be installed with it
+	}
 	found.BeginAttempt(wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup})
 	o.Attempt, o.Previous = found.Attempt, found.Previous
 	if err := wizard.SaveState(o.DataDir, found); err != nil {
@@ -199,7 +221,15 @@ func (e *installation) replace(ctx context.Context, runner wizard.Runner, compos
 	}
 	discard(ctx, runner, wizard.ImageNew)
 
+	if e.action == wizard.ActionTakeOver {
+		if err := wizard.RemoveProject(ctx, runner, out, compose, o.DataDir, e.inspection.Adoption.Project); err != nil {
+			return err
+		}
+	}
 	if err := writeFiles(o.DataDir, files); err != nil {
+		return err
+	}
+	if err := setHook(*o); err != nil {
 		return err
 	}
 	// The state has to fit to the files, whatever happens next.
@@ -395,7 +425,11 @@ func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []str
 		return err
 	}
 
-	if err := b.restore(ctx, runner, compose, out); err != nil {
+	err = b.removeProject(ctx, runner, compose, out)
+	if err == nil {
+		err = b.restore(ctx, runner, compose, out)
+	}
+	if err != nil {
 		// Nothing may run on data that is incomplete or doesn't fit.
 		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -411,6 +445,14 @@ func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []str
 	return nil
 }
 
+// removeProject makes room for the networks of a hand-written installation.
+func (b *goingBack) removeProject(ctx context.Context, runner wizard.Runner, compose []string, out io.Writer) error {
+	if !b.recovery.HandWritten() {
+		return nil
+	}
+	return wizard.RemoveProject(ctx, runner, out, compose, b.present.DataDir, wizard.ProjectName)
+}
+
 // states returns the state of the restored installation, and the one until it
 // runs: with that the next run of the wizard can repeat going back.
 func (b *goingBack) states() (state, unfinished wizard.Options) {
@@ -418,6 +460,9 @@ func (b *goingBack) states() (state, unfinished wizard.Options) {
 	old.DataDir = b.present.DataDir
 	state = b.present.RestoredState(old, b.attempt)
 	unfinished = state
+	if b.recovery.HandWritten() {
+		unfinished = b.present // the answers of the backup aren't complete
+	}
 	recovery := b.recovery
 	recovery.GoingBack = recovery.Mongo != "" // db/ is of another version then
 	unfinished.Attempt = &recovery
@@ -457,6 +502,7 @@ func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose [
 			return err
 		}
 	}
+	restoreCertificate(certificateOf(r, dir), out)
 
 	// Only images with a format have the command.
 	checkBefore, checkAfter := false, false
@@ -484,7 +530,11 @@ func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose [
 	}
 	// Not a failure: the installation of before may have run another image too.
 	b.other = wizard.NoteUnknown(out, wizard.VerifyRunning(ctx, runner, dir, r.ImageID)) != nil
-	if err := wizard.SaveState(dir, state); err != nil {
+	if r.HandWritten() {
+		if err := wizard.ForgetState(dir); err != nil {
+			return err
+		}
+	} else if err := wizard.SaveState(dir, state); err != nil {
 		return err
 	}
 	discard(ctx, runner, wizard.ImageAttempt)
@@ -523,11 +573,14 @@ func (e *installation) goBack(ctx context.Context, fio wizard.FormIO, runner wiz
 	if err := b.possible(); err != nil {
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
+	if err := wizard.CheckHook(certificateOf(*recovery, o.DataDir), o.Cert.Name != ""); err != nil {
+		return fmt.Errorf("%w\nNothing was changed", err)
+	}
 	compose, err := wizard.DetectCompose(ctx, runner)
 	if err != nil {
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
-	if err := wizard.CheckComposeImage(ctx, runner, compose, o.DataDir); errors.Is(err, wizard.ErrOtherImage) {
+	if err := wizard.CheckComposeImage(ctx, runner, compose, o.DataDir); e.inspection.Adoption == nil && errors.Is(err, wizard.ErrOtherImage) {
 		b.warning = err.Error()
 	}
 	if err := b.confirm(ctx, fio, "Go back to "+recovery.Name()+"?", false); err != nil {

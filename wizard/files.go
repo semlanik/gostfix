@@ -54,8 +54,12 @@ func InspectDataDir(dir string) (DirState, error) {
 	return DirForeign, nil
 }
 
-// generated recognizes an installation that lost its state file.
+// generated recognizes an installation that lost its state file, or that was
+// written by hand.
 func generated(dir string) bool {
+	if a, err := FindAdoption(dir); err == nil && a != nil {
+		return true
+	}
 	if data, err := os.ReadFile(filepath.Join(dir, composeFile)); err == nil {
 		if compose, err := readCompose(data); err == nil && compose.Services[serviceGostfix].Image == imageTag {
 			return true
@@ -105,6 +109,15 @@ func SaveState(dir string, o Options) error {
 		return err
 	}
 	return WriteFiles(dir, []File{file})
+}
+
+// ForgetState leaves an installation without the answers of the wizard, as it
+// was before the wizard took it over.
+func ForgetState(dir string) error {
+	if err := os.Remove(filepath.Join(dir, stateFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func stateOf(o Options) (File, error) {
@@ -216,7 +229,7 @@ func planCertificate(o Options, now time.Time) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []File{{Path: certFile, Data: cert, Mode: 0644}, {Path: keyFile, Data: key, Mode: 0600}}, nil
+	return certificateFiles(cert, key), nil
 }
 
 // WriteFiles creates the data directory and replaces the files in it. It never
@@ -240,7 +253,7 @@ func WriteFiles(dir string, files []File) error {
 	}
 
 	// Docker would create missing directories as root.
-	mounted := []string{"mail", "queue", "db", "letsencrypt"}
+	mounted := []string{"mail", "queue", "db"}
 	written := []string{"certs"}
 	for _, f := range files {
 		written = append(written, filepath.Dir(filepath.FromSlash(f.Path)))

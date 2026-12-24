@@ -23,7 +23,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
-package common
+package build
 
 const (
 	Version = "0.1.0 alpha"

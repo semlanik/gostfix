@@ -8,13 +8,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 )
 
 const (
@@ -24,17 +25,17 @@ const (
 )
 
 // Build identifies a gostfix.
-type Build = common.Build
+type Build = build.Build
 
 // SourceBuild describes what would be built from sourceDir.
 func SourceBuild(ctx context.Context, r Runner, sourceDir string) (Build, error) {
-	version, format, err := parseVersion(filepath.Join(sourceDir, "common", "version.go"))
+	version, format, err := parseVersion(filepath.Join(sourceDir, "internal", "build", "version.go"))
 	if err != nil {
 		return Build{}, err
 	}
 
 	var out bytes.Buffer
-	err = r.Run(ctx, nil, &out, "git", "-C", sourceDir, "rev-parse", "--short=12", "HEAD")
+	err = git(ctx, r, &out, sourceDir, "rev-parse", "--short=12", "HEAD")
 	revision := ""
 	if err == nil {
 		revision = strings.TrimSpace(out.String())
@@ -42,9 +43,13 @@ func SourceBuild(ctx context.Context, r Runner, sourceDir string) (Build, error)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Build{}, ctxErr
 	}
+	if err != nil && exists(filepath.Join(sourceDir, ".git")) {
+		// Without the commit later updates couldn't tell what is installed.
+		return Build{}, fmt.Errorf("git can't tell the commit of %s: %w: %s", sourceDir, err, strings.TrimSpace(out.String()))
+	}
 
 	out.Reset()
-	err = r.Run(ctx, nil, &out, "git", "-C", sourceDir, "status", "--porcelain", "-z", "--untracked-files=all")
+	err = git(ctx, r, &out, sourceDir, "status", "--porcelain", "-z", "--untracked-files=all")
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Build{}, ctxErr
 	}
@@ -53,6 +58,19 @@ func SourceBuild(ctx context.Context, r Runner, sourceDir string) (Build, error)
 	}
 
 	return Build{Version: version, Revision: revision, Format: format}, nil
+}
+
+// git reads the source. It may belong to another user than the one of the
+// wizard, git refuses that without the setting.
+func git(ctx context.Context, r Runner, out io.Writer, sourceDir string, args ...string) error {
+	safe, err := filepath.Abs(sourceDir)
+	if err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(safe); err == nil {
+		safe = real
+	}
+	return r.Run(ctx, nil, out, "git", append([]string{"-c", "safe.directory=" + safe, "-C", sourceDir}, args...)...)
 }
 
 // changesProgram tells whether something in the output of "git status -z" gets
@@ -148,7 +166,7 @@ func UntagImage(ctx context.Context, r Runner, tag string) error {
 	return nil
 }
 
-// parseVersion reads the constants of common/version.go.
+// parseVersion reads the constants of internal/build/version.go.
 func parseVersion(path string) (version string, format int, err error) {
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {

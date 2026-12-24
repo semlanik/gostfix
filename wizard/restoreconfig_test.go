@@ -85,6 +85,30 @@ func TestRestoreConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("hand-written installation", func(t *testing.T) {
+		backup, dir := t.TempDir(), t.TempDir()
+		writeRestoreFile(t, filepath.Join(backup, composeFile), "compose", 0o644)
+		path := filepath.Join(dir, overrideFile)
+		writeRestoreFile(t, path, "moved", 0o644)
+		restoreMust(t, RestoreConfig(backup, dir))
+		if exists(path) {
+			t.Error("the settings that were moved are there twice")
+		}
+		writeRestoreFile(t, filepath.Join(backup, overrideFile), "own", 0o644)
+		restoreMust(t, RestoreConfig(backup, dir))
+		requireRestoreFile(t, path, "own", 0o644)
+	})
+
+	t.Run("override of the user stays", func(t *testing.T) {
+		backup, dir := t.TempDir(), t.TempDir()
+		writeRestoreFile(t, filepath.Join(backup, composeFile), "compose", 0o644)
+		writeRestoreFile(t, filepath.Join(backup, stateFile), "{}", 0o600)
+		path := filepath.Join(dir, overrideFile)
+		writeRestoreFile(t, path, "own", 0o644)
+		restoreMust(t, RestoreConfig(backup, dir))
+		requireRestoreFile(t, path, "own", 0o644)
+	})
+
 	t.Run("files absent from backup are removed", func(t *testing.T) {
 		backup, dir := t.TempDir(), t.TempDir()
 		writeRestoreFile(t, filepath.Join(backup, "config", "keep"), "keep", 0o644)

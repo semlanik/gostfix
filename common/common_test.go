@@ -31,9 +31,6 @@ func TestConstants(t *testing.T) {
 	if Inbox != "Inbox" || Sent != "Sent" || Trash != "Trash" || Spam != "Spam" {
 		t.Errorf("unexpected folder constants: %q %q %q %q", Inbox, Sent, Trash, Spam)
 	}
-	if Version == "" {
-		t.Error("Version should not be empty")
-	}
 }
 
 func TestProtobufRoundTrip(t *testing.T) {

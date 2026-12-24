@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gostfix/common"
+	"gostfix/internal/build"
 )
 
 // ownSource is what this wizard was built from.
@@ -74,7 +74,7 @@ func CheckSource(sourceDir string) error {
 		}
 	}
 
-	versionPath := filepath.Join(sourceDir, "common", "version.go")
+	versionPath := filepath.Join(sourceDir, "internal", "build", "version.go")
 	version, format, err := parseVersion(versionPath)
 	if err != nil {
 		var pathErr *os.PathError
@@ -86,10 +86,10 @@ func CheckSource(sourceDir string) error {
 		}
 		return checkSourceError(sourceDir, fmt.Sprintf("%s: %v", versionPath, err))
 	}
-	if version != common.Version || format != common.DataFormat {
+	if version != build.Version || format != build.DataFormat {
 		return checkSourceError(sourceDir, fmt.Sprintf(
 			"version %q and data format %d (want %q and %d)",
-			version, format, common.Version, common.DataFormat,
+			version, format, build.Version, build.DataFormat,
 		))
 	}
 	return nil
