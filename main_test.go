@@ -10,7 +10,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -145,6 +149,59 @@ func TestServicesStopTogether(t *testing.T) {
 	NewGostfixEngineWithServices(services...).RunUntil(stop)
 	if took := time.Since(began); took > 900*time.Millisecond {
 		t.Errorf("the end took %v", took)
+	}
+}
+
+// Building an index can take long, neither start nor stop may wait for it.
+func TestBackgroundWork(t *testing.T) {
+	svc := newFakeService("a", "")
+	engine := NewGostfixEngineWithServices(svc)
+	cancelled, release, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	engine.background = func(ctx context.Context) {
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+	}
+	go func() {
+		engine.RunUntil(stop)
+		close(done)
+	}()
+	wait := func(what string, c <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("not %s", what)
+		}
+	}
+	wait("started", svc.started)
+	close(stop)
+	wait("cancelled", cancelled)
+	select {
+	case <-done:
+		t.Error("the engine didn't wait for the end of the work")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	wait("stopped", done)
+}
+
+func TestEnsureIndexesLog(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	fail := func(context.Context) error { return errors.New("no index") }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ensureIndexes(ctx, fail)
+	if !strings.Contains(out.String(), "no index") {
+		t.Errorf("log = %q", out.String())
+	}
+	out.Reset()
+	cancel()
+	ensureIndexes(ctx, fail)
+	if out.Len() != 0 {
+		t.Errorf("a normal stop is logged: %q", out.String())
 	}
 }
 

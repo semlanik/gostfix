@@ -114,6 +114,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
 			// addEmail: UpdateOne emailsCollection
 			mtest.CreateSuccessResponse(),
+			// index of the mails
+			mtest.CreateSuccessResponse(),
 		)
 
 		if err := s.AddUser("alice@example.com", "secret", "Alice"); err != nil {
@@ -194,6 +196,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
 			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(), // index of the mails
 		)
 		if err := s.AddUser("alice@example.com", "secret123", ""); err != nil {
 			mt.Errorf("AddUser must still create the main email: %v", err)

@@ -27,6 +27,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -58,6 +59,8 @@ type GostfixEngine struct {
 	services []service.NanoService
 	stats    []*service.NanoServiceStats
 	cleanup  func()
+	// background runs beside the services, which don't wait for it.
+	background func(ctx context.Context)
 }
 
 // NewGostfixEngineWithServices creates an engine managing the supplied NanoServices.
@@ -129,7 +132,7 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 
 	saslService := sasl.NewSaslServerWithAuth(authenticator, "127.0.0.1:"+cfg.SASLPort)
 
-	e := &GostfixEngine{}
+	e := &GostfixEngine{background: func(ctx context.Context) { ensureIndexes(ctx, storage.EnsureIndexes) }}
 	if vm != nil {
 		e.cleanup = func() { _ = vm.Close() }
 	}
@@ -163,6 +166,14 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		}
 	}
 	return e, nil
+}
+
+// ensureIndexes only reports an error: everything works without the indexes, and
+// the next start creates what is missing.
+func ensureIndexes(ctx context.Context, ensure func(context.Context) error) {
+	if err := ensure(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("Mail lists will be slow: %v", err)
+	}
 }
 
 // newReceivers returns everything that takes mail from postfix.
@@ -220,10 +231,17 @@ func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
 		}(i, s)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if e.background != nil {
+		wg.Go(func() { e.background(ctx) })
+	}
+
 	log.Printf("Server is running successfully")
 	<-stopCh
 
 	log.Printf("Server is stopping")
+	cancel()
 	// At once: some wait a few seconds for what is running.
 	for _, s := range e.services {
 		wg.Go(s.Stop)

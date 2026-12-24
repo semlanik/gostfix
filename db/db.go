@@ -208,6 +208,11 @@ func (s *Storage) AddUser(user, password, fullName string) error {
 		return err
 	}
 
+	// The user works without the index, and the next start creates it.
+	if err = s.ensureMailIndex(context.Background(), qualifiedMailCollection(user)); err != nil {
+		log.Printf("The mail list of a new user will be slow: %v", err)
+	}
+
 	return nil
 }
 
@@ -426,23 +431,23 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 	return err
 }
 
+// folderFilter selects the mails of a folder. MongoDB has to be able to decide it
+// with mailIndex alone: with $exists it may read every mail of the folder.
+func folderFilter(email, folder string) bson.M {
+	if folder == common.Trash {
+		return bson.M{"email": email, "$or": bson.A{
+			bson.M{"trash": true},
+			bson.M{"folder": folder}, // Legacy for old databases
+		}}
+	}
+	// Mails of old databases have no trash.
+	return bson.M{"email": email, "folder": folder, "trash": bson.M{"$ne": true}}
+}
+
 func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	matchFilter := bson.M{"email": email}
-	if folder == common.Trash {
-		matchFilter["$or"] = bson.A{
-			bson.M{"trash": true},
-			bson.M{"folder": folder}, // Legacy for old databases
-		}
-	} else {
-		matchFilter["folder"] = folder
-		matchFilter["$or"] = bson.A{
-			bson.M{"trash": false},
-			bson.M{"trash": bson.M{"$exists": false}}, // Legacy for old databases
-		}
-	}
-
+	matchFilter := folderFilter(email, folder)
 	request := bson.A{
 		bson.M{"$match": matchFilter},
 		bson.M{"$sort": bson.M{"mail.header.date": -1}},
@@ -456,6 +461,9 @@ func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) (
 		request = append(request, bson.M{"$limit": frame.Limit})
 	}
 
+	// The list doesn't show the texts, but they are nearly all of the data.
+	request = append(request, bson.M{"$project": bson.D{{Key: "mail.body.plaintext", Value: 0}, {Key: "mail.body.richtext", Value: 0}}})
+
 	cur, err := mailsCollection.Aggregate(context.Background(), request)
 	if err != nil {
 		log.Println(err.Error())
@@ -465,7 +473,7 @@ func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) (
 
 	var headers []*common.MailMetadata
 	for cur.Next(context.Background()) {
-		result := &common.MailMetadata{}
+		result := &common.MailMetadata{Mail: common.NewMail()}
 		if err := cur.Decode(result); err != nil {
 			log.Printf("Unable to read database mail record: %s", err)
 			continue
@@ -493,20 +501,7 @@ func (s *Storage) emailStats(ctx context.Context, user, email, folder string) (*
 
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	matchFilter := bson.M{"email": email}
-	if folder == common.Trash {
-		matchFilter["$or"] = bson.A{
-			bson.M{"trash": true},
-			bson.M{"folder": folder}, // Legacy for old databases
-		}
-	} else {
-		matchFilter["folder"] = folder
-		matchFilter["$or"] = bson.A{
-			bson.M{"trash": false},
-			bson.M{"trash": bson.M{"$exists": false}}, // Legacy for old databases
-		}
-	}
-
+	matchFilter := folderFilter(email, folder)
 	cur, err := mailsCollection.Aggregate(ctx, bson.A{bson.M{"$match": matchFilter}, bson.M{"$count": "total"}})
 	if err != nil {
 		return stat, err
@@ -590,14 +585,18 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 }
 
 func (s *Storage) GetUsers() ([]string, error) {
-	cur, err := s.usersCollection.Find(context.Background(), bson.M{})
+	return s.getUsers(context.Background())
+}
+
+func (s *Storage) getUsers(ctx context.Context) ([]string, error) {
+	cur, err := s.usersCollection.Find(ctx, bson.M{})
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(context.Background())
+	defer cur.Close(context.WithoutCancel(ctx))
 
 	var users []string
-	for cur.Next(context.Background()) {
+	for cur.Next(ctx) {
 		var result struct {
 			User string `bson:"user"`
 		}
