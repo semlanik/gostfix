@@ -1,9 +1,11 @@
 package wizard
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,21 +25,21 @@ func hookOptions(t *testing.T) Options {
 	return o
 }
 
-func runHook(t *testing.T, name string) error {
+func runHook(t *testing.T, dataDir, name string) error {
 	t.Helper()
-	cmd := exec.Command(hookPath())
+	cmd := exec.Command(hookPath(dataDir))
 	cmd.Env = append(os.Environ(), "RENEWED_LINEAGE="+filepath.Join(LetsEncryptDir, "live", name))
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)
 	return err
 }
 
-func foreignHook(t *testing.T) {
+func foreignHook(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(hookPath()), 0755); err != nil {
+	if err := os.MkdirAll(hookDir(), 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, hookPath(), "#!/bin/sh\n")
+	writeTestFile(t, path, "#!/bin/sh\n")
 }
 
 func TestHookCopies(t *testing.T) {
@@ -47,7 +49,7 @@ func TestHookCopies(t *testing.T) {
 	}
 	for range 2 { // the second time the files are replaced
 		issue(t, hookHost, hookHost, realIssuer, testClock())
-		if err := runHook(t, hookHost); err != nil {
+		if err := runHook(t, o.DataDir, hookHost); err != nil {
 			t.Fatal(err)
 		}
 		for file, mode := range map[string]os.FileMode{keyFile: 0600, certFile: 0644} {
@@ -72,7 +74,7 @@ func TestHookIgnoresOtherCertificates(t *testing.T) {
 	if err := InstallHook(o); err != nil {
 		t.Fatal(err)
 	}
-	if err := runHook(t, "other.example.com"); err != nil {
+	if err := runHook(t, o.DataDir, "other.example.com"); err != nil {
 		t.Error(err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(o.DataDir, "certs")); len(entries) != 0 {
@@ -88,7 +90,7 @@ func TestHookFailsWithoutDataDirectory(t *testing.T) {
 	if err := os.RemoveAll(o.DataDir); err != nil {
 		t.Fatal(err)
 	}
-	if runHook(t, hookHost) == nil {
+	if runHook(t, o.DataDir, hookHost) == nil {
 		t.Error("certbot doesn't notice that nothing was copied")
 	}
 }
@@ -103,13 +105,13 @@ func TestHookOfAndRemove(t *testing.T) {
 	}
 	remove := func(dir string, stays bool) {
 		t.Helper()
-		if err := RemoveHook(dir); err != nil || exists(hookPath()) != stays {
-			t.Errorf("exists = %v, %v", exists(hookPath()), err)
+		if err := RemoveHook(dir); err != nil || exists(hookPath(o.DataDir)) != stays {
+			t.Errorf("exists = %v, %v", exists(hookPath(o.DataDir)), err)
 		}
 	}
 	check(o.DataDir, "")
 	remove(o.DataDir, false)
-	foreignHook(t)
+	foreignHook(t, hookPath(o.DataDir))
 	check(o.DataDir, "")
 	remove(o.DataDir, true)
 	if err := InstallHook(o); err != nil {
@@ -134,7 +136,7 @@ func TestCheckHook(t *testing.T) {
 	}
 	check("no hook", o, false)
 	check("no hook, not needed", without, false)
-	foreignHook(t)
+	foreignHook(t, hookPath(o.DataDir))
 	check("foreign", o, true)
 	check("foreign, not needed", without, false)
 	if err := InstallHook(o); err != nil {
@@ -146,7 +148,7 @@ func TestCheckHook(t *testing.T) {
 	if os.Getuid() == 0 {
 		return // root may write everywhere
 	}
-	dir := filepath.Dir(hookPath())
+	dir := hookDir()
 	defer os.Chmod(dir, 0755)
 	if err := os.Chmod(dir, 0555); err != nil {
 		t.Fatal(err)
@@ -163,4 +165,160 @@ func TestCheckHook(t *testing.T) {
 	}
 	hooked = true
 	check("unknown, but there should be one", without, true)
+}
+
+// Two installations, and the hook of an older wizard.
+func TestHooksOfSeveralInstallations(t *testing.T) {
+	o := hookOptions(t)
+	other := o
+	other.DataDir, other.Cert.Name = t.TempDir(), "other.example.com"
+	if err := os.Mkdir(filepath.Join(other.DataDir, "certs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []Options{o, other} {
+		if err := InstallHook(installed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(want, wantOther string) {
+		t.Helper()
+		name, err := HookOf(o.DataDir)
+		otherName, otherErr := HookOf(other.DataDir)
+		if name != want || otherName != wantOther || err != nil || otherErr != nil {
+			t.Errorf("hooks %q, %v and %q, %v", name, err, otherName, otherErr)
+		}
+	}
+	names(hookHost, "other.example.com")
+	if err := RemoveHook(o.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	names("", "other.example.com")
+
+	old := strings.ReplaceAll(string(RenderHook(o)), "mktemp", "echo")
+	writeTestFile(t, oldHookPath(), old)
+	names(hookHost, "other.example.com")
+	if err := InstallHook(other); err != nil || !exists(oldHookPath()) {
+		t.Errorf("the old hook belongs to the first one: %v", err)
+	}
+	if err := InstallHook(o); err != nil || exists(oldHookPath()) {
+		t.Errorf("the old hook stays: %v", err)
+	}
+	names(hookHost, "other.example.com")
+	writeTestFile(t, oldHookPath(), old)
+	if err := RemoveHook(o.DataDir); err != nil || exists(oldHookPath()) || exists(hookPath(o.DataDir)) {
+		t.Errorf("a hook stays: %v", err)
+	}
+}
+
+// Somebody else puts a link in the place of a directory after the installation.
+func TestHookRefusesOtherDirectories(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, dir, target string){
+		"certs is a link": func(t *testing.T, dir, target string) {
+			if err := errors.Join(os.Remove(filepath.Join(dir, "certs")), os.Symlink(target, filepath.Join(dir, "certs"))); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"certs is a link to nowhere": func(t *testing.T, dir, target string) {
+			if err := errors.Join(os.Remove(filepath.Join(dir, "certs")), os.Symlink(filepath.Join(target, "none"), filepath.Join(dir, "certs"))); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the data directory is a link": func(t *testing.T, dir, target string) {
+			if err := errors.Join(os.Mkdir(filepath.Join(target, "certs"), 0700), os.RemoveAll(dir), os.Symlink(target, dir)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"others may write": func(t *testing.T, dir, _ string) {
+			if err := os.Chmod(filepath.Join(dir, "certs"), 0777); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := hookOptions(t)
+			if err := InstallHook(o); err != nil {
+				t.Fatal(err)
+			}
+			issue(t, hookHost, hookHost, realIssuer, testClock())
+			target := t.TempDir()
+			change(t, o.DataDir, target)
+			if runHook(t, o.DataDir, hookHost) == nil {
+				t.Error("the hook copied the key")
+			}
+			for _, dir := range []string{target, filepath.Join(target, "certs"), filepath.Join(o.DataDir, "certs")} {
+				if files, _ := filepath.Glob(filepath.Join(dir, "*.pem")); len(files) > 0 {
+					t.Errorf("written: %q", files)
+				}
+			}
+		})
+	}
+}
+
+// A data directory may be a link on purpose.
+func TestHookWithLinkedDataDirectory(t *testing.T) {
+	o := hookOptions(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(o.DataDir, link); err != nil {
+		t.Fatal(err)
+	}
+	o.DataDir = link
+	issue(t, hookHost, hookHost, realIssuer, testClock())
+	if err := errors.Join(CheckHook(o, false), InstallHook(o), runHook(t, o.DataDir, hookHost)); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(link, keyFile)) {
+		t.Error("nothing was copied")
+	}
+}
+
+func TestCheckHookNeedsSafeDirectory(t *testing.T) {
+	o := hookOptions(t)
+	without := o
+	without.Cert = CertOptions{Mode: CertSelfSigned}
+	for _, dir := range []string{filepath.Join(o.DataDir, "certs"), o.DataDir} {
+		if err := os.Chmod(dir, 0770); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckHook(o, false); err == nil || !strings.Contains(err.Error(), "chown") {
+			t.Errorf("%s: %v", dir, err)
+		}
+		if err := CheckHook(without, false); err != nil {
+			t.Errorf("without certbot: %v", err)
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckHook(o, false); err != nil {
+		t.Error(err)
+	}
+	o.DataDir = filepath.Join(o.DataDir, "new")
+	if err := CheckHook(o, false); err != nil {
+		t.Errorf("a new directory: %v", err)
+	}
+}
+
+// Whoever owned the directory before may have left a link in it.
+func TestCheckHookRefusesLinks(t *testing.T) {
+	for name, target := range map[string]string{"another directory": t.TempDir(), "nowhere": filepath.Join(t.TempDir(), "none")} {
+		o := hookOptions(t)
+		certs := filepath.Join(o.DataDir, "certs")
+		if err := errors.Join(os.Remove(certs), os.Symlink(target, certs)); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckHook(o, false); err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Errorf("certs links to %s: %v", name, err)
+		}
+		if strings.Contains(string(RenderHook(o)), target) {
+			t.Errorf("the hook writes to %s", target)
+		}
+	}
+	o := hookOptions(t)
+	o.DataDir = filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(o.DataDir+"-none", o.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHook(o, false); err == nil {
+		t.Error("a data directory that is a link to nowhere is accepted")
+	}
 }

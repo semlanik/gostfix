@@ -32,6 +32,9 @@ func (e *installation) updateMongo(ctx context.Context, fio wizard.FormIO, runne
 	if err == nil {
 		err = wizard.NoteUnknown(out, wizard.CheckComposeImage(ctx, runner, compose, o.DataDir))
 	}
+	if err == nil {
+		err = wizard.NoteUnknown(out, wizard.CheckMongoImage(ctx, runner, compose, o.DataDir))
+	}
 	if err != nil {
 		return unchanged(err)
 	}
@@ -69,7 +72,9 @@ func (e *installation) updateMongo(ctx context.Context, fio wizard.FormIO, runne
 	if finish {
 		err = wizard.StopContainers(ctx, runner, out, o.DataDir, e.containers)
 	} else {
-		o.BeginAttempt(wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup, AllData: true, Mongo: from})
+		r := e.recovery()
+		r.AllData, r.Mongo = true, from
+		o.BeginAttempt(r)
 		o.MongoUpdate = &wizard.MongoUpdate{}
 		o.MarkUsed()
 		err = wizard.SaveState(o.DataDir, o)
@@ -201,7 +206,7 @@ func compareMongo(o wizard.Options, status wizard.MongoStatus) error {
 	if err != nil {
 		return err
 	}
-	if tag := wizard.MongoTag(data); !wizard.SameMajor(tag, status.Version) {
+	if tag := wizard.MongoTag(data); !wizard.RunsTag(tag, status.Version) {
 		return fmt.Errorf("MongoDB %s runs instead of %s", status.Version, tag)
 	}
 	var lost []error

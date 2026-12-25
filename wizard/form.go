@@ -323,9 +323,12 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 		mongoPort = "27017"
 	}
 	web := newWebAnswers(*o)
-	usersExist := o.TakeOver
+	// An external database is another one than the container has, so each has its
+	// own answer. The wrong one would replace a password.
+	usersInContainer, usersInExternal := true, o.TakeOver
 	extra := strings.Join(o.User.ExtraEmails, ", ")
-	storedUser, storedPassword := o.Mongo.User, o.Mongo.Password
+	stored := o.Mongo
+	o.Mongo.Password = "" // of a server that may not be the one of the answers
 
 	validPort := func(s string) error {
 		_, err := ParsePort(s)
@@ -347,15 +350,35 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 		return func() bool { return o.Cert.Mode != mode }
 	}
 
-	needsUser := func() bool {
+	// answered returns o with the database of the answers.
+	answered := func() Options {
 		current := *o
 		if current.Mongo.Mode == MongoExternal {
 			current.Mongo.Port, _ = ParsePort(mongoPort)
 		}
-		if o.TakeOver {
-			current.setUserExists(usersExist)
+		return current
+	}
+	usersExist := func(current Options) bool {
+		if current.Mongo.Mode == MongoExternal {
+			return usersInExternal
+		}
+		return usersInContainer
+	}
+	needsUser := func() bool {
+		current := answered()
+		if current.mayHaveUsers() {
+			current.setUserExists(usersExist(current))
 		}
 		return current.needsUser()
+	}
+	usersSection := func(mode MongoMode, exist *bool) section {
+		return section{
+			title:  "Users",
+			hidden: func() bool { return o.Mongo.Mode != mode || !answered().mayHaveUsers() },
+			fields: []huh.Field{
+				yesNo("Does the database have its users already? They and their passwords stay as they are.", exist, func(bool) error { return nil }),
+			},
+		}
 	}
 
 	userPassword := userPasswordSection(fio, o)
@@ -411,7 +434,7 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 				fio.input("Address", "host name or IP", &o.Mongo.Host, ValidateMongoHost),
 				fio.input("Port", "", &mongoPort, validPort),
 				fio.input("User", "empty = no authentication", &o.Mongo.User, ValidateSecretLine),
-				fio.password("Password", "empty = keep the stored one, if any", &o.Mongo.Password, ValidateSecretLine),
+				fio.password("Password", "empty = keep the stored one, if server and user are the same", &o.Mongo.Password, ValidateSecretLine),
 			},
 		},
 		{
@@ -431,13 +454,8 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 				),
 			},
 		},
-		{
-			title:  "Users",
-			hidden: func() bool { return !o.TakeOver },
-			fields: []huh.Field{
-				yesNo("Does the database have its users already? They and their passwords stay as they are.", &usersExist, func(bool) error { return nil }),
-			},
-		},
+		usersSection(MongoContainer, &usersInContainer),
+		usersSection(MongoExternal, &usersInExternal),
 		{
 			title: "Default user",
 			fields: []huh.Field{
@@ -501,12 +519,12 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 	certbot.apply()
 	if o.Mongo.Mode == MongoExternal {
 		o.Mongo.Port, _ = ParsePort(mongoPort)
-		if o.Mongo.Password == "" && o.Mongo.User == storedUser {
-			o.Mongo.Password = storedPassword
+		if o.Mongo.Password == "" && stored.Mode == MongoExternal && o.Mongo.User == stored.User && sameServer(o.database(), Options{Mongo: stored}.database()) {
+			o.Mongo.Password = stored.Password
 		}
 	}
-	if o.TakeOver {
-		o.setUserExists(usersExist)
+	if o.mayHaveUsers() {
+		o.setUserExists(usersExist(*o))
 	}
 	o.User.ExtraEmails = nil
 	if o.MailboxMode == MailboxMultiple {

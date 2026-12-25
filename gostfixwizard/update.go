@@ -203,7 +203,7 @@ func (e *installation) replace(ctx context.Context, runner wizard.Runner, compos
 	if e.action == wizard.ActionTakeOver {
 		found = *o // what was found isn't complete, nothing can be installed with it
 	}
-	found.BeginAttempt(wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup})
+	found.BeginAttempt(e.recovery())
 	o.Attempt, o.Previous = found.Attempt, found.Previous
 	if err := wizard.SaveState(o.DataDir, found); err != nil {
 		return err
@@ -520,6 +520,11 @@ func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose [
 	if err := wizard.TagImage(ctx, runner, r.ImageID, wizard.ImageLocal); err != nil {
 		return err
 	}
+	if r.Image != "" {
+		if err := wizard.TagImage(ctx, runner, r.ImageID, r.Image); err != nil {
+			return err
+		}
+	}
 	if checkAfter {
 		if err := wizard.CheckData(ctx, runner, compose, state, 0, out); err != nil {
 			return err
@@ -563,6 +568,21 @@ func checkerImage(ctx context.Context, runner wizard.Runner, old string) error {
 		return fmt.Errorf("the image %s, which checks the format of the database, is gone. Update gostfix first, then go back again", wizard.ImageCheck)
 	}
 	return wizard.TagImage(ctx, runner, checker, wizard.ImageLocal)
+}
+
+// recovery is the way back to the present installation.
+func (e *installation) recovery() wizard.Recovery {
+	a := e.inspection.Adoption
+	r := wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup, Origin: wizard.OriginWizard}
+	if a == nil {
+		return r
+	}
+	r.Origin = wizard.OriginHand
+	// A name with a digest can't be given to an image, and always means the same one.
+	if !strings.Contains(a.Image, "@") && a.Image != wizard.ImageLocal {
+		r.Image = a.Image
+	}
+	return r
 }
 
 // goBack is the choice in the menu.

@@ -29,22 +29,28 @@ func TestMongoTag(t *testing.T) {
 	}
 }
 
-func TestSameMajor(t *testing.T) {
-	tests := []struct {
-		name string
-		a, b string
-		want bool
+func TestRunsTag(t *testing.T) {
+	for _, tt := range []struct {
+		tag, version string
+		want         bool
 	}{
-		{name: "same major", a: "8", b: "8.0.4-noble", want: true},
-		{name: "different major", a: "8", b: "80", want: false},
-		{name: "unknown", a: "latest", b: "latest", want: false},
-		{name: "empty", a: "", b: "8", want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := SameMajor(tt.a, tt.b); got != tt.want {
-				t.Errorf("SameMajor(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
-			}
-		})
+		{"8", "8.0.4", true},
+		{"8", "8.2.1", true},
+		{"8.2", "8.2.1", true},
+		{"8.2", "8.3.0", false},
+		{"8.2", "8.20.0", false},
+		{"8.2.1", "8.2.1", true},
+		{"8.2.1", "8.2.10", false},
+		{"8.2-noble", "8.2.1", true},
+		{"8.3.0", "8.3.0-rc1", true},
+		{"8", "80.1.0", false},
+		{"8.2", "8", false},
+		{"latest", "8.2.1", false},
+		{"", "8.2.1", false},
+		{"8.2", "", false},
+	} {
+		if got := RunsTag(tt.tag, tt.version); got != tt.want {
+			t.Errorf("RunsTag(%q, %q) = %v", tt.tag, tt.version, got)
+		}
 	}
 }

@@ -25,6 +25,7 @@ var installedBuild = wizard.Build{Version: build.Version, Revision: "11111111111
 
 // fakeDocker behaves like Docker with an installation whose containers run.
 type fakeDocker struct {
+	mongoImage string // what compose starts, "": the one of the files
 	fakeRunner
 	dir     string
 	stopped bool
@@ -162,7 +163,14 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 		return f.askVersion(f.find(args[len(args)-3]), out)
 	case strings.HasSuffix(command, " config --format json"):
 		record()
-		answerConfig(out, f.composed(args))
+		mongo := ""
+		if found := mongoImage.FindAllStringSubmatch(f.composeText(args), -1); len(found) > 0 {
+			mongo = found[len(found)-1][1]
+		}
+		if f.mongoImage != "" {
+			mongo = f.mongoImage
+		}
+		answerConfig(out, f.composed(args), mongo)
 		return nil
 	case strings.Contains(command, " rev-list "):
 		record()
@@ -195,6 +203,7 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 }
 
 var (
+	mongoImage     = regexp.MustCompile(`image: "?(mongo:[\w.-]+)`)
 	composeImage   = regexp.MustCompile(`image: "?(gostfix:[\w.-]+)`)
 	composeProject = regexp.MustCompile(`(?m)^name: (\S+)`)
 )

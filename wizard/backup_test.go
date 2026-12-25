@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -222,7 +223,7 @@ func TestCopyDataArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging := filepath.Join(backup+"-incomplete", "data")
-	script := `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done; sync`
+	script := `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && cp -a "/linked/$name" "/backup/$name" || exit 1; done; sync`
 	want := []string{"run", "--rm", "--init", "--network", "none", "--entrypoint", "sh",
 		"--mount", mountArg(dir, "/source", true), "--mount", mountArg(staging, "/backup", false),
 		"--mount", mountArg(filepath.Join(root, "real-mail"), "/linked/mail", true),
@@ -333,5 +334,28 @@ func TestSwapDataWithoutExchange(t *testing.T) {
 	}
 	if left, err := UndoSwap(filepath.Join(parent, "missing", "data")); left != "" || err != nil {
 		t.Errorf("%q, %v", left, err)
+	}
+}
+
+// secrets/ may be a link: the copy must not be readable for others.
+func TestCopyScriptKeepsModeOfLinkedDirectory(t *testing.T) {
+	root := t.TempDir()
+	source, linked, backup := filepath.Join(root, "source"), filepath.Join(root, "linked"), filepath.Join(root, "backup")
+	writeTestFile(t, filepath.Join(linked, "secrets", "key"), "secret")
+	if err := errors.Join(os.Mkdir(source, 0755), os.Mkdir(backup, 0755), os.Chmod(filepath.Join(linked, "secrets"), 0700),
+		os.Symlink("../linked/secrets", filepath.Join(source, "secrets"))); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/source/", source+"/", "/linked/", linked+"/", "/backup/", backup+"/").Replace(copyScript)
+	script = strings.Replace(script, "; sync", "", 1)
+	if out, err := exec.Command("sh", "-c", script, "sh", "secrets").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	info, err := os.Lstat(filepath.Join(backup, "secrets"))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Errorf("%v, %v", info, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(backup, "secrets", "key")); string(data) != "secret" {
+		t.Errorf("key = %q", data)
 	}
 }

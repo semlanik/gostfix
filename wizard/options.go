@@ -5,6 +5,7 @@ package wizard
 import (
 	"net"
 	"strconv"
+	"strings"
 
 	"gostfix/config"
 )
@@ -172,7 +173,30 @@ func DefaultOptions() Options {
 // needsUser tells whether the deployment has to create the default user. An
 // existing one keeps its password, it can be changed in the web interface.
 func (o Options) needsUser() bool {
-	return o.CreatedUser == "" || o.CreatedUser != o.User.Email || o.CreatedIn != o.database()
+	return o.CreatedUser != o.User.Email || !o.knowsUser()
+}
+
+// knowsUser tells whether a user in the current database is known.
+func (o Options) knowsUser() bool {
+	return o.CreatedUser != "" && sameServer(o.CreatedIn, o.database())
+}
+
+// mayHaveUsers tells whether somebody has to say if the database has users: a
+// user who is created again gets another password.
+func (o Options) mayHaveUsers() bool {
+	return !o.knowsUser() && (o.TakeOver || o.Mongo.Mode == MongoExternal || !o.Fresh && hasDatabase(o.DataDir))
+}
+
+// sameServer compares results of database. All names of this machine are the same.
+func sameServer(a, b string) bool {
+	normal := func(address string) string {
+		host, port, err := net.SplitHostPort(address)
+		if err == nil && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
+			return net.JoinHostPort("localhost", port)
+		}
+		return strings.ToLower(address)
+	}
+	return normal(a) == normal(b)
 }
 
 // MarkUserCreated remembers that the default user exists in the current database.

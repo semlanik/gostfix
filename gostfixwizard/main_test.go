@@ -42,7 +42,7 @@ func (f *fakeRunner) Run(_ context.Context, stdin io.Reader, out io.Writer, name
 	case versionQuestion.MatchString(command):
 		answerVersion(out, installedBuild)
 	case strings.HasSuffix(command, " config --format json"):
-		answerConfig(out, "gostfix:local")
+		answerConfig(out, "gostfix:local", "")
 	default:
 		_, _ = io.WriteString(out, "2.40.0\n")
 	}
@@ -56,8 +56,8 @@ func answerVersion(out io.Writer, b wizard.Build) {
 	_ = json.NewEncoder(out).Encode(b)
 }
 
-func answerConfig(out io.Writer, image string) {
-	_, _ = fmt.Fprintf(out, "{\n  \"services\": {\n    \"gostfix\": {\n      \"image\": %q\n    }\n  }\n}\n", image)
+func answerConfig(out io.Writer, image, mongo string) {
+	_, _ = fmt.Fprintf(out, "{\n  \"services\": {\n    \"gostfix\": {\n      \"image\": %q\n    },\n    \"mongo\": {\n      \"image\": %q\n    }\n  }\n}\n", image, mongo)
 }
 
 func runWizard(t *testing.T, runner wizard.Runner, flags []string, lines ...string) (string, error) {

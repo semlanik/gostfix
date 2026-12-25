@@ -107,21 +107,11 @@ func CheckComposeFiles(ctx context.Context, r Runner, compose []string, dir stri
 }
 
 func checkComposeImage(ctx context.Context, r Runner, command []string) error {
-	command = append(command, "config", "--format", "json")
-	var out bytes.Buffer
-	// The answer is the whole configuration, so no error may contain it.
-	if err := r.Run(ctx, nil, &out, command[0], command[1:]...); err != nil {
-		return fmt.Errorf("compose config: %w", err)
+	images, err := composeImages(ctx, r, command)
+	if err != nil {
+		return err
 	}
-	var config struct {
-		Services map[string]struct{ Image string }
-	}
-	text := "\n" + out.String() // with warnings
-	start := strings.Index(text, "\n{")
-	if start < 0 || json.NewDecoder(strings.NewReader(text[start:])).Decode(&config) != nil {
-		return errors.New("compose config: unexpected answer")
-	}
-	image := config.Services[serviceGostfix].Image
+	image := images[serviceGostfix]
 	if image == "" {
 		return errors.New("compose config: gostfix has no image")
 	}
@@ -131,13 +121,57 @@ func checkComposeImage(ctx context.Context, r Runner, command []string) error {
 	return nil
 }
 
+// CheckMongoImage returns ErrOtherImage if compose would start another MongoDB
+// than compose.yaml names: a new tag in this file would have no effect.
+func CheckMongoImage(ctx context.Context, r Runner, compose []string, dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, composeFile))
+	if err != nil {
+		return err
+	}
+	doc, err := readCompose(data)
+	if err != nil {
+		return err
+	}
+	images, err := composeImages(ctx, r, composeCommand(compose, Options{DataDir: dir}, nil))
+	if err != nil {
+		return err
+	}
+	if want, got := doc.Services[serviceMongo].Image, images[serviceMongo]; want != got {
+		return fmt.Errorf("%w: compose would start MongoDB from %q instead of %q in %s. %s", ErrOtherImage, got, want, composeFile, OtherImageReasons)
+	}
+	return nil
+}
+
+// composeImages returns the images of all services.
+func composeImages(ctx context.Context, r Runner, command []string) (map[string]string, error) {
+	command = append(command, "config", "--format", "json")
+	var out bytes.Buffer
+	// The answer is the whole configuration, so no error may contain it.
+	if err := r.Run(ctx, nil, &out, command[0], command[1:]...); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	var config struct {
+		Services map[string]struct{ Image string }
+	}
+	text := "\n" + out.String() // with warnings
+	start := strings.Index(text, "\n{")
+	if start < 0 || json.NewDecoder(strings.NewReader(text[start:])).Decode(&config) != nil {
+		return nil, errors.New("compose config: unexpected answer")
+	}
+	images := map[string]string{}
+	for name, service := range config.Services {
+		images[name] = service.Image
+	}
+	return images, nil
+}
+
 // NoteUnknown returns only ErrOtherImage. Another error of a check becomes a
 // note: the server may be fine.
 func NoteUnknown(out io.Writer, err error) error {
 	if err == nil || errors.Is(err, ErrOtherImage) {
 		return err
 	}
-	fmt.Fprintf(out, "Note: it couldn't be checked which image of gostfix is used: %v\n", err)
+	fmt.Fprintf(out, "Note: it couldn't be checked which images are used: %v\n", err)
 	return nil
 }
 

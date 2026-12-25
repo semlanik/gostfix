@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -43,13 +45,14 @@ func issue(t *testing.T) string {
 	return string(cert)
 }
 
-func hookFile() string {
-	return filepath.Join(wizard.LetsEncryptDir, "renewal-hooks", "deploy", "gostfix")
+func hookFile(dir string) string {
+	sum := sha256.Sum256([]byte(dir))
+	return filepath.Join(wizard.LetsEncryptDir, "renewal-hooks", "deploy", "gostfix-"+hex.EncodeToString(sum[:4]))
 }
 
 func hookExists() bool {
-	_, err := os.Stat(hookFile())
-	return !errors.Is(err, fs.ErrNotExist)
+	hooks, err := filepath.Glob(filepath.Join(wizard.LetsEncryptDir, "renewal-hooks", "deploy", "gostfix*"))
+	return err != nil || len(hooks) > 0
 }
 
 // issues makes the certbot of docker issue a certificate.
@@ -136,7 +139,7 @@ func TestCertificateLeaveNeedsRoot(t *testing.T) {
 	}
 	dir, docker := withCertbot(t)
 	source(t, buildB)
-	hooks := filepath.Dir(hookFile())
+	hooks := filepath.Dir(hookFile(""))
 	if err := os.Chmod(hooks, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +165,8 @@ func TestCertificateUpdateRefused(t *testing.T) {
 	for name, breaks := range map[string]func(*testing.T, *fakeDocker){
 		"no certbot": func(_ *testing.T, f *fakeDocker) { f.fail = "certbot --version" },
 		"not root":   func(*testing.T, *fakeDocker) { wizard.IsRoot = func() bool { return false } },
-		"foreign hook": func(t *testing.T, _ *fakeDocker) {
-			writeFile(t, hookFile(), "#!/bin/sh\n")
+		"foreign hook": func(t *testing.T, f *fakeDocker) {
+			writeFile(t, hookFile(f.dir), "#!/bin/sh\n")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

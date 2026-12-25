@@ -49,11 +49,21 @@ func (o *Options) findMongoTag() {
 	}
 }
 
-// SameMajor compares the major versions of two image tags.
-func SameMajor(a, b string) bool {
-	aMajor := leadingDigits(a)
-	bMajor := leadingDigits(b)
-	return aMajor != "" && aMajor == bMajor
+// RunsTag tells whether a server of this version belongs to the image tag. It
+// compares as many numbers as the tag has: 8 is any 8.x, 8.2 isn't 8.3.
+func RunsTag(tag, version string) bool {
+	tag, _, _ = strings.Cut(tag, "-") // 8.2-noble
+	want, got := strings.Split(tag, "."), strings.Split(version, ".")
+	if len(want) > len(got) {
+		return false
+	}
+	for i, number := range want {
+		digits := leadingDigits(got[i])
+		if number == "" || number != leadingDigits(number) || number != digits {
+			return false
+		}
+	}
+	return true
 }
 
 func leadingDigits(s string) string {

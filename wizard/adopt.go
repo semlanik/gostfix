@@ -140,6 +140,9 @@ func RemoveProject(ctx context.Context, r Runner, out io.Writer, compose []strin
 
 // HandWritten tells that the installation wasn't one of the wizard.
 func (r Recovery) HandWritten() bool {
+	if r.Origin != "" {
+		return r.Origin == OriginHand
+	}
 	return exists(r.Backup) && !exists(filepath.Join(r.Backup, stateFile))
 }
 

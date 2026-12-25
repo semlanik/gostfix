@@ -303,7 +303,7 @@ func TestExistingNothingWithoutConfirmation(t *testing.T) {
 var announcedBackup = regexp.MustCompile(`data-\d{4}-\d\d-\d\d-\d{6}-backup\b`)
 
 // externalMongo answers everything between the directory and the confirmation.
-var externalMongo = []string{"example.com", "", "", "", "", "", "2", "db.example.net", "", "", "", "1", "", "", "alice@example.com", "", "", "", "3"}
+var externalMongo = []string{"example.com", "", "", "", "", "", "2", "db.example.net", "", "", "", "1", "", "", "", "alice@example.com", "", "", "", "3"}
 
 func existingExternal(t *testing.T) string {
 	t.Helper()
@@ -479,8 +479,8 @@ func TestExistingRestoreWithoutAnswers(t *testing.T) {
 				}
 			}
 			// Restore, then all questions with recovered defaults: domain, host, port, MongoDB, mailboxes, delivery,
-			// user, name, password twice, certificate mode, its two files.
-			out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "", "", "", "", "alice@example.com", "", "new-password", "new-password", "", "", "", "y")
+			// no users in the database, user, name, password twice, certificate mode, its two files.
+			out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "", "", "", "", "n", "alice@example.com", "", "new-password", "new-password", "", "", "", "y")
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}

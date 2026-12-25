@@ -158,7 +158,7 @@ func TestMongoUpdate(t *testing.T) {
 				t.Error("gostfix was touched")
 			}
 			backup := oneBackup(t, dir, out)
-			want := wizard.Recovery{Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup, AllData: true, Mongo: tt.tag}
+			want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup, AllData: true, Mongo: tt.tag}
 			if s := stateOf(t, dir); s.Previous == nil || *s.Previous != want {
 				t.Errorf("Previous = %+v, want %+v", s.Previous, want)
 			}
@@ -358,6 +358,19 @@ func TestMongoUpdateWrongResult(t *testing.T) {
 			contains(t, err.Error(), tt.want, "went back")
 			mongoIs(t, docker, dir, "8", "8.3", "8.3")
 		})
+	}
+}
+
+func TestCompareMongoMinorVersion(t *testing.T) {
+	o := wizard.Options{DataDir: t.TempDir(), MongoUpdate: &wizard.MongoUpdate{}}
+	compose := []byte("services:\n  mongo:\n    image: mongo:8.3\n")
+	if err := os.WriteFile(filepath.Join(o.DataDir, wizard.ComposeFile), compose, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for version, ok := range map[string]bool{"8.3.1": true, "8.2.9": false, "8.30.0": false} {
+		if err := compareMongo(o, wizard.MongoStatus{Version: version}); (err == nil) != ok {
+			t.Errorf("%s instead of 8.3: %v", version, err)
+		}
 	}
 }
 
@@ -723,6 +736,8 @@ func TestMongoGuessIsCorrected(t *testing.T) {
 	}
 	restore := "(Restore what is missing|Update gostfix)"
 	answers := append([]string{dir, choice(t, docker, dir, restore)}, firstRun(dir)[1:]...)
+	// The root password isn't asked, but whether there are users.
+	answers[slices.Index(answers, "alice@example.com")-1] = "n"
 	out, err := runWizard(t, docker, nil, append(answers, "n")...)
 	if err == nil {
 		t.Fatalf("MongoDB 8 started with data of 9.0\n%s", out)
@@ -809,4 +824,20 @@ func TestMongoMountPoint(t *testing.T) {
 	}
 	contains(t, out, "is a mount point")
 	contains(t, err.Error(), "By hand", firstBackup(t, dir))
+}
+
+// With another image in the override a new tag in compose.yaml does nothing.
+func TestMongoUpdateRefusesOverride(t *testing.T) {
+	dir, docker := existingMongo(t, "8", "8.2", "8.2")
+	number := choice(t, docker, dir, updateLabel)
+	parent := filepath.Dir(dir)
+	docker.mongoImage = "mongo:8.2"
+	before := snapshot(t, parent)
+	out, err := runWizard(t, docker, nil, dir, number, "y")
+	if !errors.Is(err, wizard.ErrOtherImage) || !strings.Contains(err.Error(), "Nothing was changed") || !strings.Contains(err.Error(), "mongo:8.2") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if after := snapshot(t, parent); after != before || docker.stopped || len(docker.mongo.pulled) != 0 {
+		t.Errorf("something happened: %q", docker.commands)
+	}
 }

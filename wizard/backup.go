@@ -142,7 +142,9 @@ func UndoSwap(dir string) (string, error) {
 	return "", nil
 }
 
-const copyScript = `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && mkdir "/backup/$name" && cp -a "/linked/$name/." "/backup/$name/" || exit 1; done; sync`
+// copyScript puts linked directories themselves in the place of the links, with
+// owner and mode: secrets/ is only for root.
+const copyScript = `cp -a /source/. /backup/ || exit 1; for name; do rm "/backup/$name" && cp -a "/linked/$name" "/backup/$name" || exit 1; done; sync`
 
 // CopyData copies dir to backup. The files belong to several users, so it's done
 // by root in a container of image.

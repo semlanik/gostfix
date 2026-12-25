@@ -2,7 +2,14 @@ package wizard
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
+)
+
+// Who made an installation.
+const (
+	OriginWizard = "wizard"
+	OriginHand   = "hand"
 )
 
 // Recovery is an installation that the wizard can go back to.
@@ -20,6 +27,11 @@ type Recovery struct {
 	// GoingBack is set once the data was replaced by the backup: going back can
 	// only be repeated then.
 	GoingBack bool `json:"goingBack,omitempty"`
+	// Origin is OriginWizard or OriginHand. Older versions didn't store it.
+	Origin string `json:"origin,omitempty"`
+	// Image is the name of the image in the compose.yaml of the backup, if it
+	// isn't the one of the wizard.
+	Image string `json:"image,omitempty"`
 }
 
 // Name is the version, for questions and messages.
@@ -105,7 +117,7 @@ func (o *Options) MarkUsed() {
 		}
 		marked := *r // other copies of the options share it
 		backup, err := LoadState(r.Backup)
-		if r.HandWritten() {
+		if exists(r.Backup) && !exists(filepath.Join(r.Backup, stateFile)) {
 			backup, err = RecoverOptions(r.Backup), nil
 		}
 		same := err == nil && o.SameDatabase(backup)

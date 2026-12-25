@@ -99,7 +99,7 @@ func TestAskOptionsExternalFiles(t *testing.T) {
 	fio, out := answers(
 		"example.com", "mx.example.com", "", "", "", "",
 		"2", "mongodb://localhost", "localhost", "27018", "root", "p@ss:word",
-		"1", "", "",
+		"1", "", "", "",
 		"alice@example.com", "", "", "",
 		"2", filepath.Join(certDir, "missing"), certFile, certFile, keyFile,
 	)
@@ -151,7 +151,7 @@ func TestAskOptionsNewDatabaseNeedsUser(t *testing.T) {
 	o.Mongo = MongoOptions{Mode: MongoExternal, Host: "db.example.com", Port: 27017}
 	o.User.Password = ""
 	o.MarkUserCreated()
-	fio, out := answers("", "", "", "", "", "", "", "", "27018", "", "", "", "", "", "", "", "alice-password", "alice-password", "")
+	fio, out := answers("", "", "", "", "", "", "", "", "27018", "", "", "", "", "", "", "", "", "alice-password", "alice-password", "")
 	if err := AskOptions(context.Background(), fio, &recordingRunner{}, &o); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

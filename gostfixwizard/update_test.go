@@ -177,7 +177,7 @@ func TestUpdate(t *testing.T) {
 			t.Error("the server is down during the build")
 		}
 		if strings.HasPrefix(command, "docker tag") && docker.tags["gostfix:local"] == imageID(installedBuild) || strings.Contains(command, "--force-recreate") {
-			want := wizard.Recovery{Build: installedBuild, ImageID: imageID(installedBuild), Backup: firstBackup(t, dir)}
+			want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: firstBackup(t, dir)}
 			if s := stateOf(t, dir); s.Attempt == nil || *s.Attempt != want {
 				t.Errorf("a crash before %q would lose the way back: %+v", command, s.Attempt)
 			}
@@ -204,7 +204,7 @@ func TestUpdate(t *testing.T) {
 
 	backup := oneBackup(t, dir, out)
 	s := stateOf(t, dir)
-	want := wizard.Recovery{Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup}
+	want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup}
 	if s.Attempt != nil || s.Previous == nil || *s.Previous != want || s.Installed == nil || *s.Installed != buildB || s.WebPort != before.WebPort {
 		t.Errorf("state = %+v, Previous = %+v", s, s.Previous)
 	}
@@ -478,7 +478,7 @@ func TestUpdateNeedsStoredRecovery(t *testing.T) {
 func TestWithoutStartKeepsRecovery(t *testing.T) {
 	port := []string{"2", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y"}
 	// Access, port, mail address, port 587, external database, its address and credentials, mailboxes, delivery, user, password twice, certificate.
-	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "new-password", "new-password", "", "y"}
+	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y"}
 	// After a failed update restoring is offered too, before the settings.
 	after := func(answers []string) []string { return append([]string{"3"}, answers[1:]...) }
 	failed := func(t *testing.T) (string, *fakeDocker) { // buildB failed, so it is installed with a way back
@@ -585,9 +585,11 @@ func externalServer(choice string, m wizard.MongoOptions, another bool, last ...
 	if m.Port != 0 {
 		port = strconv.Itoa(m.Port)
 	}
-	// Domain, host, web access, port, mail address, port 587, database mode, its address and credentials, mailboxes, delivery, user, name.
-	answers := []string{choice, "", "", "", "", "", "", "", m.Host, port, m.User, m.Password, "", "", "", "", ""}
-	if another {
+	// Domain, host, web access, port, mail address, port 587, database mode, its address and credentials, mailboxes, delivery, encryption.
+	answers := []string{choice, "", "", "", "", "", "", "", m.Host, port, m.User, m.Password, "", "", ""}
+	if another { // users exist, user, name, password twice
+		answers = append(answers, "", "", "", "", "")
+	} else {
 		answers = append(answers, "", "")
 	}
 	return append(append(answers, ""), last...) // certificate
@@ -1212,7 +1214,7 @@ func TestFailedChangeOfTheDatabaseGoesBack(t *testing.T) {
 		return true
 	}
 	// Domain, host, port, external, its host, port, user, password, mailboxes, delivery, user, name, password twice, certificate.
-	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "new-password", "new-password", "", "y", "y")
+	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y", "y")
 	if err == nil || !failed {
 		t.Fatalf("%v\n%s", err, out)
 	}

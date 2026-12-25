@@ -387,3 +387,37 @@ func TestTakeOverGoBackInterrupted(t *testing.T) {
 		t.Errorf("only %d interruptions", steps)
 	}
 }
+
+// compose.yaml of before names an image that the user may have removed or built
+// again since. And an installation of the wizard stays one if its state is lost.
+func TestRecoveryKnowsWhereItCameFrom(t *testing.T) {
+	dir, docker := existingByHand(t)
+	if out, err := takeOver(t, docker, dir); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if r := stateOf(t, dir).Previous; r == nil || r.Origin != wizard.OriginHand || r.Image != byHand {
+		t.Fatalf("Previous = %+v", r)
+	}
+	docker.tags[byHand] = imageID(buildB)
+	if out, err := goBack(t, docker, dir, "y"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if docker.tags[byHand] != imageID(installedBuild) || docker.runs != imageID(installedBuild) {
+		t.Errorf("runs %s, tags %v", docker.runs, docker.tags)
+	}
+
+	dir, docker = updated(t)
+	r := stateOf(t, dir).Previous
+	if err := os.Remove(filepath.Join(r.Backup, "gostfixwizard.json")); err != nil {
+		t.Fatal(err)
+	}
+	if r.HandWritten() {
+		t.Error("the wizard made it")
+	}
+	if out, err := goBack(t, docker, dir, "y"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gostfixwizard.json")); err != nil {
+		t.Errorf("the state is forgotten: %v", err)
+	}
+}
