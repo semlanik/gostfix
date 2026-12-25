@@ -15,6 +15,7 @@ import (
 
 	"gostfix/common"
 	"gostfix/delivery"
+	"gostfix/mailcrypt"
 
 	"github.com/emersion/go-smtp"
 )
@@ -47,7 +48,22 @@ func (f *fakeStorage) HasEmail(_ context.Context, email string) (bool, error) {
 	return false, f.hasErr
 }
 
-func (f *fakeStorage) DeliverMail(ctx context.Context, email, id string, m *common.Mail) error {
+func (f *fakeStorage) HasMail(_ context.Context, _, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.stored {
+		if s.id == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeStorage) DeliveryKey(context.Context, string) (*mailcrypt.MailboxKey, error) {
+	return nil, nil
+}
+
+func (f *fakeStorage) DeliverMail(ctx context.Context, email, id string, m *common.Mail, _ *mailcrypt.MailboxKey) error {
 	if f.block != nil {
 		if err := f.block(ctx); err != nil {
 			return err

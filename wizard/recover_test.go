@@ -38,6 +38,7 @@ func TestRecoverOptionsContainer(t *testing.T) {
 	o := testOptions(t)
 	o.WebPort = 8443
 	o.MailboxMode = MailboxMultiple
+	o.ForbidEncryption = true
 	o.MarkUserCreated()
 	got := recoverWithoutState(t, o)
 	want := DefaultOptions()
@@ -46,6 +47,7 @@ func TestRecoverOptionsContainer(t *testing.T) {
 	want.Hostname = o.Hostname
 	want.WebPort = o.WebPort
 	want.MailboxMode = o.MailboxMode
+	want.ForbidEncryption = true
 	want.Cert = CertOptions{Mode: CertFiles,
 		CertFile: filepath.Join(o.DataDir, certFile), KeyFile: filepath.Join(o.DataDir, keyFile)}
 	if !reflect.DeepEqual(got, want) {

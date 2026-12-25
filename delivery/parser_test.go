@@ -103,7 +103,7 @@ func TestParseMessageFoldedContentType(t *testing.T) {
 	if got, want := parseHeaders([]byte(raw)).contentType, `multipart/mixed; charset=utf-8; boundary="x"`; got != want {
 		t.Errorf("Content-Type = %q, want %q", got, want)
 	}
-	msg, err := parseMessage([]byte(raw), messageTestEnvelope(), t.TempDir())
+	msg, err := parseMessage([]byte(raw), messageTestEnvelope(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

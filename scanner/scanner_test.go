@@ -21,6 +21,7 @@ import (
 
 	"gostfix/common"
 	"gostfix/delivery"
+	"gostfix/mailcrypt"
 )
 
 type savedMail struct {
@@ -77,7 +78,22 @@ func (f *fakeMailStorage) ReadEmailMaps() (map[string]string, error) {
 
 func (f *fakeMailStorage) HasEmail(context.Context, string) (bool, error) { return true, nil }
 
-func (f *fakeMailStorage) DeliverMail(ctx context.Context, email, id string, m *common.Mail) error {
+func (f *fakeMailStorage) HasMail(_ context.Context, _, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.saved {
+		if s.id == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeMailStorage) DeliveryKey(context.Context, string) (*mailcrypt.MailboxKey, error) {
+	return nil, nil
+}
+
+func (f *fakeMailStorage) DeliverMail(ctx context.Context, email, id string, m *common.Mail, _ *mailcrypt.MailboxKey) error {
 	if f.block != nil {
 		close(f.block)
 		<-ctx.Done()

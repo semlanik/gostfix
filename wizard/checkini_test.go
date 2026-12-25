@@ -102,6 +102,9 @@ func TestCheckMainIniValues(t *testing.T) {
 	}{
 		{"unknown mailbox mode", "mailbox_mode", "mailbox_mode = some", "mailbox_mode"},
 		{"no mailbox mode", "mailbox_mode", "", ""},
+		{"forbidden encryption", "mailbox_encryption", "mailbox_encryption = forbidden", ""},
+		{"no encryption key", "mailbox_encryption", "", ""},
+		{"unknown encryption value", "mailbox_encryption", "mailbox_encryption = no", "mailbox_encryption"},
 		{"broken duration", "session_expire_time", "session_expire_time = soon", "session_expire_time"},
 		{"other duration", "session_expire_time", "session_expire_time = 1h30m", ""},
 		{"setup without password", "tls_key", "tls_key = /run/gostfix/tls/key.pem\n[intial_setup]\nenabled = true\npassword = short", "password"},

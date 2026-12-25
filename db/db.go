@@ -41,6 +41,7 @@ import (
 
 	"gostfix/common"
 	"gostfix/config"
+	"gostfix/mailcrypt"
 	"gostfix/utils"
 	"gostfix/vmailbox"
 
@@ -101,6 +102,12 @@ type Storage struct {
 	attachmentsPath string
 	singleMailbox   bool
 
+	encryptionForbidden bool
+	// sealing keeps the encryption of a mailbox as it is while a new mail is
+	// stored: whoever changes keys or states holds it for writing.
+	sealing     sync.RWMutex
+	conversions conversions
+
 	notifiers     []common.Notifier
 	notifiersLock sync.Mutex
 }
@@ -134,8 +141,9 @@ func NewStorage(cfg config.DatabaseConfig, opts ...StorageOption) (*Storage, err
 // NewStorageFromDatabase initializes Storage on an already-connected mongo.Database.
 func NewStorageFromDatabase(database *mongo.Database, opts ...StorageOption) (*Storage, error) {
 	s := NewStorageForTesting(database, opts...)
-	// Before anything is created: data of another format must stay as it is.
-	if err := CheckFormat(context.Background(), s.data()); err != nil {
+	// Before anything is created: data of another format must stay as it is. New
+	// data gets its mark here, without it the next start would take it for old.
+	if err := InitFormat(context.Background(), s.data()); err != nil {
 		return nil, err
 	}
 
@@ -237,28 +245,57 @@ func (s *Storage) RemoveUser(user string) error {
 	return nil
 }
 
-func (s *Storage) UpdateUser(user, password, fullName string) error {
-	userInfo := bson.M{}
-
-	if len(password) > 0 && len(password) < 128 {
+// userFields returns what a change of a user sets. Invalid names are ignored.
+func userFields(password, fullName string) (bson.M, error) {
+	fields := bson.M{}
+	if password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		userInfo["password"] = string(hash)
+		fields["password"] = string(hash)
 	}
-
 	if len(fullName) > 0 && len(fullName) < 128 && utils.RegExpUtilsInstance().FullNameChecker.MatchString(fullName) {
-		userInfo["fullName"] = fullName
+		fields["fullName"] = fullName
 	}
+	return fields, nil
+}
 
-	if len(userInfo) > 0 {
-		if _, err := s.usersCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": userInfo}); err != nil {
-			return err
+// UpdateUser returns common.ErrKeysLocked if the user has encrypted mails and
+// the password is another one: it can't open them, see ChangeUser.
+func (s *Storage) UpdateUser(user, password, fullName string) error {
+	return s.updateUser(user, password, fullName, false)
+}
+
+// ForceUpdateUser is UpdateUser that sets the password anyway. The user needs
+// the recovery key to read encrypted mails.
+func (s *Storage) ForceUpdateUser(user, password, fullName string) error {
+	return s.updateUser(user, password, fullName, true)
+}
+
+func (s *Storage) updateUser(user, password, fullName string, force bool) error {
+	s.sealing.Lock()
+	defer s.sealing.Unlock()
+	ctx := context.Background()
+	a, err := s.account(ctx, user)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if a.Keys != nil && password != "" {
+		if bcrypt.CompareHashAndPassword([]byte(a.Password), []byte(password)) == nil {
+			password = ""
+		} else if !force {
+			return common.ErrKeysLocked
 		}
 	}
-
-	return nil
+	fields, err := userFields(password, fullName)
+	if err != nil || len(fields) == 0 {
+		return err
+	}
+	return s.saveAccount(ctx, a, a.Keys, fields)
 }
 
 func (s *Storage) AddEmail(user string, email string) error {
@@ -309,7 +346,8 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 
 func (s *Storage) RemoveEmails(user string, emails []string) error {
 	for _, email := range emails {
-		if err := s.cleanupAttachments(user, email); err != nil {
+		attachments, err := s.attachmentIDs(user, email)
+		if err != nil {
 			return err
 		}
 
@@ -329,7 +367,15 @@ func (s *Storage) RemoveEmails(user string, emails []string) error {
 			bson.M{"email": email}); err != nil {
 			return err
 		}
+		// After the mails, see DeleteMail.
+		for _, id := range attachments {
+			_ = s.removeAttachment(id)
+		}
 
+		// Before the address: without it the command can't be repeated.
+		if err := s.removeKey(context.Background(), user, email); err != nil {
+			return err
+		}
 		if _, err := s.emailsCollection.UpdateOne(context.Background(),
 			bson.M{"user": user},
 			bson.M{"$pull": bson.M{"email": email}}); err != nil {
@@ -347,35 +393,21 @@ func (s *Storage) RemoveEmail(user string, email string) error {
 }
 
 func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) error {
-	return s.insertMail(context.Background(), primitive.NewObjectID(), email, folder, m, read)
+	return s.insertMail(context.Background(), primitive.NewObjectID(), email, folder, m, read, nil)
 }
 
-// insertMail stores the mail and notifies the listeners.
-func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, folder string, m *common.Mail, read bool, opts ...*options.CollectionOptions) error {
-	user := &struct {
-		User string
-	}{}
-
-	if err := s.emailsCollection.FindOne(ctx, bson.M{"email": email}).Decode(user); err != nil {
+// insertMail stores the mail and notifies the listeners. The texts are encrypted
+// if the mailbox is. usable may refuse the key that the mailbox has now.
+func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, folder string, m *common.Mail, read bool,
+	usable func(*mailcrypt.MailboxKey) bool, opts ...*options.CollectionOptions) error {
+	user, err := s.userOf(ctx, email)
+	if err != nil {
 		return err
 	}
 
-	mailsCollection := s.db.Collection(qualifiedMailCollection(user.User), opts...)
-	_, err := mailsCollection.InsertOne(ctx, &struct {
-		ID     primitive.ObjectID `bson:"_id"`
-		Email  string
-		Mail   *common.Mail
-		Folder string
-		Read   bool
-		Trash  bool
-	}{
-		ID:     id,
-		Email:  email,
-		Mail:   m,
-		Folder: folder,
-		Read:   read,
-		Trash:  false,
-	}, options.InsertOne().SetBypassDocumentValidation(true))
+	s.sealing.RLock()
+	m, err = s.insertSealed(ctx, id, user, email, folder, m, read, usable, opts...)
+	s.sealing.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -390,16 +422,54 @@ func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, 
 		Read:   read,
 		Trash:  false,
 		Folder: folder,
-		User:   user.User,
+		User:   user,
 		Mail:   mailCopy,
 	})
 
-	stats, err := s.emailStats(ctx, user.User, email, folder)
+	stats, err := s.emailStats(ctx, user, email, folder)
 	if err == nil {
 		s.notifyMailboxUpdate(email, []*common.FolderStat{stats})
 	}
 
 	return nil
+}
+
+// insertSealed needs s.sealing. It returns the mail as everybody may see it.
+func (s *Storage) insertSealed(ctx context.Context, id primitive.ObjectID, user, email, folder string, m *common.Mail, read bool,
+	usable func(*mailcrypt.MailboxKey) bool, opts ...*options.CollectionOptions) (*common.Mail, error) {
+	key, err := s.currentKey(ctx, user, email)
+	if err != nil {
+		return nil, err
+	}
+	if usable != nil && !usable(key) {
+		return nil, common.ErrKeyChanged
+	}
+	var sealed *sealedTexts
+	if key != nil && m != nil {
+		if sealed, err = sealTexts(*key, id, m.Body); err != nil {
+			return nil, err
+		}
+		m = withoutTexts(m)
+	}
+
+	_, err = s.db.Collection(qualifiedMailCollection(user), opts...).InsertOne(ctx, &struct {
+		ID     primitive.ObjectID `bson:"_id"`
+		Email  string
+		Mail   *common.Mail
+		Folder string
+		Read   bool
+		Trash  bool
+		Sealed *sealedTexts `bson:",omitempty"`
+	}{
+		ID:     id,
+		Email:  email,
+		Mail:   m,
+		Folder: folder,
+		Read:   read,
+		Trash:  false,
+		Sealed: sealed,
+	}, options.InsertOne().SetBypassDocumentValidation(true))
+	return m, err
 }
 
 func (s *Storage) DeleteMail(user string, mailId string) error {
@@ -410,8 +480,9 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 		return err
 	}
 
+	// First the mail: a conversion that runs meanwhile then removes its files.
 	var result common.MailMetadata
-	if err := mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(&result); err != nil {
+	if err := mailsCollection.FindOneAndDelete(context.Background(), bson.M{"_id": oId}).Decode(&result); err != nil {
 		return err
 	}
 
@@ -421,14 +492,12 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 		}
 	}
 
-	_, err = mailsCollection.DeleteOne(context.Background(), bson.M{"_id": oId})
-
 	stats, errTemp := s.GetEmailStats(user, result.Email, common.Trash)
 	if errTemp == nil {
 		s.notifyMailboxUpdate(result.Email, []*common.FolderStat{stats})
 	}
 
-	return err
+	return nil
 }
 
 // folderFilter selects the mails of a folder. MongoDB has to be able to decide it
@@ -462,7 +531,7 @@ func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) (
 	}
 
 	// The list doesn't show the texts, but they are nearly all of the data.
-	request = append(request, bson.M{"$project": bson.D{{Key: "mail.body.plaintext", Value: 0}, {Key: "mail.body.richtext", Value: 0}}})
+	request = append(request, bson.M{"$project": bson.D{{Key: "mail.body.plaintext", Value: 0}, {Key: "mail.body.richtext", Value: 0}, {Key: "sealed", Value: 0}}})
 
 	cur, err := mailsCollection.Aggregate(context.Background(), request)
 	if err != nil {
@@ -681,15 +750,19 @@ func (s *Storage) removeAttachment(attachmentId string) error {
 	if s.attachmentsPath == "" || attachmentId == "" {
 		return nil
 	}
-	attachmentPath := filepath.Join(s.attachmentsPath, filepath.Base(attachmentId))
-	if err := os.Remove(attachmentPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("Unable to remove attachment file: %s. Database inconsistency: %v", attachmentPath, err)
-		return err
+	var failed error
+	for _, sealed := range []bool{false, true} {
+		attachmentPath := filepath.Join(s.attachmentsPath, mailcrypt.FileName(filepath.Base(attachmentId), sealed))
+		if err := os.Remove(attachmentPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("Unable to remove attachment file: %s. Database inconsistency: %v", attachmentPath, err)
+			failed = errors.Join(failed, err)
+		}
 	}
-	return nil
+	return failed
 }
 
-func (s *Storage) cleanupAttachments(user, email string) error {
+// attachmentIDs returns the attachments of all mails of a mailbox.
+func (s *Storage) attachmentIDs(user, email string) ([]string, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
 	cur, err := mailsCollection.Aggregate(context.Background(), bson.A{
@@ -699,27 +772,20 @@ func (s *Storage) cleanupAttachments(user, email string) error {
 		bson.M{"$replaceRoot": bson.M{"newRoot": "$mail.body.attachments"}},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer cur.Close(context.Background())
 
+	var ids []string
 	for cur.Next(context.Background()) {
 		var attachment common.AttachmentHeader
 		if err := cur.Decode(&attachment); err != nil {
 			log.Printf("Unable to decode attachment: %v", err)
 			continue
 		}
-		_ = s.removeAttachment(attachment.Id)
+		ids = append(ids, attachment.Id)
 	}
-
-	return nil
-}
-
-func (s *Storage) CheckAttachment(user, attachment string) bool {
-	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
-	result := mailsCollection.FindOne(context.Background(), bson.M{"mail.body.attachments.id": attachment},
-		options.FindOne().SetProjection(bson.M{"_id": 1}))
-	return result.Err() == nil
+	return ids, cur.Err()
 }
 
 func (s *Storage) RegisterNotifier(notifier common.Notifier) {

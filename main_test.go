@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -236,7 +237,7 @@ func TestVersionOption(t *testing.T) {
 	if _, done, err := parseArgs([]string{"-version"}, &out); !done || err != nil {
 		t.Errorf("done = %v, err = %v", done, err)
 	}
-	if want := "gostfix " + build.ThisBuild().String() + ", data format 1\n"; out.String() != want {
+	if want := "gostfix " + build.ThisBuild().String() + fmt.Sprintf(", data format %d\n", build.DataFormat); out.String() != want {
 		t.Errorf("output %q, want %q", out.String(), want)
 	}
 	out.Reset()

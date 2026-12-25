@@ -95,6 +95,7 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		db.WithAttachmentsPath(cfg.AttachmentsPath),
 		db.WithVMailboxBase(cfg.VMailboxBase),
 		db.WithSingleMailbox(cfg.MailboxMode == config.MailboxModeSingle),
+		db.WithEncryptionForbidden(cfg.EncryptionForbidden),
 	)
 
 	var vm vmailbox.VMailboxUtil
@@ -132,7 +133,12 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 
 	saslService := sasl.NewSaslServerWithAuth(authenticator, "127.0.0.1:"+cfg.SASLPort)
 
-	e := &GostfixEngine{background: func(ctx context.Context) { ensureIndexes(ctx, storage.EnsureIndexes) }}
+	e := &GostfixEngine{background: func(ctx context.Context) {
+		var wg sync.WaitGroup
+		wg.Go(func() { ensureIndexes(ctx, storage.EnsureIndexes) })
+		wg.Go(func() { storage.RunConversions(ctx) })
+		wg.Wait()
+	}}
 	if vm != nil {
 		e.cleanup = func() { _ = vm.Close() }
 	}

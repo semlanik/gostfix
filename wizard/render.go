@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"strings"
+
+	"gostfix/config"
 )
 
 const (
@@ -24,6 +26,7 @@ service_config = data/gostfix.json
 attachments_path = /postfix/attachments
 registration_enabled = false
 mailbox_mode = %s
+mailbox_encryption = %s
 
 [web]
 session_expire_time = 24h
@@ -74,7 +77,11 @@ smtpd_recipient_restrictions = permit_mynetworks,permit_sasl_authenticated,rejec
 `
 
 func RenderMainIni(o Options) ([]byte, error) {
-	return fmt.Appendf(nil, mainIni, o.MailboxMode), nil
+	encryption := config.EncryptionAllowed
+	if o.ForbidEncryption {
+		encryption = config.EncryptionForbidden
+	}
+	return fmt.Appendf(nil, mainIni, o.MailboxMode, encryption), nil
 }
 
 // RenderServiceConfig returns the database configuration. The credentials are

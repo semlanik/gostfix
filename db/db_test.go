@@ -144,6 +144,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// RemoveEmails -> DeleteMany mails
 			mtest.CreateSuccessResponse(),
+			// RemoveEmails -> no keys to remove
+			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// RemoveEmails -> UpdateOne pull email
 			mtest.CreateSuccessResponse(),
 			// DeleteOne emailsCollection
@@ -232,6 +234,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// DeleteMany mails
 			mtest.CreateSuccessResponse(),
+			// no keys to remove
+			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// UpdateOne pull email
 			mtest.CreateSuccessResponse(),
 		)
@@ -258,7 +262,10 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 
 		s := NewStorageForTesting(mt.DB, WithVMailbox(vm), WithVMailboxBase("/spool"))
 
-		mt.AddMockResponses(mtest.CreateSuccessResponse())
+		mt.AddMockResponses(
+			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
+		)
 		if err := s.UpdateUser("alice@example.com", "newpass", "Alice Smith"); err != nil {
 			mt.Fatalf("UpdateUser: %v", err)
 		}
@@ -326,6 +333,8 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 		mt.AddMockResponses(
 			// FindOne email -> user
 			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			// no keys: the mailbox isn't encrypted
+			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// InsertOne mail
 			mtest.CreateSuccessResponse(),
 			// GetEmailStats total
@@ -434,7 +443,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 
 		// DeleteMail removes attachment from disk
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+			mtest.CreateSuccessResponse(bson.E{Key: "value", Value: bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
 				{Key: "mail", Value: bson.D{
@@ -444,8 +453,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 						}},
 					}},
 				}},
-			}),
-			mtest.CreateSuccessResponse(),
+			}}),
 			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(0)}}),
 			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(0)}}),
 		)
@@ -454,12 +462,6 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 		}
 		if _, err := os.Stat(attPath); !os.IsNotExist(err) {
 			mt.Error("DeleteMail should remove attachment file from disk")
-		}
-
-		// CheckAttachment
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "_id", Value: oid}}))
-		if !s.CheckAttachment("alice@example.com", "att-ok") {
-			mt.Error("CheckAttachment should return true when found")
 		}
 	})
 }

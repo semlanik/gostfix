@@ -10,12 +10,14 @@
         <script src="/js/jquery-3.4.1.min.js"></script>
         <script src="/js/forms.js"></script>
         <script src="/js/notifications.js"></script>
+        <script src="/js/encryption.js"></script>
         <script>
             $(document).ready(function() {
                 initControls()
 
                 addValidation('#fullNameField', null, validateFullName)
                 addValidation('#passwordField', null, validatePassword)
+                initEncryption()
             })
 
             function update() {
@@ -40,6 +42,37 @@
         <title>Gostfix mail {{.Version}}</title>
     </head>
     <body>
+        <dialog id="encryptionDialog" class="encryptionDialog">
+            <form id="encryptionForm" novalidate>
+                <div id="encryptionTitle" class="settingsHeader"></div>
+                <div id="encryptionText"></div>
+                <div id="encryptionRecoveryKeyField" class="inpt">
+                    <input id="encryptionRecoveryKey" type="text" maxlength="100" autocomplete="off" spellcheck="false" required>
+                    <span class="highlight"></span>
+                    <span class="bar"></span>
+                    <label>Recovery key</label>
+                </div>
+                <div class="inpt">
+                    <input id="encryptionPassword" type="password" maxlength="72" autocomplete="off" required>
+                    <span class="highlight"></span>
+                    <span class="bar"></span>
+                    <label>Current password</label>
+                </div>
+                <p id="encryptionError"></p>
+                <div class="encryptionButtons">
+                    <button id="encryptionCancel" type="button" class="btn">Cancel</button>
+                    <button id="encryptionConfirm" type="submit" class="btn"></button>
+                </div>
+            </form>
+        </dialog>
+        <dialog id="recoveryDialog" class="encryptionDialog">
+            <div class="settingsHeader">Your recovery key</div>
+            <p>Store it in a safe place, not on this server. It is shown only now. You need it to read your encrypted mails if you forget your password.</p>
+            <p id="recoveryKey"></p>
+            <div class="encryptionButtons">
+                <button id="recoveryStored" type="button" class="btn">I have stored it</button>
+            </div>
+        </dialog>
         <div id="main">
             <div class="horizontalPaddingBox">
                 <div class="contentBox">
@@ -49,7 +82,7 @@
                     </div>
                     <div class="verticalPaddingBox">
                         <div class="innerConentBox materialLevel1">
-                            <div style="flex: 1 1 auto; display: flex; flex-direction: column;">
+                            <div style="height: 100%; overflow-y: auto; display: flex; flex-direction: column;">
                                 <div class="settingsHeader">
                                     User settings
                                 </div>
@@ -61,20 +94,29 @@
                                         <label>Full name</label>
                                     </div>
                                     <div class="inpt password bad">
-                                        <input id="passwordField" name="password" type="password" required maxlength="28" autocomplete="off">
+                                        <input id="passwordField" name="password" type="password" required maxlength="72" autocomplete="off">
                                         <span class="highlight"></span>
                                         <span class="bar"></span>
                                         <label>New password</label>
                                         <img class="icon" src="/assets/eye.svg"/>
                                     </div>
                                     <div class="inpt">
-                                        <input id="oldPasswordField" name="oldPassword" type="password" required maxlength="28" autocomplete="off">
+                                        <input id="oldPasswordField" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
                                         <span class="highlight"></span>
                                         <span class="bar"></span>
                                         <label>Current password</label>
                                     </div>
                                     <div id="updateButton" class="btn materialLevel1" style="margin-bottom: 30px;" onclick="update();">Update</div>
                                 </form>
+                                <div class="settingsHeader">
+                                    Encryption
+                                </div>
+                                <div id="encryption">
+                                    <p id="encryptionNote"></p>
+                                    <div id="encryptionMailboxes"></div>
+                                    <div id="encryptionUnlock" class="btn materialLevel1" style="display: none;">Enter recovery key</div>
+                                    <div id="encryptionRecovery" class="btn materialLevel1" style="display: none;">New recovery key</div>
+                                </div>
                             </div>
                         </div>
                     </div>

@@ -36,6 +36,7 @@ func TestAskOptionsContainerLetsEncrypt(t *testing.T) {
 		"",  // generate its password
 		"2", // many mailboxes
 		"2", // mailbox files
+		"2", // no encrypted mailboxes
 		"bob@other.org", "alice@example.com",
 		"Alice A",
 		"short", "alice-password", "different", "alice-password",
@@ -60,6 +61,9 @@ func TestAskOptionsContainerLetsEncrypt(t *testing.T) {
 	}
 	if o.Mongo.Mode != MongoContainer || len(o.Mongo.Password) != generatedPasswordLength {
 		t.Errorf("mongo = %+v", o.Mongo)
+	}
+	if !o.ForbidEncryption || !strings.Contains(o.Summary(), "users can't encrypt mailboxes") {
+		t.Errorf("forbid encryption = %v\n%s", o.ForbidEncryption, o.Summary())
 	}
 	if o.Delivery != DeliveryFile {
 		t.Errorf("delivery = %q", o.Delivery)
@@ -95,7 +99,7 @@ func TestAskOptionsExternalFiles(t *testing.T) {
 	fio, out := answers(
 		"example.com", "mx.example.com", "", "", "", "",
 		"2", "mongodb://localhost", "localhost", "27018", "root", "p@ss:word",
-		"1", "",
+		"1", "", "",
 		"alice@example.com", "", "", "",
 		"2", filepath.Join(certDir, "missing"), certFile, certFile, keyFile,
 	)
@@ -127,7 +131,7 @@ func TestAskOptionsKeepsPreviousAnswers(t *testing.T) {
 	want := o
 
 	// Neither a password of the existing user nor more mailboxes are asked.
-	fio, out := answers(slices.Repeat([]string{""}, 16)...)
+	fio, out := answers(slices.Repeat([]string{""}, 17)...)
 	if err := AskOptions(context.Background(), fio, &recordingRunner{}, &o); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -147,7 +151,7 @@ func TestAskOptionsNewDatabaseNeedsUser(t *testing.T) {
 	o.Mongo = MongoOptions{Mode: MongoExternal, Host: "db.example.com", Port: 27017}
 	o.User.Password = ""
 	o.MarkUserCreated()
-	fio, out := answers("", "", "", "", "", "", "", "", "27018", "", "", "", "", "", "", "alice-password", "alice-password", "")
+	fio, out := answers("", "", "", "", "", "", "", "", "27018", "", "", "", "", "", "", "", "alice-password", "alice-password", "")
 	if err := AskOptions(context.Background(), fio, &recordingRunner{}, &o); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -212,7 +216,7 @@ func TestPromptsCanBeCancelled(t *testing.T) {
 }
 
 func TestPromptsShowLabelsAndDefaults(t *testing.T) {
-	fio, out := answers(slices.Repeat([]string{""}, 14)...)
+	fio, out := answers(slices.Repeat([]string{""}, 15)...)
 	o := testOptions(t)
 	o.MarkUserCreated()
 	o.MailboxMode = MailboxMultiple
@@ -222,7 +226,7 @@ func TestPromptsShowLabelsAndDefaults(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[example.com]:", "[mail.example.com]:", "How do users reach the web interface? [1]", "ports 25 and 587", "HTTPS port of the web interface [443]:",
-		"Database server [1]", "How are mailboxes handled? [2]", "How does postfix pass new mail to gostfix? [1]", "TLS certificate for mail and web [3]",
+		"Database server [1]", "How are mailboxes handled? [2]", "How does postfix pass new mail to gostfix? [1]", "May users encrypt their mailboxes? [1]", "TLS certificate for mail and web [3]",
 		"[alice@example.com]:", "Full name (optional) [Alice A]:", "[info@example.com]:",
 	} {
 		if !strings.Contains(out.String(), want) {

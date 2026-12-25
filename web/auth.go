@@ -26,11 +26,13 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	template "html/template"
 	"log"
 	"net/http"
 
+	"gostfix/common"
 	"gostfix/internal/build"
 	"gostfix/utils"
 )
@@ -95,6 +97,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		password := r.FormValue("password")
 		token, ok := s.authenticator.Login(user, password)
 		if ok {
+			s.unlockKeys(user, token, password)
 			s.login(user, token, w, r)
 			return
 		}
@@ -111,6 +114,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Version string
 		Signup  template.HTML
 	}{build.Version, signupTemplate}))
+}
+
+// unlockKeys never prevents a login: without the keys only encrypted mails stay
+// closed, and the settings accept the recovery key.
+func (s *Server) unlockKeys(user, token, password string) {
+	key, err := s.storage.OpenKeys(user, password)
+	if err != nil {
+		log.Printf("The keys of encrypted mailboxes stay locked: %v", err)
+	}
+	if errors.Is(err, common.ErrKeysLocked) {
+		s.keys.lock(user) // of an older session
+	}
+	s.keys.put(user, token, key)
+	s.storage.ResumeConversions(user, key)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +158,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		if user, ok := session.Values["user"].(string); ok && user != "" {
 			if token, ok := session.Values["token"].(string); ok && token != "" {
 				_ = s.authenticator.Logout(user, token)
+				s.keys.remove(user, token)
 			}
 		}
 		session.Values["user"] = ""

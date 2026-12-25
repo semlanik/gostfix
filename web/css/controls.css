@@ -556,3 +556,70 @@
     display: block;
     flex: 1 1 auto
 }
+
+/*encryption settings*/
+#encryption {
+    margin: 0 auto;
+    padding: 0 var(--base-text-padding) 30px;
+    width: 100%;
+    max-width: 700px;
+    box-sizing: border-box;
+}
+
+#encryption > .btn {
+    margin-top: 20px;
+}
+
+.encryptionRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+}
+
+.encryptionMailbox {
+    flex: 2 1 200px;
+}
+
+.encryptionStatus {
+    flex: 3 1 200px;
+}
+
+.encryptionDialog {
+    max-width: 550px;
+    border: none;
+    border-radius: var(--default-radius);
+    background-color: var(--bg-color);
+    color: var(--primary-text-color);
+}
+
+.encryptionDialog .inpt input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.encryptionDialog::backdrop {
+    background-color: rgba(0, 0, 0, 0.5);
+}
+
+.encryptionButtons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.encryptionButtons .btn:focus {
+    outline: 2px solid var(--primary-text-color);
+}
+
+#encryptionError {
+    color: var(--bad-color);
+}
+
+#recoveryKey {
+    font-family: monospace;
+    font-size: var(--big-text-size);
+    text-align: center;
+    user-select: all;
+}

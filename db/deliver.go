@@ -30,6 +30,7 @@ import (
 	"errors"
 
 	"gostfix/common"
+	"gostfix/mailcrypt"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -44,18 +45,48 @@ var ErrMailExists = common.ErrMailExists
 // DeliverMail stores a new mail in the inbox of email and returns once it is in
 // the journal of the database. id has 24 hex digits and becomes the _id, so the
 // same mail can't be stored twice.
-func (s *Storage) DeliverMail(ctx context.Context, email, id string, m *common.Mail) error {
+// key is what the attachments are encrypted with, see DeliveryKey. If the mailbox
+// has another one now, nothing is stored and it returns common.ErrKeyChanged.
+func (s *Storage) DeliverMail(ctx context.Context, email, id string, m *common.Mail, key *mailcrypt.MailboxKey) error {
 	objectID, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
 		return err
 	}
 	// Postfix or the mailbox file forgets the mail afterwards.
 	journaled := options.Collection().SetWriteConcern(writeconcern.Journaled())
-	err = s.insertMail(ctx, objectID, email, common.Inbox, m, false, journaled)
+	err = s.insertMail(ctx, objectID, email, common.Inbox, m, false, sameKey(key), journaled)
 	if mongo.IsDuplicateKeyError(err) {
 		return ErrMailExists
 	}
 	return err
+}
+
+func sameKey(key *mailcrypt.MailboxKey) func(*mailcrypt.MailboxKey) bool {
+	return func(current *mailcrypt.MailboxKey) bool {
+		if key == nil || current == nil {
+			return key == current
+		}
+		return key.ID == current.ID
+	}
+}
+
+// HasMail tells whether a mail with this id is stored in a mailbox of the owner
+// of email.
+func (s *Storage) HasMail(ctx context.Context, email, id string) (bool, error) {
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return false, err
+	}
+	user, err := s.userOf(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	err = s.db.Collection(qualifiedMailCollection(user)).FindOne(ctx, bson.M{"_id": objectID},
+		options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // HasEmail tells whether email is registered. An error is one of the database.

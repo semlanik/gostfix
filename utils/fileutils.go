@@ -41,6 +41,42 @@ func DirectoryExists(filename string) bool {
 	return err == nil && info != nil && info.IsDir()
 }
 
+// TemporarySuffix is the end of the names of files that aren't complete.
+const TemporarySuffix = ".tmp"
+
+// WriteDurable gives the file its name when it's complete. The name survives a
+// power failure only after SyncDirectory.
+func WriteDurable(path string, content []byte) error {
+	temporary := path + TemporarySuffix
+	file, err := os.Create(temporary)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(temporary, path)
+	}
+	if err != nil {
+		_ = os.Remove(temporary)
+	}
+	return err
+}
+
+func SyncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 type LockedFile struct {
 	file *os.File
 	lock *unix.Flock_t

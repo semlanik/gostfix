@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func TestVersionOption(t *testing.T) {
 	if err := run(context.Background(), []string{"-source", "/no/such/directory", "-version"}, strings.NewReader(""), &out, runner); err != nil {
 		t.Fatal(err)
 	}
-	if want := "gostfixwizard " + build.ThisBuild().String() + ", data format 1\n"; out.String() != want || len(runner.commands) != 0 {
+	if want := "gostfixwizard " + build.ThisBuild().String() + fmt.Sprintf(", data format %d\n", build.DataFormat); out.String() != want || len(runner.commands) != 0 {
 		t.Errorf("%q, want %q, commands %q", out.String(), want, runner.commands)
 	}
 }
@@ -289,7 +290,7 @@ func TestVersionNewCleanAborted(t *testing.T) {
 
 func TestVersionUpdateWithoutCommit(t *testing.T) {
 	dir, docker := existing(t)
-	b := wizard.Build{Version: "0.2.0", Format: 1}
+	b := wizard.Build{Version: "0.2.0", Format: build.DataFormat}
 	source(t, b)
 	out, err := runWizard(t, docker, nil, dir, choice(t, docker, dir, "Update gostfix to"), "y")
 	if err != nil {
@@ -352,7 +353,7 @@ func TestVersionUpdateRefused(t *testing.T) {
 func TestVersionUpdateRefusedWithoutUpdate(t *testing.T) {
 	for label, answers := range map[string][]string{
 		"Restore what is missing": {"y"},
-		"Change the settings":     {"", "", "", "8443", "", "", "", "", "", "", "", "", "y"},
+		"Change the settings":     {"", "", "", "8443", "", "", "", "", "", "", "", "", "", "y"},
 	} {
 		t.Run(label, func(t *testing.T) {
 			dir, docker := existing(t)
@@ -417,7 +418,7 @@ func TestVersionUpdateRefusalKeepsAnswers(t *testing.T) {
 	customCompose(t, dir)
 	number := choice(t, docker, dir, "Change the settings")
 	docker.override()
-	out, err := runWizard(t, docker, nil, dir, number, "", "", "", "8443", "", "", "", "", "", "", "", "", "y", "n")
+	out, err := runWizard(t, docker, nil, dir, number, "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y", "n")
 	if !errors.Is(err, wizard.ErrOtherImage) {
 		t.Fatalf("err = %v\n%s", err, out)
 	}

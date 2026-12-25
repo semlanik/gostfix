@@ -14,14 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"gostfix/internal/build"
 	"gostfix/wizard"
 )
 
 var (
-	buildB = wizard.Build{Version: "0.2.0", Revision: "222222222222", Format: 1}
-	buildC = wizard.Build{Version: "0.3.0", Revision: "333333333333", Format: 1}
+	buildB = wizard.Build{Version: "0.2.0", Revision: "222222222222", Format: build.DataFormat}
+	buildC = wizard.Build{Version: "0.3.0", Revision: "333333333333", Format: build.DataFormat}
 	// format2 can't use the data of the others.
-	format2 = wizard.Build{Version: "0.4.0", Revision: "444444444444", Format: 2}
+	format2 = wizard.Build{Version: "0.4.0", Revision: "444444444444", Format: build.DataFormat + 1}
 )
 
 // source makes the wizard run from a checkout of another gostfix.
@@ -251,7 +252,7 @@ func TestUpdateFindsFreeBackupName(t *testing.T) {
 func TestUpdateNothingWithoutConfirmation(t *testing.T) {
 	for name, answers := range map[string][]string{
 		"update": {"2", "n"},
-		"change": {"3", "", "", "", "8443", "", "", "", "", "", "", "", "", "n"},
+		"change": {"3", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "n"},
 	} {
 		dir, docker := existing(t)
 		source(t, buildB)
@@ -268,7 +269,7 @@ func TestUpdateNothingWithoutConfirmation(t *testing.T) {
 func TestUpdateByChange(t *testing.T) {
 	dir, docker := existing(t)
 	source(t, buildB)
-	out, err := runWizard(t, docker, nil, dir, "3", "", "", "", "8443", "", "", "", "", "", "", "", "", "y")
+	out, err := runWizard(t, docker, nil, dir, "3", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -427,7 +428,7 @@ func TestUpdateWithoutStartIsRefused(t *testing.T) {
 		answers []string
 	}{
 		"update":              {buildB, []string{"2", "y"}},
-		"change":              {buildB, []string{"3", "", "", "", "8443", "", "", "", "", "", "", "", "", "y"}},
+		"change":              {buildB, []string{"3", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y"}},
 		"uncommitted changes": {dirty, []string{"2", "y"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -475,9 +476,9 @@ func TestUpdateNeedsStoredRecovery(t *testing.T) {
 
 // The run without start never sees the successful end, so it has no attempt.
 func TestWithoutStartKeepsRecovery(t *testing.T) {
-	port := []string{"2", "", "", "", "8443", "", "", "", "", "", "", "", "", "y"}
+	port := []string{"2", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y"}
 	// Access, port, mail address, port 587, external database, its address and credentials, mailboxes, delivery, user, password twice, certificate.
-	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "new-password", "new-password", "", "y"}
+	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "new-password", "new-password", "", "y"}
 	// After a failed update restoring is offered too, before the settings.
 	after := func(answers []string) []string { return append([]string{"3"}, answers[1:]...) }
 	failed := func(t *testing.T) (string, *fakeDocker) { // buildB failed, so it is installed with a way back
@@ -585,7 +586,7 @@ func externalServer(choice string, m wizard.MongoOptions, another bool, last ...
 		port = strconv.Itoa(m.Port)
 	}
 	// Domain, host, web access, port, mail address, port 587, database mode, its address and credentials, mailboxes, delivery, user, name.
-	answers := []string{choice, "", "", "", "", "", "", "", m.Host, port, m.User, m.Password, "", "", "", ""}
+	answers := []string{choice, "", "", "", "", "", "", "", m.Host, port, m.User, m.Password, "", "", "", "", ""}
 	if another {
 		answers = append(answers, "", "")
 	}
@@ -1136,7 +1137,7 @@ func TestUpdateWithoutImage(t *testing.T) {
 
 	// The image is buildB already, so there is nothing to update, but to restore: change the settings, to the same ones.
 	docker.broken = nil
-	if out, err := runWizard(t, docker, nil, dir, "3", "", "", "", "", "", "", "", "", "", "", "", "", "y"); err != nil || docker.runs != imageID(buildB) {
+	if out, err := runWizard(t, docker, nil, dir, "3", "", "", "", "", "", "", "", "", "", "", "", "", "", "y"); err != nil || docker.runs != imageID(buildB) {
 		t.Errorf("%v, runs %s\n%s", err, docker.runs, out)
 	}
 	if s := stateOf(t, dir); s.Attempt != nil || s.Previous != nil {
@@ -1177,7 +1178,7 @@ func TestFailedChangeGoesBackToTheSettings(t *testing.T) {
 				writeFile(t, filepath.Join(dir, "db", "WiredTiger"), "with new mail")
 				return true
 			}
-			out, err := runWizard(t, docker, nil, dir, "2", "", "mx.example.com", "", "8443", "", "", "", "", "", "", "", "", "y", "y")
+			out, err := runWizard(t, docker, nil, dir, "2", "", "mx.example.com", "", "8443", "", "", "", "", "", "", "", "", "", "y", "y")
 			if err == nil || !failed {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -1211,7 +1212,7 @@ func TestFailedChangeOfTheDatabaseGoesBack(t *testing.T) {
 		return true
 	}
 	// Domain, host, port, external, its host, port, user, password, mailboxes, delivery, user, name, password twice, certificate.
-	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "new-password", "new-password", "", "y", "y")
+	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "new-password", "new-password", "", "y", "y")
 	if err == nil || !failed {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -1257,7 +1258,7 @@ func TestFailedChangeOfExternalDatabaseGoesBack(t *testing.T) {
 		"address and credentials": {externalServer("2", another, true, "y", "y"), another, "external-dbpassword", false},
 		"credentials":             {externalServer("2", credentials, false, "y", "y"), credentials, "external-dbpassword", true},
 		// Domain, host, web access, port, mail address, port 587, container, root password, mailboxes, delivery, user, name, password twice, certificate.
-		"container": {[]string{"2", "", "", "", "", "", "", "1", "new-secret", "", "", "", "", "", "", "", "y", "y"},
+		"container": {[]string{"2", "", "", "", "", "", "", "1", "new-secret", "", "", "", "", "", "", "", "", "y", "y"},
 			wizard.MongoOptions{Mode: wizard.MongoContainer}, "container-dbpassword", false},
 	} {
 		t.Run(name, func(t *testing.T) {

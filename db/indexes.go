@@ -21,19 +21,32 @@ import (
 // mailIndex serves the mail list and the counters of the folders. It has every
 // field they filter, sort and count by, so MongoDB only reads the mails of the
 // page that is shown.
-var mailIndex = mongo.IndexModel{Keys: bson.D{
-	{Key: "email", Value: 1},
-	{Key: "folder", Value: 1},
-	{Key: "trash", Value: 1},
-	{Key: "mail.header.date", Value: -1},
-	{Key: "read", Value: 1},
-}}
+func mailIndex() mongo.IndexModel {
+	return mongo.IndexModel{Keys: bson.D{
+		{Key: "email", Value: 1},
+		{Key: "folder", Value: 1},
+		{Key: "trash", Value: 1},
+		{Key: "mail.header.date", Value: -1},
+		{Key: "read", Value: 1},
+	}}
+}
 
 // attachmentIndex finds the mail of an attachment before a download. It is
 // sparse, because most mails have none.
-var attachmentIndex = mongo.IndexModel{
-	Keys:    bson.D{{Key: "mail.body.attachments.id", Value: 1}},
-	Options: options.Index().SetSparse(true),
+func attachmentIndex() mongo.IndexModel {
+	return mongo.IndexModel{
+		Keys:    bson.D{{Key: "mail.body.attachments.id", Value: 1}},
+		Options: options.Index().SetSparse(true),
+	}
+}
+
+// sealedIndex counts encrypted mails and finds the ones to convert.
+func sealedIndex() mongo.IndexModel {
+	return mongo.IndexModel{Keys: bson.D{
+		{Key: "email", Value: 1},
+		{Key: "sealed.key", Value: 1},
+		{Key: "_id", Value: 1},
+	}}
 }
 
 // EnsureIndexes creates missing indexes of all mail collections. Mails can be
@@ -56,9 +69,10 @@ func (s *Storage) EnsureIndexes(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// ensureMailIndexes also creates the collection if the user has no mail yet.
+// ensureMailIndexes makes new models every time, because the driver writes names
+// into them. It also creates the collection if the user has no mail yet.
 func (s *Storage) ensureMailIndexes(ctx context.Context, collection string) error {
-	_, err := s.db.Collection(collection).Indexes().CreateMany(ctx, []mongo.IndexModel{mailIndex, attachmentIndex})
+	_, err := s.db.Collection(collection).Indexes().CreateMany(ctx, []mongo.IndexModel{mailIndex(), attachmentIndex(), sealedIndex()})
 	if err != nil {
 		return fmt.Errorf("indexes of %s: %w", collection, err)
 	}

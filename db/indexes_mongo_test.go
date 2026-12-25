@@ -3,6 +3,7 @@ package db
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -225,8 +226,8 @@ func testMailList(t *testing.T, mails []storedMail) {
 	checkMailbox(t, s, mails)
 	for _, user := range []string{mongoTestUser, mongoTestNew} {
 		indexes, err := s.db.Collection(qualifiedMailCollection(user)).Indexes().ListSpecifications(context.Background())
-		if err != nil || len(indexes) != 3 {
-			t.Errorf("%d indexes for %s, %v, want 3", len(indexes), user, err)
+		if err != nil || len(indexes) != 4 {
+			t.Errorf("%d indexes for %s, %v, want 4", len(indexes), user, err)
 		}
 	}
 	if mail, err := s.GetMail(mongoTestUser, mails[0].ID.Hex()); err != nil || mail.Mail.Body.RichText != mails[0].Mail.Body.RichText {
@@ -261,7 +262,7 @@ func testMailList(t *testing.T, mails []storedMail) {
 	commands, record = nil, true
 	var attachments int
 	for i, m := range mails {
-		if found := s.CheckAttachment(mongoTestUser, attachmentID(i)); found != (len(m.Mail.Body.Attachments) > 0) {
+		if found := hasAttachment(s, attachmentID(i)); found != (len(m.Mail.Body.Attachments) > 0) {
 			t.Fatalf("attachment of mail %d: %v", i, found)
 		} else if found {
 			attachments++
@@ -276,6 +277,13 @@ func testMailList(t *testing.T, mails []storedMail) {
 			t.Errorf("read %d mails, whole collection: %v: %v", read, all, command.Lookup("filter"))
 		}
 	}
+}
+
+// hasAttachment only asks the database, there are no files.
+func hasAttachment(s *Storage, id string) bool {
+	s.attachmentsPath = "/nonexistent"
+	_, err := s.openAttachment(context.Background(), mongoTestUser, id, nil)
+	return errors.As(err, new(*os.PathError))
 }
 
 // TestMailListTime shows how long the queries of one page view take.
@@ -303,7 +311,7 @@ func TestMailListTime(t *testing.T) {
 	}
 	check := func() time.Duration {
 		start := time.Now()
-		if s.CheckAttachment(mongoTestUser, "unknown") {
+		if hasAttachment(s, "unknown") {
 			t.Fatal("found an unknown attachment")
 		}
 		return time.Since(start)

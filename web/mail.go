@@ -26,6 +26,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	template "html/template"
 	"log"
@@ -59,8 +60,9 @@ func (s *Server) handleMailRequest(w http.ResponseWriter, r *http.Request, user,
 }
 
 func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
-	mail, err := s.storage.GetMail(user, mailId)
-	if err != nil {
+	mail, err := s.storage.ReadMail(user, mailId, s.keys.get(user))
+	locked := errors.Is(err, common.ErrMailLocked)
+	if err != nil && !locked {
 		s.error(http.StatusInternalServerError, "Unable to read mail", w)
 		return
 	}
@@ -72,7 +74,13 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 		utils.SanitizeTags(&text)
 	}
 
-	_ = s.storage.SetRead(user, mailId, true)
+	w.Header().Set("Cache-Control", "no-store")
+	if locked {
+		text = "This mail is encrypted. Sign in again, or open the settings and enter your recovery key."
+		w.Header().Set("X-Mail-Locked", "true")
+	} else {
+		_ = s.storage.SetRead(user, mailId, true)
+	}
 	fmt.Fprint(w, s.templater.ExecuteDetails(&struct {
 		From        string
 		To          string
@@ -88,7 +96,7 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 		Subject: mail.Mail.Header.Subject,
 		Text:    template.HTML(text),
 		MailId:  mailId,
-		Read:    false,
+		Read:    !locked || mail.Read,
 		Trash: mail.Trash ||
 			mail.Folder == common.Trash, // Legacy for old databases
 		Attachments: mail.Mail.Body.Attachments,

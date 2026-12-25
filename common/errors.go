@@ -29,3 +29,39 @@ import "errors"
 
 // ErrMailExists is returned by a storage if the mail was stored before.
 var ErrMailExists = errors.New("mail exists")
+
+// Errors of encrypted mailboxes.
+var (
+	// ErrKeyChanged asks to repeat a delivery with the current key.
+	ErrKeyChanged = errors.New("the encryption of the mailbox was changed")
+	// ErrKeysLocked is returned if the keys need the recovery key.
+	ErrKeysLocked          = errors.New("the keys of the encrypted mailboxes are locked")
+	ErrMailLocked          = errors.New("the mail is encrypted and its key is locked")
+	ErrEncryptionForbidden = errors.New("the administrator doesn't allow encrypted mailboxes")
+	ErrWrongPassword       = errors.New("wrong password")
+	ErrWrongRecoveryKey    = errors.New("wrong recovery key")
+	ErrUnknownMailbox      = errors.New("the mailbox doesn't belong to the user")
+	// ErrUserChanged is returned if somebody else changed the user meanwhile.
+	ErrUserChanged = errors.New("the user was changed meanwhile, try again")
+)
+
+// States of the encryption of a mailbox.
+const (
+	EncryptionOff     = "off"
+	EncryptionSealing = "sealing" // new mails are encrypted, the others will be
+	EncryptionOn      = "on"
+	EncryptionOpening = "opening" // new mails are readable, the others will be
+)
+
+// MailboxEncryption is the state that the settings show.
+type MailboxEncryption struct {
+	Email string `json:"email"`
+	State string `json:"state"`
+	Total int    `json:"total"`
+	// Remaining mails still have to be encrypted or decrypted, Failed ones
+	// couldn't be in the last run.
+	Remaining int `json:"remaining"`
+	Failed    int `json:"failed"`
+	// Waiting tells that nothing happens until the keys are unlocked.
+	Waiting bool `json:"waiting"`
+}

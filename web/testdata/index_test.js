@@ -39,11 +39,14 @@ function load(hash) {
     let rows = [];
     const element = function(selector) {
         const mail = /^#mail([0-9a-f]+)$/.exec(selector);
-        const state = elements[selector] = elements[selector] || {text: '', html: '', prop: {}, css: {}};
+        const state = elements[selector] = elements[selector] || {text: '', html: '', prop: {}, css: {}, attr: {}, classes: {}};
         const self = {
             length: mail && !rows.includes(mail[1]) ? 0 : 1,
             text: value => { state.text = value; return self; },
             html: value => {
+                if (value === undefined) {
+                    return state.html;
+                }
                 state.html = value;
                 if (selector == '#mailList') {
                     rows = Array.from(value.matchAll(/id="mail([0-9a-f]+)"/g), match => match[1]);
@@ -60,20 +63,30 @@ function load(hash) {
                 return self;
             },
             css: (name, value) => { state.css[name] = value; return self; },
+            attr: (name, value) => {
+                if (value === undefined) {
+                    return state.attr[name];
+                }
+                state.attr[name] = value;
+                return self;
+            },
+            addClass: name => { state.classes[name] = true; return self; },
+            removeClass: name => { delete state.classes[name]; return self; },
             remove: () => { rows = rows.filter(id => !mail || id != mail[1]); return self; },
             each: callback => {
                 rows.forEach(id => callback.call({id: 'mailCheckbox' + id}));
                 return self;
             },
-            hasClass: () => false,
+            hasClass: name => state.classes[name] === true,
         };
-        for (const name of ['addClass', 'removeClass', 'attr', 'show', 'hide', 'val', 'click', 'bind', 'on', 'ready']) {
+        for (const name of ['show', 'hide', 'val', 'click', 'bind', 'on', 'ready']) {
             self[name] = () => self;
         }
         return self;
     };
     const $ = selector => element(typeof selector == 'string' ? selector : 'object');
     const requests = [];
+    const toasts = [];
     $.ajax = request => { requests.push(request); };
     const location = {hash: hash || ''};
     const replaced = [];
@@ -85,7 +98,7 @@ function load(hash) {
         history: {replaceState: (state, title, url) => { replaced.push(url); location.hash = url; }},
         console: {log: () => {}},
         Severity: {Critical: 2},
-        showToast: () => {},
+        showToast: (severity, message) => { toasts.push({severity: severity, message: message}); },
         URLSearchParams: URLSearchParams,
     });
     context.window.history = context.history;
@@ -100,6 +113,11 @@ function load(hash) {
         location: location,
         replaced: replaced,
         rows: () => rows,
+        toasts: toasts,
+        attr: (selector, name) => element(selector).attr(name),
+        html: selector => element(selector).html(),
+        addClass: (selector, name) => element(selector).addClass(name),
+        hasClass: (selector, name) => element(selector).hasClass(name),
         checked: id => element('#mailCheckbox' + id).prop('checked') === true,
         pager: () => elements['#currentPageIndex'].text + '/' + elements['#totalPageCount'].text,
         // answer takes the oldest request, which has to be for this list.
@@ -278,4 +296,45 @@ test('another folder is opened during the removal', () => {
     assert.strictEqual(page.pager(), '1/1');
     late.error({}, 'error', 'failed');
     assert.deepStrictEqual(page.rows(), ['b1']);
+});
+
+test('opening a mail marks it read unless it is locked', () => {
+    const page = open('Inbox', 0, 2, ['a1', 'a2']);
+    page.addClass('#maila1', 'unread');
+    page.addClass('#maila2', 'unread');
+
+    page.js.requestMail('a1');
+    const [readable] = page.take('GET', ['a1']);
+    readable.success('readable details', 'success', {getResponseHeader: () => null});
+    assert.strictEqual(page.attr('#readListIcona1', 'src'), '/assets/read.svg');
+    assert.ok(page.hasClass('#maila1', 'read'));
+    assert.ok(!page.hasClass('#maila1', 'unread'));
+    assert.strictEqual(page.html('#mailDetails'), 'readable details');
+    assert.strictEqual(page.js.currentMail, 'a1');
+
+    page.js.requestMail('a2');
+    const [locked] = page.take('GET', ['a2']);
+    locked.success('locked details', 'success', {getResponseHeader: () => 'true'});
+    assert.strictEqual(page.attr('#readListIcona2', 'src'), undefined);
+    assert.ok(!page.hasClass('#maila2', 'read'));
+    assert.ok(page.hasClass('#maila2', 'unread'));
+    assert.strictEqual(page.html('#mailDetails'), 'locked details');
+    assert.strictEqual(page.js.currentMail, 'a2');
+});
+
+test('an encrypted attachment explains how to recover it', () => {
+    const page = open('Inbox', 0, 1, ['a1']);
+    page.js.downloadAttachment('a1', 'file');
+    page.requests.shift().error({status: 423}, 'error', 'failed');
+    assert.deepStrictEqual(page.toasts, [{
+        severity: 2,
+        message: 'The attachment is encrypted. Sign in again, or open the settings and enter your recovery key.',
+    }]);
+
+    page.js.downloadAttachment('a2', 'file');
+    page.requests.shift().error({status: 500}, 'error', 'failed');
+    assert.deepStrictEqual(page.toasts[1], {
+        severity: 2,
+        message: 'Unable to download attachment: failed error',
+    });
 });

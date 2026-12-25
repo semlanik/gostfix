@@ -24,6 +24,7 @@ service_config = data/gostfix.json
 attachments_path = /postfix/attachments
 registration_enabled = false
 mailbox_mode = single
+mailbox_encryption = allowed
 
 [web]
 session_expire_time = 24h
@@ -179,6 +180,7 @@ func TestRenderedConfigLoads(t *testing.T) {
 	}
 	o := testOptions(t)
 	o.MailboxMode = MailboxMultiple
+	o.ForbidEncryption = true
 	mainIni, err1 := RenderMainIni(o)
 	mainCf, err2 := RenderPostfixMain(o)
 	service, err3 := RenderServiceConfig(o)
@@ -200,7 +202,7 @@ func TestRenderedConfigLoads(t *testing.T) {
 	if cfg.WebPort != "65200" || cfg.SASLPort != "65201" || cfg.AttachmentsPath != "/postfix/attachments" || cfg.RegistrationEnabled {
 		t.Errorf("services: %+v", cfg)
 	}
-	if cfg.MailboxMode != config.MailboxModeMultiple || cfg.WebTLSCert != "/run/gostfix/tls/cert.pem" || cfg.WebTLSKey != "/run/gostfix/tls/key.pem" {
+	if cfg.MailboxMode != config.MailboxModeMultiple || !cfg.EncryptionForbidden || cfg.WebTLSCert != "/run/gostfix/tls/cert.pem" || cfg.WebTLSKey != "/run/gostfix/tls/key.pem" {
 		t.Errorf("mode and TLS: %+v", cfg)
 	}
 

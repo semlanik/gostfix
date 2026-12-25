@@ -56,9 +56,11 @@ type Options struct {
 	NoSubmission bool         `json:"noSubmission,omitempty"`
 	Mongo        MongoOptions `json:"mongo"`
 	MailboxMode  MailboxMode  `json:"mailboxMode"`
-	Delivery     DeliveryMode `json:"-"` // main.cf has it
-	User         UserOptions  `json:"user"`
-	Cert         CertOptions  `json:"cert"`
+	// ForbidEncryption keeps users from encrypting their mailboxes.
+	ForbidEncryption bool         `json:"forbidEncryption,omitempty"`
+	Delivery         DeliveryMode `json:"-"` // main.cf has it
+	User             UserOptions  `json:"user"`
+	Cert             CertOptions  `json:"cert"`
 	// CreatedUser and CreatedIn are the default user and its database once a
 	// deployment succeeded, see MarkUserCreated.
 	CreatedUser string `json:"createdUser,omitempty"`

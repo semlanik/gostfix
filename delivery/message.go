@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"gostfix/common"
+	"gostfix/mailcrypt"
 	"gostfix/utils"
 
 	"github.com/jhillyerd/enmime"
@@ -50,7 +52,7 @@ type message struct {
 	ID   string // see MessageID
 	Mail *common.Mail
 
-	created []string // names of the attachments that didn't exist before
+	written []string // ids of the attachments
 }
 
 // Envelope is what the message itself may lack, and its ID. Without ID it's
@@ -72,8 +74,9 @@ func MessageID(recipient string, raw []byte) string {
 // parseMessage parses a single message, without the separators and escapes of a
 // mailbox file. It never refuses one: missing headers are taken from env, and
 // an unreadable body becomes plain text. The only errors are those of writing
-// the attachments, then nothing stays that wasn't there before.
-func parseMessage(raw []byte, env Envelope, attachmentsPath string) (message, error) {
+// the attachments, then none of its files stay. With a key they are encrypted. The
+// mail must not be stored yet: files with its names are overwritten.
+func parseMessage(raw []byte, env Envelope, attachmentsPath string, key *mailcrypt.MailboxKey) (message, error) {
 	if env.ID == "" {
 		env.ID = MessageID(env.Recipient, raw)
 	}
@@ -95,18 +98,19 @@ func parseMessage(raw []byte, env Envelope, attachmentsPath string) (message, er
 	if attachmentsPath == "" {
 		return m, nil
 	}
-	if err := m.writeAttachments(attachments, attachmentsPath); err != nil {
+	if err := m.writeAttachments(attachments, attachmentsPath, key); err != nil {
 		m.discard(attachmentsPath)
 		return message{}, err
 	}
 	return m, nil
 }
 
-// discard removes the attachments that parseMessage has created. Others belong
-// to the same message, stored by an earlier attempt.
+// discard removes the attachments in both forms: files that an earlier attempt
+// left may be in the other one.
 func (m message) discard(attachmentsPath string) {
-	for _, name := range m.created {
+	for _, name := range m.written {
 		_ = os.Remove(filepath.Join(attachmentsPath, name))
+		_ = os.Remove(filepath.Join(attachmentsPath, mailcrypt.FileName(name, true)))
 	}
 }
 
@@ -115,18 +119,27 @@ type attachment struct {
 	content               []byte
 }
 
-// writeAttachments returns when the files would survive a power failure.
-func (m *message) writeAttachments(attachments []attachment, dir string) error {
+// writeAttachments returns when the files would survive a power failure. With a
+// key the readable contents never reach the disk.
+func (m *message) writeAttachments(attachments []attachment, dir string, key *mailcrypt.MailboxKey) error {
 	for i, a := range attachments {
 		// The same names in every attempt: repeating a delivery leaves no copies.
 		hash := sha256.Sum256(fmt.Appendf(nil, "%s/%d", m.ID, i))
 		name := hex.EncodeToString(hash[:16])
-		path := filepath.Join(dir, name)
-		if !utils.FileExists(path) { // else it's complete, see writeFile
-			if err := writeFile(path, a.content); err != nil {
-				return fmt.Errorf("unable to write attachment: %w", err)
+		content := a.content
+		if key != nil {
+			var err error
+			if content, err = key.Seal(mailcrypt.AttachmentOf(name), content); err != nil {
+				return fmt.Errorf("unable to encrypt attachment: %w", err)
 			}
-			m.created = append(m.created, name)
+		}
+		m.written = append(m.written, name)
+		if err := utils.WriteDurable(filepath.Join(dir, mailcrypt.FileName(name, key != nil)), content); err != nil {
+			return fmt.Errorf("unable to write attachment: %w", err)
+		}
+		// Left by an attempt before the encryption was turned on or off.
+		if err := os.Remove(filepath.Join(dir, mailcrypt.FileName(name, key == nil))); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("unable to remove old attachment: %w", err)
 		}
 		m.Mail.Body.Attachments = append(m.Mail.Body.Attachments, &common.AttachmentHeader{
 			Id:          name,
@@ -134,42 +147,10 @@ func (m *message) writeAttachments(attachments []attachment, dir string) error {
 			ContentType: a.contentType,
 		})
 	}
-	if len(m.created) == 0 {
+	if len(m.written) == 0 {
 		return nil
 	}
-	return syncDirectory(dir)
-}
-
-// writeFile gives the file its name when it's complete.
-func writeFile(path string, content []byte) error {
-	temporary := path + ".tmp"
-	file, err := os.Create(temporary)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(content)
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(temporary, path)
-	}
-	if err != nil {
-		_ = os.Remove(temporary)
-	}
-	return err
-}
-
-func syncDirectory(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return utils.SyncDirectory(dir)
 }
 
 // parseBody returns the texts and attachments of the message.

@@ -425,6 +425,10 @@ func AskOptions(ctx context.Context, fio FormIO, r Runner, o *Options) error {
 					huh.NewOption("Directly with LMTP, mail is only stored in the database", DeliveryLMTP),
 					huh.NewOption("Through mailbox files in the data directory", DeliveryFile),
 				),
+				choice(fio, "May users encrypt their mailboxes?", &o.ForbidEncryption,
+					huh.NewOption("Yes, each user decides. Without password and recovery key their mails are lost", false),
+					huh.NewOption("No, mailboxes that are encrypted already stay encrypted", true),
+				),
 			},
 		},
 		{
@@ -616,6 +620,11 @@ func (o Options) Summary() string {
 		line("Delivery", "directly with LMTP")
 	} else {
 		line("Delivery", "through mailbox files")
+	}
+	if o.ForbidEncryption {
+		line("Encryption", "users can't encrypt mailboxes")
+	} else {
+		line("Encryption", "users may encrypt their mailboxes")
 	}
 	if o.User.Email == "" {
 		// a hand-written installation, it isn't known yet

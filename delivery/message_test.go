@@ -98,7 +98,7 @@ func TestParseMessageKeepsFromLines(t *testing.T) {
 		">From quoted",
 		"two",
 	)
-	msg, err := parseMessage(raw, env, t.TempDir())
+	msg, err := parseMessage(raw, env, t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("parseMessage: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestParseMessageFillsHeaders(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := parseMessage(tc.raw, env, t.TempDir())
+			msg, err := parseMessage(tc.raw, env, t.TempDir(), nil)
 			if err != nil {
 				t.Fatalf("parseMessage: %v", err)
 			}
@@ -205,7 +205,7 @@ func TestParseMessageBrokenBody(t *testing.T) {
 		"",
 		"just text",
 	)
-	msg, err := parseMessage(raw, messageTestEnvelope(), t.TempDir())
+	msg, err := parseMessage(raw, messageTestEnvelope(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("parseMessage: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestParseMessageAttachments(t *testing.T) {
 	env := messageTestEnvelope()
 	dir := t.TempDir()
 	raw := messageTestMultipart("note.txt")
-	msg, err := parseMessage(raw, env, dir)
+	msg, err := parseMessage(raw, env, dir, nil)
 	if err != nil {
 		t.Fatalf("parseMessage: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestParseMessageAttachments(t *testing.T) {
 		t.Errorf("attachment content = %q, want hello attachment", data)
 	}
 
-	again, err := parseMessage(raw, env, dir)
+	again, err := parseMessage(raw, env, dir, nil)
 	if err != nil {
 		t.Fatalf("second parseMessage: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestParseMessageAttachments(t *testing.T) {
 func TestDiscard(t *testing.T) {
 	env := messageTestEnvelope()
 	dir := t.TempDir()
-	msg, err := parseMessage(messageTestMultipart("note.txt"), env, dir)
+	msg, err := parseMessage(messageTestMultipart("note.txt"), env, dir, nil)
 	if err != nil {
 		t.Fatalf("parseMessage: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestParseMessageAttachmentError(t *testing.T) {
 	env := messageTestEnvelope()
 	parent := t.TempDir()
 	missing := filepath.Join(parent, "missing")
-	_, err := parseMessage(messageTestMultipart("note.txt", "other.txt"), env, missing)
+	_, err := parseMessage(messageTestMultipart("note.txt", "other.txt"), env, missing, nil)
 	if err == nil {
 		t.Error("parseMessage succeeded with a missing attachments directory")
 	}
@@ -322,7 +322,7 @@ func TestParseMessageLogsNothing(t *testing.T) {
 		"",
 		base64.StdEncoding.EncodeToString([]byte("SECRET attachment")),
 	)
-	_, err := parseMessage(raw, messageTestEnvelope(), t.TempDir())
+	_, err := parseMessage(raw, messageTestEnvelope(), t.TempDir(), nil)
 	if err != nil {
 		t.Errorf("parseMessage: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestParseMessageRollsBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, blocked, "x"), nil, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseMessage(messageTestMultipart("note.txt", "other.txt"), env, dir); err == nil {
+	if _, err := parseMessage(messageTestMultipart("note.txt", "other.txt"), env, dir, nil); err == nil {
 		t.Error("no error")
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != blocked {

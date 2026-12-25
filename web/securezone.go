@@ -26,11 +26,13 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 
 	"gostfix/auth"
+	"gostfix/common"
 )
 
 func (s *Server) handleSecureZone(w http.ResponseWriter, r *http.Request, user string) {
@@ -82,15 +84,15 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request, us
 	}
 
 	oldPassword := r.FormValue("oldPassword")
-	if err := s.authenticator.CheckUser(user, oldPassword); err != nil {
-		s.error(http.StatusUnauthorized, "Password entered is invalid", w)
-		return
-	}
-
 	password := r.FormValue("password")
 	fullName := r.FormValue("fullName")
 
-	err := s.storage.UpdateUser(user, password, fullName)
+	// It checks the old password.
+	err := s.storage.ChangeUser(user, oldPassword, password, fullName)
+	if errors.Is(err, common.ErrWrongPassword) {
+		s.error(http.StatusUnauthorized, "Password entered is invalid", w)
+		return
+	}
 	if err != nil {
 		log.Println(err.Error())
 		s.error(http.StatusInternalServerError, "Unable to update user data", w)

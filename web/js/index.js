@@ -200,13 +200,16 @@ function requestMail(mailId) {
         $.ajax({
             url: '/mail/' + mailId,
             type: 'GET',
-            success: function(result) {
+            success: function(result, textStatus, jqXHR) {
                 currentMail = mailId;
-                if ($('#readListIcon'+mailId)) {
-                    $('#readListIcon'+mailId).attr('src', '/assets/read.svg');
+                // A locked mail stays unread.
+                if (jqXHR.getResponseHeader('X-Mail-Locked') != 'true') {
+                    if ($('#readListIcon'+mailId)) {
+                        $('#readListIcon'+mailId).attr('src', '/assets/read.svg');
+                    }
+                    $('#mail'+mailId).removeClass('unread');
+                    $('#mail'+mailId).addClass('read');
                 }
-                $('#mail'+mailId).removeClass('unread');
-                $('#mail'+mailId).addClass('read');
                 $('#mailDetails').html(result);
                 setDetailsVisible(true);
                 checkMailUnread();
@@ -437,6 +440,10 @@ function downloadAttachment(attachmentId, filename) {
             window.URL.revokeObjectURL(url);
         },
         error: function(jqXHR, textStatus, errorThrown) {
+            if (jqXHR.status == 423) {
+                showToast(Severity.Critical, 'The attachment is encrypted. Sign in again, or open the settings and enter your recovery key.');
+                return;
+            }
             showToast(Severity.Critical, 'Unable to download attachment: ' + errorThrown + ' ' + textStatus);
         }
     });

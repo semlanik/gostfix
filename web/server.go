@@ -27,9 +27,11 @@ package web
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ import (
 	"gostfix/config"
 	"gostfix/db"
 	"gostfix/internal/build"
+	"gostfix/mailcrypt"
 	"gostfix/service"
 
 	"github.com/gorilla/sessions"
@@ -55,19 +58,25 @@ const (
 // WebStorage is the subset of db.Storage required by the web server.
 type WebStorage interface {
 	AddUser(user, password, fullName string) error
-	UpdateUser(user, password, fullName string) error
+	ChangeUser(user, oldPassword, password, fullName string) error
 	GetUserInfo(user string) (*common.UserInfo, error)
 	GetEmails(user string) ([]string, error)
 	CheckEmailExists(email string) bool
 	GetFolders(email string) []*common.Folder
 	GetEmailStats(user, email, folder string) (*common.FolderStat, error)
 	GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error)
-	GetMail(user, id string) (*common.MailMetadata, error)
+	ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error)
 	SaveMail(email, folder string, m *common.Mail, read bool) error
 	SetRead(user, id string, read bool) error
 	UpdateMail(user, id string, mailMap any) error
 	DeleteMail(user, mailId string) error
-	CheckAttachment(user, attachment string) bool
+	OpenAttachment(user, id string, key *mailcrypt.AccountKey) (*db.Attachment, error)
+	OpenKeys(user, password string) (*mailcrypt.AccountKey, error)
+	Encryption(user string) ([]common.MailboxEncryption, error)
+	SetEncryption(user, password, email string, on bool) (recovery string, key *mailcrypt.AccountKey, err error)
+	NewRecoveryKey(user, password string) (string, error)
+	RecoverKeys(user, password, recovery string) (*mailcrypt.AccountKey, error)
+	ResumeConversions(user string, key *mailcrypt.AccountKey)
 	RegisterNotifier(notifier common.Notifier)
 }
 
@@ -94,18 +103,18 @@ type ServerDeps struct {
 }
 
 type Server struct {
-	cfg               *config.GostfixConfig
-	authenticator     WebAuthenticator
-	fileServer        http.Handler
-	attachmentsServer http.Handler
-	templater         *Templater
-	sessionStore      *sessions.CookieStore
-	storage           WebStorage
-	notifier          *webNotifier
-	scanner           common.Scanner
-	watcher           service.NanoServiceWatcher
-	httpServer        *http.Server
-	mailSender        func(host, user, token, from string, to []string, rawMessage string) error
+	cfg           *config.GostfixConfig
+	authenticator WebAuthenticator
+	fileServer    http.Handler
+	keys          *keyring
+	templater     *Templater
+	sessionStore  *sessions.CookieStore
+	storage       WebStorage
+	notifier      *webNotifier
+	scanner       common.Scanner
+	watcher       service.NanoServiceWatcher
+	httpServer    *http.Server
+	mailSender    func(host, user, token, from string, to []string, rawMessage string) error
 
 	mu      sync.Mutex
 	lastErr string
@@ -116,6 +125,7 @@ func NewServer(dbCfg config.DatabaseConfig, scanner common.Scanner, watcher serv
 	storage, err := db.NewStorage(dbCfg,
 		db.WithAttachmentsPath(cfg.AttachmentsPath),
 		db.WithVMailboxBase(cfg.VMailboxBase),
+		db.WithEncryptionForbidden(cfg.EncryptionForbidden),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("unable to initialize mail storage: %w", err)
@@ -164,17 +174,17 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:               cfg,
-		authenticator:     deps.Authenticator,
-		templater:         templater,
-		fileServer:        http.FileServer(http.Dir(staticDir)),
-		attachmentsServer: http.StripPrefix("/attachment/", http.FileServer(http.Dir(cfg.AttachmentsPath))),
-		sessionStore:      sessions.NewCookieStore(sessionKey),
-		storage:           deps.Storage,
-		notifier:          NewWebNotifier(),
-		scanner:           deps.Scanner,
-		watcher:           deps.Watcher,
-		mailSender:        deps.MailSender,
+		cfg:           cfg,
+		authenticator: deps.Authenticator,
+		templater:     templater,
+		fileServer:    http.FileServer(http.Dir(staticDir)),
+		keys:          newKeyring(cfg.WebSessionExpireTime),
+		sessionStore:  sessions.NewCookieStore(sessionKey),
+		storage:       deps.Storage,
+		notifier:      NewWebNotifier(),
+		scanner:       deps.Scanner,
+		watcher:       deps.Watcher,
+		mailSender:    deps.MailSender,
 	}
 
 	s.notifier.server = s
@@ -231,6 +241,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts []string) {
 	user, token := s.extractAuth(w, r)
 	if !s.authenticator.Verify(user, token) {
+		s.keys.remove(user, token)
 		if r.Method == http.MethodGet && urlParts[0] == "m" {
 			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
 		} else {
@@ -238,6 +249,7 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 		}
 		return
 	}
+	s.keys.touch(user, token)
 
 	switch urlParts[0] {
 	case "m":
@@ -255,7 +267,11 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 			s.error(http.StatusBadRequest, "Invalid mail request", w)
 		}
 	case "settings":
-		s.handleSettings(w, r, user)
+		if len(urlParts) == 2 && urlParts[1] == "encryption" {
+			s.handleEncryption(w, r, user, token)
+		} else {
+			s.handleSettings(w, r, user)
+		}
 	case "admin", "s":
 		s.handleSecureZone(w, r, user)
 	default:
@@ -275,12 +291,24 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, user, 
 		return
 	}
 
-	if !s.storage.CheckAttachment(user, attachment) {
+	file, err := s.storage.OpenAttachment(user, attachment, s.keys.get(user))
+	switch {
+	case errors.Is(err, common.ErrMailLocked):
+		s.error(http.StatusLocked, "The attachment is encrypted", w)
+		return
+	case errors.Is(err, os.ErrNotExist):
 		s.error(http.StatusNotFound, "Attachment not found", w)
 		return
+	case err != nil:
+		log.Printf("Unable to read the attachment %s: %v", attachment, err)
+		s.error(http.StatusInternalServerError, "Unable to read attachment", w)
+		return
 	}
-
-	s.attachmentsServer.ServeHTTP(w, r)
+	defer file.Close()
+	if file.Sealed {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	http.ServeContent(w, r, "", file.Modified, file)
 }
 
 func (s *Server) extractAuth(w http.ResponseWriter, r *http.Request) (user, token string) {

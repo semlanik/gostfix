@@ -13,9 +13,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"gostfix/common"
 	"gostfix/db"
 	"gostfix/internal/build"
 )
@@ -27,6 +29,8 @@ type fakeManager struct {
 	removedEmails [][2]string
 	fullName      string
 	updated       string
+	forced        string
+	updateErr     error
 	err           error
 }
 
@@ -40,7 +44,15 @@ func (f *fakeManager) AddUser(user, password, fullName string) error {
 }
 
 func (f *fakeManager) UpdateUser(user, password, fullName string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
 	f.updated = user + ":" + password + ":" + fullName
+	return nil
+}
+
+func (f *fakeManager) ForceUpdateUser(user, password, fullName string) error {
+	f.forced = user + ":" + password + ":" + fullName
 	return nil
 }
 
@@ -184,6 +196,48 @@ func TestUserAddNonInteractive(t *testing.T) {
 	}
 }
 
+func TestUserAddLockMails(t *testing.T) {
+	var out bytes.Buffer
+	args := []string{"user", "add", "alice@example.com", "-password-stdin", "-update-existing"}
+
+	mgr := &fakeManager{err: db.ErrUserExists, updateErr: common.ErrKeysLocked}
+	err := run(args, mgr, nil, strings.NewReader("secret123\n"), &out)
+	if err == nil || !strings.Contains(err.Error(), "recovery key") || !strings.Contains(err.Error(), "-lock-mails") {
+		t.Errorf("locked keys error = %v", err)
+	}
+	if mgr.forced != "" {
+		t.Errorf("password was forced after refusal: %q", mgr.forced)
+	}
+
+	mgr = &fakeManager{err: db.ErrUserExists}
+	out.Reset()
+	if err := run(append(args, "-lock-mails"), mgr, nil, strings.NewReader("secret123\n"), &out); err != nil {
+		t.Fatalf("forced update failed: %v", err)
+	}
+	if mgr.updated != "" || mgr.forced != "alice@example.com:secret123:" {
+		t.Errorf("updated = %q, forced = %q", mgr.updated, mgr.forced)
+	}
+	if out.String() != "User alice@example.com already existed and was updated. The recovery key is needed to read encrypted mails\n" {
+		t.Errorf("output = %q", out.String())
+	}
+
+	mgr = &fakeManager{}
+	passwordRead := false
+	err = run([]string{"user", "add", "alice@example.com", "-lock-mails"}, mgr, func() (string, error) {
+		passwordRead = true
+		return "secret123", nil
+	}, strings.NewReader(""), &out)
+	if err == nil || err.Error() != "-lock-mails needs -update-existing" || passwordRead {
+		t.Errorf("error = %v, password read = %v", err, passwordRead)
+	}
+
+	mgr = &fakeManager{err: db.ErrUserExists, updateErr: errors.New("update failed")}
+	err = run(args, mgr, nil, strings.NewReader("secret123\n"), &out)
+	if err == nil || !strings.Contains(err.Error(), "error updating user: update failed") {
+		t.Errorf("other update error = %v", err)
+	}
+}
+
 func TestEmailAddSkipExisting(t *testing.T) {
 	mgr := &fakeManager{addedEmails: [][2]string{{"alice@example.com", "info@example.com"}}}
 	var out bytes.Buffer
@@ -208,7 +262,7 @@ func TestVersionCommand(t *testing.T) {
 			func() (string, error) { return "", nil }, strings.NewReader(""), &out)
 		return out.String(), err
 	}
-	if out, err := run("version"); err != nil || out != "gostfixmanage "+build.ThisBuild().String()+", data format 1\n" {
+	if out, err := run("version"); err != nil || out != "gostfixmanage "+build.ThisBuild().String()+fmt.Sprintf(", data format %d\n", build.DataFormat) {
 		t.Errorf("%q, %v", out, err)
 	}
 	var b build.Build

@@ -44,7 +44,11 @@ var (
 type migration func(ctx context.Context, d Data) error
 
 // migrations[i] changes format i+1 to i+2.
-var migrations [build.DataFormat - 1]migration
+var migrations = [build.DataFormat - 1]migration{
+	// Mailboxes can be encrypted. Nothing has to be changed, but an older gostfix
+	// would show encrypted mails without texts and store new ones readable.
+	func(context.Context, Data) error { return nil },
+}
 
 // marker is stored in every place.
 type marker struct {

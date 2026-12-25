@@ -22,6 +22,7 @@ import (
 	"gostfix/internal/build"
 
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
@@ -501,7 +502,77 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 // Every migration has to be repeatable, on data that it converted before.
 // Add its data here together with the migration.
 func TestMigrationsAreTested(t *testing.T) {
-	if len(migrations) != 0 {
+	if len(migrations) != 1 {
 		t.Error("write a test that runs every migration twice, and after an interruption")
 	}
+
+	ctx := context.Background()
+	database := mongoStorage(t, []storedMail{{ID: primitive.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail()}}, func(bson.Raw) {}).db
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, mongoTestUser), []byte("mail"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := Data{DB: database, MailDir: dir, Attachments: filepath.Join(dir, "attachments")}
+	mails := func() (documents []bson.M) {
+		cur, err := database.Collection(qualifiedMailCollection(mongoTestUser)).Find(ctx, bson.M{})
+		if err == nil {
+			err = cur.All(ctx, &documents)
+		}
+		if err != nil || len(documents) != 1 {
+			t.Fatalf("%d mails, %v", len(documents), err)
+		}
+		return documents
+	}
+	before := mails()
+
+	if err := CheckFormat(ctx, d); !errors.Is(err, ErrOlderFormat) {
+		t.Errorf("old data: %v", err)
+	}
+	for _, p := range d.places() {
+		if err := p.write(ctx, marker{1, 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckFormat(ctx, d); !errors.Is(err, ErrMigrating) {
+		t.Errorf("interrupted: %v", err)
+	}
+	for _, want := range []int{1, 2} {
+		if from, to, err := Migrate(ctx, d); err != nil || from != want || to != 2 {
+			t.Errorf("Migrate = %d, %d, %v, want from %d", from, to, err, want)
+		}
+		if err := CheckFormat(ctx, d); err != nil {
+			t.Error(err)
+		}
+	}
+	if !reflect.DeepEqual(before, mails()) {
+		t.Error("the mails were changed")
+	}
+}
+
+// A new database is marked by the first start, or the second one would take its
+// users for data of an older gostfix.
+func TestNewDatabaseStartsAgain(t *testing.T) {
+	database := mongoStorage(t, nil, func(bson.Raw) {}).db
+	if err := database.Drop(context.Background()); err != nil { // the test users
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	open := func(opts ...StorageOption) *Storage {
+		t.Helper()
+		s, err := NewStorageFromDatabase(database, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// Like gostfixmanage, which doesn't know the directories, and then gostfix.
+	if err := open().AddUser("new@example.com", "new-password", "New"); err != nil {
+		t.Fatal(err)
+	}
+	server := []StorageOption{WithVMailboxBase(dir), WithAttachmentsPath(filepath.Join(dir, "attachments"))}
+	open(server...)
+	if err := os.WriteFile(filepath.Join(dir, "new@example.com"), []byte("mail"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	open(server...)
 }

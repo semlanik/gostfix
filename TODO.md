@@ -63,6 +63,63 @@
   installations use. Login, delivery, reading, attachments and deleting were tested with both. Version 2 changes the API that
   the whole package `db` uses.
 
+## Mail storage
+
+- [x] **Store the mails of a mailbox encrypted, if its user wants it.** Whoever gets the database, the files or a backup
+  can't read their texts and attachments without the password of the user. The idea: every mailbox has a certificate that is
+  locked with the password.
+
+  How it is done:
+  - A key pair (X25519) instead of a certificate, because nobody has to check an issuer or an expiry date. The public key
+    encrypts new mails at the delivery, when no password is known. The private key is stored locked.
+  - Each encrypted mailbox has its own key pair, so that the encryption is turned on and off **per mailbox, not per user**.
+    The private keys are locked with one key of the account, and only that one is locked with the password: one login opens
+    all mailboxes, and one recovery key is enough.
+  - The password doesn't lock the key directly, but through Argon2id **with a random salt**. The salt is stored next to the
+    locked key and nobody has to know or enter it. Without it, equal passwords give equal keys, and passwords can be guessed
+    for all users at once.
+  - One salt per account is enough, new with every password. A salt per mailbox adds no security while one password opens all
+    mailboxes: whoever guesses it for one mailbox has it for all. It is needed if mailboxes get passwords of their own.
+  - **Only the texts and the attachments are encrypted, not the mail headers.** Sender, recipients, subject and date stay
+    readable, and so do the names, types and ids of attachments. The mail list and the counters work as today and need no key.
+  - Each mail and each attachment has its own random key, which is encrypted with the public key. A new password locks only
+    the key of the account again, the mails stay as they are.
+  - A recovery key that the user gets once, because a forgotten password means that all encrypted texts and attachments are lost.
+  - **A setting for each mailbox in the web interface** turns the encryption on and off. The settings page already asks for
+    the current password, which is needed for both:
+    - On: create the key pair, encrypt new mails from now on and the existing ones in the background. The first mailbox also
+      creates the key of the account and shows the recovery key.
+    - Off: store new mails as today and decrypt the existing ones in the background. The key pair is removed only after the
+      last mail is decrypted.
+    - The page shows the state of each mailbox: off, on, or how many mails are still to be changed.
+  - **A popup explains the consequences and asks for confirmation** before anything is changed. Cancel is the default.
+    - On: without the password and the recovery key the texts and attachments of this mailbox are lost, and the
+      administrator can't help. Sender, recipients, **subject**, date, folder, read state and the **names of attachments**
+      stay readable, and so do old backups and the copies that others have.
+    - Off: the texts and attachments of all mails of this mailbox become readable for whoever gets the database, the
+      files or a new backup.
+    - Both name the mailbox and the number of its mails, and say that the change takes a while.
+  - It is off by default, also for new users and new mailboxes. The administrator may forbid it for the server,
+    with a key in `main.ini` that the wizard and the administrator UI know too. The settings page then says that it isn't
+    available.
+
+  Decisions:
+  - The server keeps the key of a user in memory as long as they are logged in. A restart needs a new login, but that was so before:
+    the web server signs its cookies with a key that is new at every start.
+  - Setting a password without the old one makes the mails unreadable. `gostfixmanage user add -update-existing` refuses it, the
+    option `-lock-mails` sets it anyway. The user enters the recovery key in the settings then.
+  - Encrypted and readable mails exist side by side, so each mail has a mark, and encrypted attachments have the suffix `.sealed`.
+    Changing them continues after a restart. Decrypting needs the private key, so it may have to wait for the next login.
+  - An update changes no mails, because the encryption is off until the user turns it on. The data still has a new format (2), so
+    that an older gostfix refuses it.
+  - When the administrator forbids it, nobody can turn it on anymore. Who has it on keeps it and can turn it off, because the mails
+    can't be decrypted without the password.
+  - Encrypted attachments are decrypted by the web server while they are sent.
+  - The stored password hash can be used to guess weak passwords, so the encryption is only as good as the password.
+  - Old backups keep the readable mails.
+  - It doesn't protect from someone who controls the running server: they see new mails at the delivery and passwords at the
+    login. Only decryption in the browser would keep the stored mails from the server, with much more work.
+
 ## Administrator UI
 
 - [ ] **Check `main.ini` and add the missing configuration to the administrator UI.**
@@ -78,6 +135,7 @@
   | | `attachments_path` | directory of the attachments |
   | | `registration_enabled` | registration of new users |
   | | `mailbox_mode` | one or many mailboxes per account |
+  | | `mailbox_encryption` | whether users may encrypt their mailboxes |
   | `web` | `session_expire_time` | lifetime of a web session |
   | `web` | `tls_cert`, `tls_key` | HTTPS certificate, only together |
   | `intial_setup` | `enabled`, `password` | initial setup (the section name is misspelled in the code) |

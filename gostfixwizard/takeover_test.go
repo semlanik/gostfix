@@ -72,9 +72,9 @@ func takeOver(t *testing.T, docker *fakeDocker, dir string, more ...string) (str
 }
 
 // Domain, host, access, address, port, mail address, 587, database, its address, port and
-// credentials, mailboxes, delivery, users exist, user, name, certificate, staging, confirmation.
+// credentials, mailboxes, delivery, encryption, users exist, user, name, certificate, staging, confirmation.
 func takeOverAnswers(dir, number string) []string {
-	return []string{dir, number, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "alice@example.com", "", "", "", "y"}
+	return []string{dir, number, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "alice@example.com", "", "", "", "y"}
 }
 
 func missing(t *testing.T, elem ...string) {

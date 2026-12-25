@@ -31,6 +31,9 @@ func RecoverOptions(dir string) Options {
 		if mode, err := config.LoadMailboxMode(mailboxPath); err == nil && mode != "" {
 			o.MailboxMode = MailboxMode(mode)
 		}
+		if forbidden, err := config.LoadEncryptionForbidden(mailboxPath); err == nil {
+			o.ForbidEncryption = forbidden
+		}
 	}
 
 	userFile, passwordFile := "", ""

@@ -270,6 +270,56 @@ func TestMailboxModeAndWebTLS(t *testing.T) {
 	}
 }
 
+func TestMailboxEncryption(t *testing.T) {
+	dir := t.TempDir()
+	lmdb := filepath.Join(dir, "vmailbox")
+	postfix := filepath.Join(dir, "main.cf")
+	iniPath := filepath.Join(dir, "main.ini")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(lmdb+".lmdb", "")
+	write(postfix, "virtual_mailbox_maps = lmdb:"+lmdb+"\nvirtual_mailbox_domains = example.com\n")
+
+	for _, tc := range []struct {
+		value string
+		want  bool
+		ok    bool
+	}{
+		{"", false, true},
+		{"mailbox_encryption =\n", false, true},
+		{"mailbox_encryption = allowed\n", false, true},
+		{"mailbox_encryption = forbidden\n", true, true},
+		{"mailbox_encryption = sometimes\n", false, false},
+	} {
+		write(iniPath, "postfix_config = "+postfix+"\n"+tc.value)
+		cfg, err := LoadConfig(iniPath)
+		if (err == nil) != tc.ok {
+			t.Errorf("%q: LoadConfig err = %v", tc.value, err)
+			continue
+		}
+		if tc.ok && cfg.EncryptionForbidden != tc.want {
+			t.Errorf("%q: EncryptionForbidden = %v, want %v", tc.value, cfg.EncryptionForbidden, tc.want)
+		}
+
+		forbidden, err := LoadEncryptionForbidden(iniPath)
+		if (err == nil) != tc.ok {
+			t.Errorf("%q: LoadEncryptionForbidden err = %v", tc.value, err)
+			continue
+		}
+		if tc.ok && forbidden != tc.want {
+			t.Errorf("%q: forbidden = %v, want %v", tc.value, forbidden, tc.want)
+		}
+	}
+
+	if forbidden, err := LoadEncryptionForbidden(filepath.Join(dir, "missing.ini")); err != nil || forbidden {
+		t.Errorf("missing file: %v, %v", forbidden, err)
+	}
+}
+
 func TestGetURIEscapesCredentials(t *testing.T) {
 	uri := DatabaseConfig{
 		Type: "mongodb", User: "ro:ot", Password: "p@ss/w%rd:?#",

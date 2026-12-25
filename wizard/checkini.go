@@ -43,6 +43,12 @@ func checkMainIni(got, want []byte) error {
 			errs = append(errs, fmt.Errorf("mailbox_mode is %q, expected %q or %q", value, "single", "multiple"))
 		}
 	}
+	// Without the key it is allowed.
+	switch value := gotSection.Key("mailbox_encryption").String(); value {
+	case "", config.EncryptionAllowed, config.EncryptionForbidden:
+	default:
+		errs = append(errs, fmt.Errorf("mailbox_encryption is %q, expected %q or %q", value, config.EncryptionAllowed, config.EncryptionForbidden))
+	}
 	webSection := gotINI.Section("web")
 	if webSection.HasKey("session_expire_time") {
 		value := webSection.Key("session_expire_time").String()

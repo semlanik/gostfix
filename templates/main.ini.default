@@ -21,6 +21,11 @@ attachments_path = attachments
 ;
 registration_enabled = false
 
+; Whether users may encrypt their mailboxes: allowed or forbidden. Mailboxes that are encrypted already stay encrypted.
+; Default: allowed
+;
+mailbox_encryption = allowed
+
 [web]
 ; Duration while the user web session is valid. If user tryes to access the web
 ; interface after the session is expired, a token that is used to access the web

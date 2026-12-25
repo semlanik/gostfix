@@ -49,6 +49,7 @@ const (
 	KeyAttachmentsPath     = "attachments_path"
 	KeyRegistrationEnabled = "registration_enabled"
 	KeyMailboxMode         = "mailbox_mode"
+	KeyMailboxEncryption   = "mailbox_encryption"
 )
 
 const (
@@ -70,6 +71,12 @@ const (
 	MailboxModeMultiple = "multiple" // any number of mailboxes per account
 )
 
+// Values of the mailbox_encryption key.
+const (
+	EncryptionAllowed   = "allowed"   // users may encrypt their mailboxes
+	EncryptionForbidden = "forbidden" // encrypted ones stay, no others are added
+)
+
 // GostfixConfig holds the runtime configuration loaded from main.ini and Postfix main.cf.
 type GostfixConfig struct {
 	WebPort              string
@@ -85,9 +92,11 @@ type GostfixConfig struct {
 	SetupEnabled         bool
 	SetupPassword        string
 	MailboxMode          string
-	LMTPPort             string // "" if new mail comes through mailbox files
-	WebTLSCert           string
-	WebTLSKey            string
+	// EncryptionForbidden keeps users from encrypting mailboxes.
+	EncryptionForbidden bool
+	LMTPPort            string // "" if new mail comes through mailbox files
+	WebTLSCert          string
+	WebTLSKey           string
 }
 
 var (
@@ -134,6 +143,16 @@ func LoadMailboxMode(path string) (string, error) {
 	return mailboxMode(cfg)
 }
 
+// LoadEncryptionForbidden reads only whether mailbox encryption is forbidden
+// from a gostfix INI file. A missing file or key means false.
+func LoadEncryptionForbidden(path string) (bool, error) {
+	cfg, err := ini.LooseLoad(path)
+	if err != nil {
+		return false, fmt.Errorf("unable to load %s: %w", path, err)
+	}
+	return encryptionForbidden(cfg)
+}
+
 func mailboxMode(cfg *ini.File) (string, error) {
 	switch mode := cfg.Section("").Key(KeyMailboxMode).String(); mode {
 	case "":
@@ -142,6 +161,17 @@ func mailboxMode(cfg *ini.File) (string, error) {
 		return mode, nil
 	default:
 		return "", fmt.Errorf("%s must be %q or %q, got %q", KeyMailboxMode, MailboxModeSingle, MailboxModeMultiple, mode)
+	}
+}
+
+func encryptionForbidden(cfg *ini.File) (bool, error) {
+	switch mode := cfg.Section("").Key(KeyMailboxEncryption).String(); mode {
+	case "", EncryptionAllowed:
+		return false, nil
+	case EncryptionForbidden:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be %q or %q, got %q", KeyMailboxEncryption, EncryptionAllowed, EncryptionForbidden, mode)
 	}
 }
 
@@ -270,6 +300,10 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	encryptionForbidden, err := encryptionForbidden(cfg)
+	if err != nil {
+		return nil, err
+	}
 	deliveryPort, err := lmtpPort(postfix)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", postfixConfigPath, err)
@@ -295,6 +329,7 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		SetupEnabled:         initialSetup,
 		SetupPassword:        initialPassword,
 		MailboxMode:          mode,
+		EncryptionForbidden:  encryptionForbidden,
 		LMTPPort:             deliveryPort,
 		WebTLSCert:           tlsCert,
 		WebTLSKey:            tlsKey,

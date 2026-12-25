@@ -240,8 +240,8 @@ func TestGetMailListWithoutTexts(t *testing.T) {
 			if err != nil {
 				mt.Fatalf("read $project: %v", err)
 			}
-			if len(projection) != 2 {
-				mt.Errorf("$project has %d elements, want 2", len(projection))
+			if len(projection) != 3 {
+				mt.Errorf("$project has %d elements, want 3", len(projection))
 				continue
 			}
 			plain, rich := false, false
@@ -256,6 +256,10 @@ func TestGetMailListWithoutTexts(t *testing.T) {
 					rich = true
 					if value, ok := element.Value().AsInt64OK(); !ok || value != 0 {
 						mt.Errorf("mail.body.richtext = %v, want 0", element.Value())
+					}
+				case "sealed":
+					if value, ok := element.Value().AsInt64OK(); !ok || value != 0 {
+						mt.Errorf("sealed = %v, want 0", element.Value())
 					}
 				default:
 					mt.Errorf("unexpected $project element %q", element.Key())

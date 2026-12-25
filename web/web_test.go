@@ -11,6 +11,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,6 +25,8 @@ import (
 	"gostfix/auth"
 	"gostfix/common"
 	"gostfix/config"
+	"gostfix/db"
+	"gostfix/mailcrypt"
 
 	"github.com/gorilla/websocket"
 )
@@ -39,6 +42,17 @@ type fakeWebStorage struct {
 	updatedMap  any
 	deletedIDs  []string
 	readMarks   map[string]bool
+
+	password      string          // of all users
+	sealed        map[string]bool // mails and attachments that need key
+	key           *mailcrypt.AccountKey
+	keyErr        error // of OpenKeys
+	encryption    []common.MailboxEncryption
+	encryptionErr error
+	recovery      string
+	actionErr     error
+	calls         []string // of the actions in the settings
+	resumed       []string
 }
 
 func newFakeWebStorage() *fakeWebStorage {
@@ -75,6 +89,8 @@ func newFakeWebStorage() *fakeWebStorage {
 		},
 		attachments: map[string]bool{"alice@example.com:att1": true},
 		readMarks:   map[string]bool{},
+		password:    fakePassword,
+		sealed:      map[string]bool{},
 	}
 }
 
@@ -86,9 +102,12 @@ func (f *fakeWebStorage) AddUser(user, password, fullName string) error {
 	return nil
 }
 
-func (f *fakeWebStorage) UpdateUser(user, password, fullName string) error {
+func (f *fakeWebStorage) ChangeUser(user, oldPassword, password, fullName string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if oldPassword != f.password {
+		return common.ErrWrongPassword
+	}
 	if u, ok := f.users[user]; ok && fullName != "" {
 		u.FullName = fullName
 	}
@@ -151,13 +170,83 @@ func (f *fakeWebStorage) GetMailList(user, email, folder string, frame *common.F
 	return list, nil
 }
 
-func (f *fakeWebStorage) GetMail(user, id string) (*common.MailMetadata, error) {
+func (f *fakeWebStorage) ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if m, ok := f.mails[id]; ok {
-		return m, nil
+	m, ok := f.mails[id]
+	if !ok {
+		return nil, errors.New("not found")
 	}
-	return nil, errors.New("not found")
+	if f.sealed[id] && (key == nil || key != f.key) {
+		locked := &common.MailMetadata{Id: m.Id, Email: m.Email, Folder: m.Folder, Read: m.Read, Mail: &common.Mail{Header: m.Mail.Header,
+			Body: &common.MailBody{Attachments: m.Mail.Body.Attachments}}}
+		return locked, common.ErrMailLocked
+	}
+	return m, nil
+}
+
+type fakeFile struct{ *strings.Reader }
+
+func (fakeFile) Close() error { return nil }
+
+func (f *fakeWebStorage) OpenAttachment(user, id string, key *mailcrypt.AccountKey) (*db.Attachment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.attachments[user+":"+id] {
+		return nil, os.ErrNotExist
+	}
+	if f.sealed[id] && (key == nil || key != f.key) {
+		return nil, common.ErrMailLocked
+	}
+	return &db.Attachment{ReadSeekCloser: fakeFile{strings.NewReader("attachment-data")}, Sealed: f.sealed[id]}, nil
+}
+
+func (f *fakeWebStorage) OpenKeys(user, password string) (*mailcrypt.AccountKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.key, f.keyErr
+}
+
+func (f *fakeWebStorage) Encryption(user string) ([]common.MailboxEncryption, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.encryption, f.encryptionErr
+}
+
+// call records an action of the settings, all of them return the same.
+func (f *fakeWebStorage) call(password string, arguments ...any) (string, *mailcrypt.AccountKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprint(arguments...))
+	if password != f.password {
+		return "", nil, common.ErrWrongPassword
+	}
+	if f.actionErr != nil {
+		return "", nil, f.actionErr
+	}
+	return f.recovery, f.key, nil
+}
+
+func (f *fakeWebStorage) SetEncryption(user, password, email string, on bool) (string, *mailcrypt.AccountKey, error) {
+	return f.call(password, "set ", user, " ", email, " ", on)
+}
+
+func (f *fakeWebStorage) NewRecoveryKey(user, password string) (string, error) {
+	recovery, _, err := f.call(password, "recovery ", user)
+	return recovery, err
+}
+
+func (f *fakeWebStorage) RecoverKeys(user, password, recovery string) (*mailcrypt.AccountKey, error) {
+	_, key, err := f.call(password, "unlock ", user, " ", recovery)
+	return key, err
+}
+
+func (f *fakeWebStorage) ResumeConversions(user string, key *mailcrypt.AccountKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if key != nil {
+		f.resumed = append(f.resumed, user)
+	}
 }
 
 func (f *fakeWebStorage) SaveMail(email, folder string, m *common.Mail, read bool) error {
@@ -188,12 +277,6 @@ func (f *fakeWebStorage) DeleteMail(user, mailId string) error {
 	return nil
 }
 
-func (f *fakeWebStorage) CheckAttachment(user, attachment string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.attachments[user+":"+attachment]
-}
-
 func (f *fakeWebStorage) RegisterNotifier(notifier common.Notifier) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -207,9 +290,11 @@ type fakeWebAuth struct {
 	privileges map[string]int
 }
 
+const fakePassword = "secret"
+
 func newFakeWebAuth() *fakeWebAuth {
 	return &fakeWebAuth{
-		passwords:  map[string]string{"alice@example.com": "secret"},
+		passwords:  map[string]string{"alice@example.com": fakePassword},
 		tokens:     map[string]string{"alice@example.com": "tok-alice"},
 		privileges: map[string]int{"alice@example.com": 0},
 	}

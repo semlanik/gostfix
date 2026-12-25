@@ -19,6 +19,8 @@ func TestDeliverMail(t *testing.T) {
 	const alice, id = "alice@example.com", "0123456789abcdef01234567"
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
 	user := mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: alice}})
+	// Without keys the mailbox isn't encrypted.
+	keys := mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: alice}})
 	stat := func(name string) bson.D {
 		return mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: name, Value: int32(1)}})
 	}
@@ -38,8 +40,8 @@ func TestDeliverMail(t *testing.T) {
 	// The second ID is what an unset one looks like.
 	for _, id := range []string{id, "000000000000000000000000"} {
 		mt.Run("stores "+id, func(mt *mtest.T) {
-			s, rec := prepare(mt, user, mtest.CreateSuccessResponse(), stat("total"), stat("unread"))
-			if err := s.DeliverMail(context.Background(), alice, id, deliveredMail()); err != nil {
+			s, rec := prepare(mt, user, keys, mtest.CreateSuccessResponse(), stat("total"), stat("unread"))
+			if err := s.DeliverMail(context.Background(), alice, id, deliveredMail(), nil); err != nil {
 				mt.Fatal(err)
 			}
 			if len(rec.newMails) != 1 || len(rec.updates) != 1 || rec.newMails[0].Id != id || rec.newMails[0].Folder != common.Inbox || rec.newMails[0].Read {
@@ -66,38 +68,45 @@ func TestDeliverMail(t *testing.T) {
 		})
 	}
 	mt.Run("exists", func(mt *mtest.T) {
-		s, rec := prepare(mt, user, mtest.CreateWriteErrorsResponse(mtest.WriteError{Code: 11000, Message: "duplicate key"}))
-		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail()); !errors.Is(err, ErrMailExists) {
+		s, rec := prepare(mt, user, keys, mtest.CreateWriteErrorsResponse(mtest.WriteError{Code: 11000, Message: "duplicate key"}))
+		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail(), nil); !errors.Is(err, ErrMailExists) {
 			mt.Errorf("error = %v", err)
 		}
 		silent(mt, rec)
 	})
 	mt.Run("database error", func(mt *mtest.T) {
-		s, rec := prepare(mt, user, mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "failed"}))
-		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail()); err == nil || errors.Is(err, ErrMailExists) {
+		s, rec := prepare(mt, user, keys, mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "failed"}))
+		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail(), nil); err == nil || errors.Is(err, ErrMailExists) {
 			mt.Errorf("error = %v", err)
+		}
+		silent(mt, rec)
+	})
+	mt.Run("unknown state of the encryption", func(mt *mtest.T) {
+		s, rec := prepare(mt, user, mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "failed"}), mtest.CreateSuccessResponse())
+		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail(), nil); err == nil {
+			mt.Error("stored a mail that may have to be encrypted")
 		}
 		silent(mt, rec)
 	})
 	mt.Run("invalid id", func(mt *mtest.T) {
 		s, rec := prepare(mt)
-		if err := s.DeliverMail(context.Background(), alice, "xyz", deliveredMail()); err == nil || mt.GetStartedEvent() != nil {
+		if err := s.DeliverMail(context.Background(), alice, "xyz", deliveredMail(), nil); err == nil || mt.GetStartedEvent() != nil {
 			mt.Errorf("error = %v, or the database was asked", err)
 		}
 		silent(mt, rec)
 	})
 	mt.Run("unknown address", func(mt *mtest.T) {
 		s, rec := prepare(mt, mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch))
-		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail()); err == nil || errors.Is(err, ErrMailExists) {
+		if err := s.DeliverMail(context.Background(), alice, id, deliveredMail(), nil); err == nil || errors.Is(err, ErrMailExists) {
 			mt.Errorf("error = %v", err)
 		}
 		silent(mt, rec)
 	})
 	mt.Run("canceled", func(mt *mtest.T) {
-		s, rec := prepare(mt, user, mtest.CreateSuccessResponse(), stat("total"), stat("unread"))
+		s, rec := prepare(mt, user, keys, mtest.CreateSuccessResponse(), stat("total"), stat("unread"))
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := s.DeliverMail(ctx, alice, id, deliveredMail()); !errors.Is(err, context.Canceled) {
+		if err := s.DeliverMail(ctx, alice, id, deliveredMail(), nil); !errors.Is(err, context.Canceled) {
 			mt.Errorf("error = %v", err)
 		}
 		silent(mt, rec)

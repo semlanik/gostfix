@@ -63,7 +63,7 @@ func issues(t *testing.T, docker *fakeDocker) {
 
 // behindNginx are the answers for a new installation with a certificate that is found or requested.
 func behindNginx(dir string, request bool) []string {
-	answers := []string{dir, "example.com", "", "2", "", "", "", "", "1", "", "1", "", "alice@example.com", "", "", "", "1", ""}
+	answers := []string{dir, "example.com", "", "2", "", "", "", "", "1", "", "1", "", "", "alice@example.com", "", "", "", "1", ""}
 	if request {
 		answers = append(answers, "admin@example.com", "y", "1")
 	}
@@ -141,7 +141,7 @@ func TestCertificateLeaveNeedsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(hooks, 0755)
-	leave := append(append([]string{dir, "3"}, slices.Repeat([]string{""}, 12)...), "3", "y")
+	leave := append(append([]string{dir, "3"}, slices.Repeat([]string{""}, 13)...), "3", "y")
 	if out, err := runWizard(t, docker, nil, leave...); err == nil || !strings.Contains(err.Error(), "sudo") || docker.has("docker stop") {
 		t.Errorf("%v\n%s", err, out)
 	}
@@ -187,7 +187,7 @@ func TestCertificateLeaveAndGoBack(t *testing.T) {
 	dir, docker := withCertbot(t)
 	source(t, buildB)
 	// Settings: everything stays, only the certificate is self-signed.
-	if out, err := runWizard(t, docker, nil, append(append([]string{dir, "3"}, slices.Repeat([]string{""}, 12)...), "3", "y")...); err != nil {
+	if out, err := runWizard(t, docker, nil, append(append([]string{dir, "3"}, slices.Repeat([]string{""}, 13)...), "3", "y")...); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if hookExists() || strings.Contains(read(t, dir, "gostfixwizard.json"), `"name"`) {

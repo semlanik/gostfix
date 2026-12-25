@@ -68,8 +68,8 @@ func TestAskWebAccessDefault(t *testing.T) {
 	}
 }
 
-// Domain, host, access, port, mail address, 587, database, its password, mailboxes, delivery, user, name.
-var untilCertificate = slices.Repeat([]string{""}, 12)
+// Domain, host, access, port, mail address, 587, database, its password, mailboxes, delivery, encryption, user, name.
+var untilCertificate = slices.Repeat([]string{""}, 13)
 
 func TestAskCertbotHasCertificate(t *testing.T) {
 	letsEncrypt(t)
@@ -138,7 +138,7 @@ func TestAskTakeOverUsers(t *testing.T) {
 		o := testOptions(t)
 		o.MarkUserCreated() // by an interrupted run
 		o.TakeOver, o.User.Password = true, ""
-		out := askAgain(t, &recordingRunner{}, &o, append(slices.Clone(untilCertificate[:10]), answer)...)
+		out := askAgain(t, &recordingRunner{}, &o, append(slices.Clone(untilCertificate[:11]), answer)...)
 		if o.needsUser() != asks || strings.Contains(out, "Password of the default user") != asks {
 			t.Errorf("answer %q: needsUser = %v\n%s", answer, o.needsUser(), out)
 		}

@@ -38,6 +38,7 @@ import (
 	"strings"
 	"syscall"
 
+	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
 
@@ -48,6 +49,7 @@ import (
 type UserEmailManager interface {
 	AddUser(user, password, fullName string) error
 	UpdateUser(user, password, fullName string) error
+	ForceUpdateUser(user, password, fullName string) error
 	RemoveUser(user string) error
 	AddEmail(user, email string) error
 	RemoveEmail(user, email string) error
@@ -69,7 +71,7 @@ Commands:
 	rm - removes record from gostfix database
 
 Examples:
-	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-update-existing]
+	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-update-existing] [-lock-mails]
 	gostfixmanage email add <user> <email> [-skip-existing]
 	gostfixmanage check-format [-init | -expect <format>]
 	gostfixmanage migrate
@@ -151,6 +153,8 @@ type addOptions struct {
 	passwordStdin bool
 	// updateExisting sets password and name of a user that already exists.
 	updateExisting bool
+	// lockMails sets a password that doesn't open the encrypted mails of the user.
+	lockMails bool
 	// skipExisting accepts an email that already belongs to the user.
 	skipExisting bool
 }
@@ -162,6 +166,7 @@ func parseAddOptions(args []string) (addOptions, error) {
 	flags.StringVar(&opts.fullName, "full-name", "", "")
 	flags.BoolVar(&opts.passwordStdin, "password-stdin", false, "")
 	flags.BoolVar(&opts.updateExisting, "update-existing", false, "")
+	flags.BoolVar(&opts.lockMails, "lock-mails", false, "")
 	flags.BoolVar(&opts.skipExisting, "skip-existing", false, "")
 	// Handled by config.LoadServiceConfig
 	flags.Bool("useExternal", false, "")
@@ -216,6 +221,9 @@ func manageUsers(args []string, storage UserEmailManager, readPassword func() (s
 		if err != nil {
 			return err
 		}
+		if opts.lockMails && !opts.updateExisting {
+			return errors.New("-lock-mails needs -update-existing")
+		}
 		if opts.passwordStdin {
 			readPassword = func() (string, error) { return readPasswordLine(in) }
 		}
@@ -225,10 +233,22 @@ func manageUsers(args []string, storage UserEmailManager, readPassword func() (s
 		}
 		if err := storage.AddUser(args[1], password, opts.fullName); err != nil {
 			if opts.updateExisting && errors.Is(err, db.ErrUserExists) {
-				if err := storage.UpdateUser(args[1], password, opts.fullName); err != nil {
+				if opts.lockMails {
+					err = storage.ForceUpdateUser(args[1], password, opts.fullName)
+				} else {
+					err = storage.UpdateUser(args[1], password, opts.fullName)
+				}
+				if err != nil {
+					if errors.Is(err, common.ErrKeysLocked) {
+						return fmt.Errorf("%s has encrypted mailboxes: with a new password their mails can only be read again after the user has entered the recovery key in the settings of the web interface. Nothing was changed. Repeat it with -lock-mails to set the password anyway", args[1])
+					}
 					return fmt.Errorf("error updating user: %w", err)
 				}
-				fmt.Fprintf(out, "User %s already existed and was updated\n", args[1])
+				if opts.lockMails {
+					fmt.Fprintf(out, "User %s already existed and was updated. The recovery key is needed to read encrypted mails\n", args[1])
+				} else {
+					fmt.Fprintf(out, "User %s already existed and was updated\n", args[1])
+				}
 				return nil
 			}
 			return fmt.Errorf("error adding user: %w", err)

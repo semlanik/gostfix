@@ -32,11 +32,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"gostfix/common"
+	"gostfix/mailcrypt"
 	"gostfix/service"
 	"gostfix/utils"
 )
@@ -64,8 +66,12 @@ func (r Receivers) Reconfigure() {
 // Storage is the subset of db.Storage required by Inbox.
 type Storage interface {
 	HasEmail(ctx context.Context, email string) (bool, error)
-	// DeliverMail returns common.ErrMailExists if there is a mail with this id.
-	DeliverMail(ctx context.Context, email, id string, m *common.Mail) error
+	HasMail(ctx context.Context, email, id string) (bool, error)
+	// DeliveryKey returns nil if the mailbox isn't encrypted.
+	DeliveryKey(ctx context.Context, email string) (*mailcrypt.MailboxKey, error)
+	// DeliverMail returns common.ErrMailExists if there is a mail with this id,
+	// and common.ErrKeyChanged if key isn't the one of the mailbox anymore.
+	DeliverMail(ctx context.Context, email, id string, m *common.Mail, key *mailcrypt.MailboxKey) error
 }
 
 // Inbox stores the mail of all receivers.
@@ -82,6 +88,16 @@ func NewInbox(storage Storage, attachmentsPath string) (*Inbox, error) {
 	if attachmentsPath != "" && !utils.DirectoryExists(attachmentsPath) {
 		if err := os.MkdirAll(attachmentsPath, 0755); err != nil {
 			return nil, err
+		}
+	}
+	if attachmentsPath != "" {
+		// A crash leaves them, maybe with readable parts of encrypted mails.
+		// Nothing else writes files yet.
+		unfinished, _ := filepath.Glob(filepath.Join(attachmentsPath, "*"+utils.TemporarySuffix))
+		for _, path := range unfinished {
+			if err := os.Remove(path); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return &Inbox{storage: storage, attachmentsPath: attachmentsPath, running: map[string]chan struct{}{}}, nil
@@ -136,19 +152,51 @@ func (i *Inbox) Deliver(ctx context.Context, raw []byte, env Envelope) (stored b
 	}
 	defer release()
 
-	message, err := parseMessage(raw, env, i.attachmentsPath)
+	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
+	defer cancel()
+	exists, err := i.storage.HasMail(ctx, env.Recipient, env.ID)
+	if err != nil || exists {
+		return false, err
+	}
+	for range keyAttempts {
+		stored, err = i.deliver(ctx, raw, env)
+		if !errors.Is(err, common.ErrKeyChanged) {
+			break
+		}
+	}
+	return stored, err
+}
+
+// keyAttempts is how often a delivery starts again because the user turns the
+// encryption on or off at the same time.
+const keyAttempts = 3
+
+func (i *Inbox) deliver(ctx context.Context, raw []byte, env Envelope) (stored bool, err error) {
+	// Without an answer the mail isn't stored: it may have to be encrypted.
+	key, err := i.storage.DeliveryKey(ctx, env.Recipient)
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
-	defer cancel()
-	err = i.storage.DeliverMail(ctx, env.Recipient, message.ID, message.Mail)
+	message, err := parseMessage(raw, env, i.attachmentsPath, key)
+	if err != nil {
+		return false, err
+	}
+	err = i.storage.DeliverMail(ctx, env.Recipient, message.ID, message.Mail, key)
 	if errors.Is(err, common.ErrMailExists) {
 		return false, nil
 	}
-	if err != nil {
+	// A changed key is noticed before anything is stored.
+	if errors.Is(err, common.ErrKeyChanged) || err != nil && i.missing(ctx, env) {
 		message.discard(i.attachmentsPath)
-		return false, err
 	}
-	return true, nil
+	return err == nil, err
+}
+
+// missing tells whether the mail is surely not stored. The connection may break
+// after the database has stored it, then its files are needed.
+func (i *Inbox) missing(ctx context.Context, env Envelope) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	exists, err := i.storage.HasMail(ctx, env.Recipient, env.ID)
+	return err == nil && !exists
 }

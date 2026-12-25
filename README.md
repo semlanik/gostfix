@@ -210,7 +210,8 @@ the wizard asks for the contact e-mail again. `letsencrypt/` in the data directo
 # Configuration
 
 `mailbox_mode` in `main.ini` is `single` (one mailbox per account) or `multiple` (default). `tls_cert` and `tls_key` in the
-section `[web]` turn on HTTPS, then no reverse proxy is needed.
+section `[web]` turn on HTTPS, then no reverse proxy is needed. `mailbox_encryption` is `allowed` (default) or `forbidden`, see
+"Encrypted mailboxes".
 
 ## Delivery
 
@@ -240,6 +241,36 @@ virtual_transport = lmtp:inet:127.0.0.1:65202
 lmtp_line_length_limit = 0
 lmtp_destination_concurrency_limit = 2
 ```
+
+## Encrypted mailboxes
+
+Users can encrypt each of their mailboxes in the settings of the web interface. It is off until they turn it on. Whoever gets the
+database, the attachments or a backup then can't read the texts and attachments of these mails without the password of the user.
+Existing mails are encrypted in the background, and decrypted again if the user turns it off.
+
+- **Without the password and the recovery key these mails are lost**, the administrator can't help. The recovery key is shown once,
+  when the first mailbox is encrypted. A new one can be made in the settings.
+- Sender, recipients, subject, date, folder, read state and the names of attachments stay readable.
+- Old backups and traces on the disk keep the mails as they were. New mail is readable in the queue of postfix, and in mailbox files,
+  until it is stored.
+- It doesn't protect from somebody who controls the running server: gostfix sees new mail when it arrives, and passwords at the login.
+- The encryption is only as good as the password.
+
+`mailbox_encryption = forbidden` in `main.ini` keeps users from encrypting more mailboxes, the wizard asks for it. Mailboxes that
+are encrypted already stay encrypted, and their users can turn it off.
+
+`gostfixmanage` refuses to set another password for a user with encrypted mailboxes, because it can't open the keys without the
+old one. `-lock-mails` sets it anyway:
+
+```
+docker compose run --rm gostfix manage user add bob@example.com -update-existing -lock-mails
+```
+
+The user signs in with the new password and enters the recovery key in the settings, until then the encrypted mails stay locked. If
+the recovery key is lost too, the encryption can still be turned off for new mail, the old texts and attachments stay unreadable.
+
+An older gostfix refuses the data of this version, also if nobody encrypts a mailbox. The update itself changes no mails.
+Without gostfixwizard, stop gostfix and run `gostfixmanage migrate` once after the update.
 
 # Nginx
 

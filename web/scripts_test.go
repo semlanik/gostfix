@@ -32,18 +32,25 @@ import (
 )
 
 // TestIndexJS runs the tests of js/index.js.
-func TestIndexJS(t *testing.T) {
+func TestIndexJS(t *testing.T) { runNodeTest(t, "js/index.js", "testdata/index_test.js") }
+
+// TestEncryptionJS runs the tests of js/encryption.js.
+func TestEncryptionJS(t *testing.T) {
+	runNodeTest(t, "js/encryption.js", "testdata/encryption_test.js")
+}
+
+func runNodeTest(t *testing.T, script, tests string) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node isn't installed")
 	}
 	// Opened here, so that go test doesn't take an old result after a change.
-	for _, name := range []string{"js/index.js", "testdata/index_test.js"} {
+	for _, name := range []string{script, tests} {
 		if _, err := os.ReadFile(name); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if out, err := exec.Command(node, "--test", "testdata/index_test.js").CombinedOutput(); err != nil {
+	if out, err := exec.Command(node, "--test", tests).CombinedOutput(); err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
 }
