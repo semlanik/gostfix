@@ -62,7 +62,7 @@ func (c *cryptTest) start(database *mongo.Database, opts ...StorageOption) {
 	}
 	c.s = NewStorageForTesting(database, append(opts, WithAttachmentsPath(c.dir))...)
 	var err error
-	if c.inbox, err = delivery.NewInbox(c.s, c.dir); err != nil {
+	if c.inbox, err = delivery.NewInbox(c.s, c.dir, ""); err != nil {
 		c.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -176,6 +176,14 @@ func (c *cryptTest) checkReadable(email string, count int, key *mailcrypt.Accoun
 			if err != nil {
 				c.Errorf("OpenAttachment: %v", err)
 				continue
+			}
+			if file.Sealed {
+				if data, err := io.ReadAll(file); err == nil || len(data) > 0 {
+					c.Errorf("encrypted data can be read: %q, %v", data, err)
+				}
+			}
+			if err := file.Load(); err != nil {
+				c.Errorf("Load: %v", err)
 			}
 			content, err := io.ReadAll(file)
 			_ = file.Close()

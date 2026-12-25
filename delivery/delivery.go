@@ -33,11 +33,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"gostfix/common"
+	"gostfix/config"
 	"gostfix/mailcrypt"
 	"gostfix/service"
 	"gostfix/utils"
@@ -78,13 +80,15 @@ type Storage interface {
 type Inbox struct {
 	storage         Storage
 	attachmentsPath string
+	delimiters      string // see config.StripExtension
 
 	mu      sync.Mutex
 	running map[string]chan struct{} // by ID, closed at the end of the delivery
 }
 
 // NewInbox creates the directory of the attachments. Without one they are dropped.
-func NewInbox(storage Storage, attachmentsPath string) (*Inbox, error) {
+// delimiters is recipient_delimiter of postfix.
+func NewInbox(storage Storage, attachmentsPath, delimiters string) (*Inbox, error) {
 	if attachmentsPath != "" && !utils.DirectoryExists(attachmentsPath) {
 		if err := os.MkdirAll(attachmentsPath, 0755); err != nil {
 			return nil, err
@@ -100,14 +104,29 @@ func NewInbox(storage Storage, attachmentsPath string) (*Inbox, error) {
 			}
 		}
 	}
-	return &Inbox{storage: storage, attachmentsPath: attachmentsPath, running: map[string]chan struct{}{}}, nil
+	return &Inbox{storage: storage, attachmentsPath: attachmentsPath, delimiters: delimiters, running: map[string]chan struct{}{}}, nil
 }
 
 // HasEmail tells whether there is an inbox for the address, in any case.
 func (i *Inbox) HasEmail(ctx context.Context, email string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
-	return i.storage.HasEmail(ctx, strings.ToLower(email))
+	mailbox, err := i.mailbox(ctx, strings.ToLower(email))
+	return mailbox != "", err
+}
+
+// mailbox returns the address that gets the mail for a recipient, "" if there is
+// none. Like postfix it first looks for the complete address, then for the one
+// without the extension.
+func (i *Inbox) mailbox(ctx context.Context, recipient string) (string, error) {
+	for _, address := range slices.Compact([]string{recipient, config.StripExtension(recipient, i.delimiters)}) {
+		if known, err := i.storage.HasEmail(ctx, address); err != nil {
+			return "", err
+		} else if known {
+			return address, nil
+		}
+	}
+	return "", nil
 }
 
 // acquire waits until no other attempt delivers the same mail. They use the same
@@ -154,12 +173,21 @@ func (i *Inbox) Deliver(ctx context.Context, raw []byte, env Envelope) (stored b
 
 	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 	defer cancel()
-	exists, err := i.storage.HasMail(ctx, env.Recipient, env.ID)
+	mailbox := env.Recipient
+	if config.StripExtension(mailbox, i.delimiters) != mailbox {
+		if mailbox, err = i.mailbox(ctx, env.Recipient); err != nil {
+			return false, err
+		}
+		if mailbox == "" {
+			return false, errNoMailbox
+		}
+	}
+	exists, err := i.storage.HasMail(ctx, mailbox, env.ID)
 	if err != nil || exists {
 		return false, err
 	}
 	for range keyAttempts {
-		stored, err = i.deliver(ctx, raw, env)
+		stored, err = i.deliver(ctx, raw, env, mailbox)
 		if !errors.Is(err, common.ErrKeyChanged) {
 			break
 		}
@@ -167,13 +195,17 @@ func (i *Inbox) Deliver(ctx context.Context, raw []byte, env Envelope) (stored b
 	return stored, err
 }
 
+// errNoMailbox is temporary: postfix asks again before the next attempt.
+var errNoMailbox = errors.New("the mailbox doesn't exist any more")
+
 // keyAttempts is how often a delivery starts again because the user turns the
 // encryption on or off at the same time.
 const keyAttempts = 3
 
-func (i *Inbox) deliver(ctx context.Context, raw []byte, env Envelope) (stored bool, err error) {
+// deliver leaves the recipient as postfix wrote it: a mail without To gets it.
+func (i *Inbox) deliver(ctx context.Context, raw []byte, env Envelope, mailbox string) (stored bool, err error) {
 	// Without an answer the mail isn't stored: it may have to be encrypted.
-	key, err := i.storage.DeliveryKey(ctx, env.Recipient)
+	key, err := i.storage.DeliveryKey(ctx, mailbox)
 	if err != nil {
 		return false, err
 	}
@@ -181,12 +213,12 @@ func (i *Inbox) deliver(ctx context.Context, raw []byte, env Envelope) (stored b
 	if err != nil {
 		return false, err
 	}
-	err = i.storage.DeliverMail(ctx, env.Recipient, message.ID, message.Mail, key)
+	err = i.storage.DeliverMail(ctx, mailbox, message.ID, message.Mail, key)
 	if errors.Is(err, common.ErrMailExists) {
 		return false, nil
 	}
 	// A changed key is noticed before anything is stored.
-	if errors.Is(err, common.ErrKeyChanged) || err != nil && i.missing(ctx, env) {
+	if errors.Is(err, common.ErrKeyChanged) || err != nil && i.missing(ctx, mailbox, env.ID) {
 		message.discard(i.attachmentsPath)
 	}
 	return err == nil, err
@@ -194,9 +226,9 @@ func (i *Inbox) deliver(ctx context.Context, raw []byte, env Envelope) (stored b
 
 // missing tells whether the mail is surely not stored. The connection may break
 // after the database has stored it, then its files are needed.
-func (i *Inbox) missing(ctx context.Context, env Envelope) bool {
+func (i *Inbox) missing(ctx context.Context, mailbox, id string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	exists, err := i.storage.HasMail(ctx, env.Recipient, env.ID)
+	exists, err := i.storage.HasMail(ctx, mailbox, id)
 	return err == nil && !exists
 }

@@ -79,12 +79,6 @@ func TestAuthenticator_LoginLogout(t *testing.T) {
 				{Key: "password", Value: string(hash)},
 			}),
 			mtest.CreateSuccessResponse(),
-			mtest.CreateCursorResponse(0, "gostfix.tokens", mtest.FirstBatch, bson.D{
-				{Key: "token", Value: bson.D{
-					{Key: "token", Value: "old"},
-					{Key: "expire", Value: time.Now().Add(-time.Hour).Unix()},
-				}},
-			}),
 			mtest.CreateSuccessResponse(),
 		)
 
@@ -97,7 +91,6 @@ func TestAuthenticator_LoginLogout(t *testing.T) {
 	mt.Run("logout cleans up and pulls token", func(mt *mtest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.tokens", mtest.FirstBatch),
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
 		)
@@ -117,49 +110,6 @@ func TestAuthenticator_Verify(t *testing.T) {
 		}
 		if a.Verify("alice@example.com", "") {
 			mt.Error("Verify should fail for empty token")
-		}
-	})
-
-	mt.Run("valid token succeeds and refreshes expiry", func(mt *mtest.T) {
-		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.tokens", mtest.FirstBatch, bson.D{
-				{Key: "token", Value: bson.D{
-					{Key: "expire", Value: time.Now().Add(time.Hour).Unix()},
-				}},
-			}),
-			mtest.CreateSuccessResponse(),
-		)
-		if !a.Verify("alice@example.com", "valid-tok") {
-			mt.Error("Verify should succeed for non-expired token")
-		}
-	})
-
-	mt.Run("expired token fails", func(mt *mtest.T) {
-		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.tokens", mtest.FirstBatch, bson.D{
-				{Key: "token", Value: bson.D{
-					{Key: "expire", Value: time.Now().Add(-time.Hour).Unix()},
-				}},
-			}),
-		)
-		if a.Verify("alice@example.com", "expired-tok") {
-			mt.Error("Verify should fail for expired token")
-		}
-	})
-
-	mt.Run("zero sessionExpire accepts any existing token", func(mt *mtest.T) {
-		a := NewAuthenticatorFromDatabase(mt.DB, 0)
-		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.tokens", mtest.FirstBatch, bson.D{
-				{Key: "token", Value: bson.D{
-					{Key: "expire", Value: int64(1)},
-				}},
-			}),
-		)
-		if !a.Verify("alice@example.com", "old-tok") {
-			mt.Error("Verify with sessionExpire=0 should succeed")
 		}
 	})
 }

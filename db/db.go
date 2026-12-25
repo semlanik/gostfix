@@ -35,7 +35,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -117,12 +116,19 @@ func qualifiedMailCollection(user string) string {
 	return "mb" + hex.EncodeToString(sum[:])
 }
 
+// operationTimeout ends every operation that has no deadline of its own: a
+// database that doesn't answer must not stop the delivery of mail for ever.
+const operationTimeout = time.Minute
+
+// wholeMailboxTimeout is for operations that look at all mails of a mailbox.
+const wholeMailboxTimeout = 10 * time.Minute
+
 // Connect returns the database of gostfix without reading or changing it.
 func Connect(cfg config.DatabaseConfig) (*mongo.Database, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.GetURI()))
+	client, err := mongo.Connect(ctx, options.Client().SetTimeout(operationTimeout).ApplyURI(cfg.GetURI()))
 	if err != nil {
 		return nil, err
 	}
@@ -164,15 +170,7 @@ func NewStorageFromDatabase(database *mongo.Database, opts ...StorageOption) (*S
 		}
 	}
 
-	index := mongo.IndexModel{
-		Keys:    bson.M{"user": 1},
-		Options: options.Index().SetUnique(true),
-	}
-	// Initial database setup
-	_, _ = s.usersCollection.Indexes().CreateOne(context.Background(), index)
-	_, _ = s.tokensCollection.Indexes().CreateOne(context.Background(), index)
-	_, _ = s.emailsCollection.Indexes().CreateOne(context.Background(), index)
-
+	s.ensureUnique(context.Background())
 	return s, nil
 }
 
@@ -211,7 +209,11 @@ func (s *Storage) AddUser(user, password, fullName string) error {
 		return err
 	}
 
-	if err = s.addEmail(user, user, true); err != nil {
+	// Of an earlier user with this name.
+	if _, err = s.tokensCollection.DeleteOne(context.Background(), bson.M{"user": user}); err == nil {
+		err = s.addEmail(user, user, true)
+	}
+	if err != nil {
 		_, _ = s.usersCollection.DeleteOne(context.Background(), bson.M{"user": user})
 		return err
 	}
@@ -242,7 +244,9 @@ func (s *Storage) RemoveUser(user string) error {
 	if _, err := s.usersCollection.DeleteOne(context.Background(), userFilter); err != nil {
 		return err
 	}
-	return nil
+	// Last: until the user is gone a login may add one.
+	_, err = s.tokensCollection.DeleteOne(context.Background(), userFilter)
+	return err
 }
 
 // userFields returns what a change of a user sets. Invalid names are ignored.
@@ -274,28 +278,29 @@ func (s *Storage) ForceUpdateUser(user, password, fullName string) error {
 }
 
 func (s *Storage) updateUser(user, password, fullName string, force bool) error {
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-	ctx := context.Background()
-	a, err := s.account(ctx, user)
+	changed := false
+	err := s.changeAccount(context.Background(), user, func(a *account) (*accountKeys, bson.M, error) {
+		password := password // another attempt has to compare it again
+		if a.Keys != nil && password != "" {
+			if bcrypt.CompareHashAndPassword([]byte(a.Password), []byte(password)) == nil {
+				password = ""
+			} else if !force {
+				return nil, nil, common.ErrKeysLocked
+			}
+		}
+		fields, err := userFields(password, fullName)
+		changed = fields["password"] != nil
+		return a.Keys, fields, err
+	})
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil
 	}
-	if err != nil {
+	if err != nil || !changed {
 		return err
 	}
-	if a.Keys != nil && password != "" {
-		if bcrypt.CompareHashAndPassword([]byte(a.Password), []byte(password)) == nil {
-			password = ""
-		} else if !force {
-			return common.ErrKeysLocked
-		}
-	}
-	fields, err := userFields(password, fullName)
-	if err != nil || len(fields) == 0 {
-		return err
-	}
-	return s.saveAccount(ctx, a, a.Keys, fields)
+	// Whoever is signed in with the old password has to sign in again.
+	_, err = s.tokensCollection.DeleteOne(context.Background(), bson.M{"user": user})
+	return err
 }
 
 func (s *Storage) AddEmail(user string, email string) error {
@@ -322,26 +327,30 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 		return ErrEmailExists
 	}
 
-	emailParts := strings.Split(email, "@")
-	if len(emailParts) != 2 || emailParts[0] == "" || emailParts[1] == "" {
+	if !utils.ValidMailbox(email) {
 		return errors.New("invalid email format")
-	}
-
-	if s.vmailbox != nil {
-		if err := s.vmailbox.Add(email); err != nil {
-			return fmt.Errorf("unable to add email to virtual mailbox map: %w", err)
-		}
 	}
 
 	_, err = s.emailsCollection.UpdateOne(context.Background(),
 		bson.M{"user": user},
 		bson.M{"$addToSet": bson.M{"email": email}},
 		options.Update().SetUpsert(upsert))
-	if err != nil && s.vmailbox != nil {
-		_ = s.vmailbox.Remove(email)
+	if mongo.IsDuplicateKeyError(err) {
+		return ErrEmailExists
+	}
+	if err != nil {
+		return err
 	}
 
-	return err
+	// After the database: before it the address may still become the one of
+	// somebody else, whose entry must not be changed.
+	if s.vmailbox != nil {
+		if err := s.vmailbox.Add(email, user); err != nil {
+			_, undo := s.emailsCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$pull": bson.M{"email": email}})
+			return errors.Join(fmt.Errorf("unable to add email to virtual mailbox map: %w", err), undo)
+		}
+	}
+	return nil
 }
 
 func (s *Storage) RemoveEmails(user string, emails []string) error {
@@ -362,9 +371,7 @@ func (s *Storage) RemoveEmails(user string, emails []string) error {
 			}
 		}
 
-		mailsCollection := s.db.Collection(qualifiedMailCollection(user))
-		if _, err := mailsCollection.DeleteMany(context.Background(),
-			bson.M{"email": email}); err != nil {
+		if err := s.deleteMails(user, email); err != nil {
 			return err
 		}
 		// After the mails, see DeleteMail.
@@ -383,6 +390,13 @@ func (s *Storage) RemoveEmails(user string, emails []string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Storage) deleteMails(user, email string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wholeMailboxTimeout)
+	defer cancel()
+	_, err := s.db.Collection(qualifiedMailCollection(user)).DeleteMany(ctx, bson.M{"email": email})
+	return err
 }
 
 func (s *Storage) RemoveEmail(user string, email string) error {
@@ -722,14 +736,36 @@ func (s *Storage) GetFolders(email string) []*common.Folder {
 	}
 }
 
+// emailOwners returns the login of the owner of each address.
+func (s *Storage) emailOwners(ctx context.Context) (map[string]string, error) {
+	cur, err := s.emailsCollection.Find(ctx, bson.M{})
+	if err != nil {
+		return nil, err
+	}
+	var users []struct {
+		User  string
+		Email []string
+	}
+	if err := cur.All(ctx, &users); err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for _, u := range users {
+		for _, email := range u.Email {
+			owners[email] = u.User
+		}
+	}
+	return owners, nil
+}
+
 func (s *Storage) ReadEmailMaps() (map[string]string, error) {
-	registeredEmails, err := s.GetAllEmails()
+	owners, err := s.emailOwners(context.Background())
 	if err != nil {
 		return nil, err
 	}
 
 	if s.vmailbox != nil {
-		if err := s.vmailbox.EnsureConsistency(registeredEmails); err != nil {
+		if err := s.vmailbox.EnsureConsistency(owners); err != nil {
 			return nil, fmt.Errorf("unable to synchronize virtual mailbox map: %w", err)
 		}
 	}
@@ -739,8 +775,13 @@ func (s *Storage) ReadEmailMaps() (map[string]string, error) {
 		base = config.DefaultMailboxBase
 	}
 
-	emailMaps := make(map[string]string, len(registeredEmails))
-	for _, email := range registeredEmails {
+	emailMaps := make(map[string]string, len(owners))
+	for email := range owners {
+		// Older versions accepted such addresses.
+		if email != filepath.Base(email) || !filepath.IsLocal(email) {
+			log.Printf("The address %q can't be the name of a mailbox file, it is ignored", email)
+			continue
+		}
 		emailMaps[email] = filepath.Join(base, email)
 	}
 	return emailMaps, nil
@@ -765,7 +806,9 @@ func (s *Storage) removeAttachment(attachmentId string) error {
 func (s *Storage) attachmentIDs(user, email string) ([]string, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	cur, err := mailsCollection.Aggregate(context.Background(), bson.A{
+	ctx, cancel := context.WithTimeout(context.Background(), wholeMailboxTimeout)
+	defer cancel()
+	cur, err := mailsCollection.Aggregate(ctx, bson.A{
 		bson.M{"$match": bson.M{"email": email}},
 		bson.M{"$project": bson.M{"mail.body.attachments": 1}},
 		bson.M{"$unwind": "$mail.body.attachments"},
@@ -777,7 +820,7 @@ func (s *Storage) attachmentIDs(user, email string) ([]string, error) {
 	defer cur.Close(context.Background())
 
 	var ids []string
-	for cur.Next(context.Background()) {
+	for cur.Next(ctx) {
 		var attachment common.AttachmentHeader
 		if err := cur.Decode(&attachment); err != nil {
 			log.Printf("Unable to decode attachment: %v", err)

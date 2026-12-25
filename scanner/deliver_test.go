@@ -28,7 +28,7 @@ const attachmentBody = "Content-Type: multipart/mixed; boundary=\"b\"\n\n--b\nCo
 
 func newScanner(t *testing.T, storage *fakeMailStorage, importer bool, attachments string) *MailScanner {
 	t.Helper()
-	inbox, err := delivery.NewInbox(storage, attachments)
+	inbox, err := delivery.NewInbox(storage, attachments, "")
 	if err != nil {
 		t.Fatal(err)
 	}

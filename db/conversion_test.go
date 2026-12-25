@@ -3,6 +3,10 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,7 +15,9 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // The settings page stops to ask when it sees a failure or missing keys.
@@ -136,8 +142,43 @@ func TestConversionQueries(t *testing.T) {
 	}
 }
 
-// After an error of the database it goes on by itself: the settings page shows a
-// conversion that runs.
+// A database that goes away isn't a problem of the mails.
+func TestEachStopsWithoutDatabase(t *testing.T) {
+	ctx := context.Background()
+	s := mongoStorage(t, nil, func(bson.Raw) {}) // no conversions run beside it
+	mails := s.db.Collection(qualifiedMailCollection(mongoTestUser))
+	for range 3 {
+		if _, err := mails.InsertOne(ctx, bson.M{"email": mongoTestUser}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := accountKeys{Mailboxes: []mailboxKey{{MailboxKey: mailcrypt.MailboxKey{ID: "key"}, Email: mongoTestUser, State: common.EncryptionSealing}}}
+	if _, err := s.usersCollection.UpdateOne(ctx, bson.M{"user": mongoTestUser}, bson.M{"$set": bson.M{"keys": keys}}, options.Update().SetUpsert(true)); err != nil {
+		t.Fatal(err)
+	}
+	conversion := conversion{s: s, user: mongoTestUser, mailbox: keys.Mailboxes[0], mails: mails}
+	for _, tt := range []struct {
+		err           error
+		calls, failed int
+	}{{fmt.Errorf("update: %w", mongo.CommandError{Code: 11600}), 1, 0}, {errors.New("damaged"), 3, 3}} {
+		calls := 0
+		failed, err := conversion.each(ctx, bson.M{"email": mongoTestUser}, nil, func(context.Context, *convertedMail) error { calls++; return tt.err })
+		if calls != tt.calls || failed != tt.failed || tt.failed == 0 && !errors.Is(err, tt.err) || tt.failed > 0 && err != nil {
+			t.Errorf("%v: %d calls, %d failed, %v", tt.err, calls, failed, err)
+		}
+	}
+}
+
+// lineCounter counts what is written to the log.
+type lineCounter struct{ atomic.Int32 }
+
+func (c *lineCounter) Write(p []byte) (int, error) {
+	c.Add(1)
+	return len(p), nil
+}
+
+// After an error of the database it goes on by itself, and the settings page shows
+// a conversion that runs instead of mails that can't be changed.
 func TestConversionAfterDatabaseError(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
 	mt.Run("retry", func(mt *mtest.T) {
@@ -146,18 +187,20 @@ func TestConversionAfterDatabaseError(t *testing.T) {
 		found := mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: user}, {Key: "keys", Value: bson.D{
 			{Key: "mailboxes", Value: bson.A{bson.D{{Key: "email", Value: user}, {Key: "state", Value: common.EncryptionSealing}}}},
 		}}})
-		// The search and the account fail once. The mailbox gets its turn then, and
-		// fails because there are no more answers.
-		mt.AddMockResponses(down, found, down, found)
+		// The search and the account fail once, then the mails of the mailbox do.
+		mt.AddMockResponses(down, found, down, found, down, found, down, found, down)
+		var errs lineCounter
+		log.SetOutput(&errs)
+		defer log.SetOutput(os.Stderr)
 		s := NewStorageForTesting(mt.DB)
 		s.conversions.pause = time.Millisecond
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { defer close(done); s.RunConversions(ctx) }()
 		defer func() { cancel(); <-done }()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-			if failed, _ := s.conversions.status(user); failed == 1 {
-				break
+		for deadline := time.Now().Add(10 * time.Second); errs.Load() < 5; time.Sleep(time.Millisecond) {
+			if failed, _ := s.conversions.status(user); failed != 0 {
+				mt.Fatalf("%d mails can't be changed, but only the database is down", failed)
 			}
 			if time.Now().After(deadline) {
 				mt.Fatal("the conversion didn't go on")
@@ -191,5 +234,25 @@ func TestRetryAfterRunWithKey(t *testing.T) {
 	s.retryConversion(user, nil)
 	if _, _, ok := c.next(); !ok {
 		t.Error("the retry without the key is missing")
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want bool
+	}{
+		{mongo.CommandError{Code: 11600, Name: "InterruptedAtShutdown"}, true},
+		{fmt.Errorf("mail: %w", mongo.CommandError{Code: 91}), true},
+		{mongo.WriteException{Labels: []string{"RetryableWriteError"}}, true},
+		{mongo.CommandError{Labels: []string{"NetworkError"}}, true},
+		{context.DeadlineExceeded, true},
+		{mongo.CommandError{Code: 2, Name: "BadValue"}, false},
+		{os.ErrPermission, false},
+		{nil, false},
+	} {
+		if got := unavailable(tt.err); got != tt.want {
+			t.Errorf("unavailable(%v) = %v", tt.err, got)
+		}
 	}
 }

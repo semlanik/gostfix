@@ -53,12 +53,6 @@ const (
 )
 
 const (
-	SetupSection     = "intial_setup"
-	SetupKeyEnabled  = "enabled"
-	SetupKeyPassword = "password"
-)
-
-const (
 	WebSection              = "web"
 	WebKeySessionExpireTime = "session_expire_time"
 	WebKeyTLSCert           = "tls_cert"
@@ -89,12 +83,12 @@ type GostfixConfig struct {
 	AttachmentsPath      string
 	RegistrationEnabled  bool
 	WebSessionExpireTime time.Duration
-	SetupEnabled         bool
-	SetupPassword        string
 	MailboxMode          string
 	// EncryptionForbidden keeps users from encrypting mailboxes.
 	EncryptionForbidden bool
 	LMTPPort            string // "" if new mail comes through mailbox files
+	RecipientDelimiter  string // see StripExtension
+	MessageSizeLimit    int64  // of postfix, 0: none
 	WebTLSCert          string
 	WebTLSKey           string
 }
@@ -175,6 +169,23 @@ func encryptionForbidden(cfg *ini.File) (bool, error) {
 	}
 }
 
+// MailboxMap returns the file of virtual_mailbox_maps. gostfix writes the new
+// addresses to it, and it can only do that with lmdb.
+func MailboxMap(postfix Postfix) (string, error) {
+	maps := postfix[PostfixKeyVirtualMailboxMaps]
+	mapType, path, _ := strings.Cut(maps, ":")
+	if mapType == "hash" {
+		return "", fmt.Errorf("%s is %q, but gostfix can't add new addresses to hash: maps, and postfix would refuse their mail. Use lmdb:<path>, and see \"Delivery\" in README.md for %s", PostfixKeyVirtualMailboxMaps, maps, PostfixKeyVirtualTransport)
+	}
+	if mapType != "lmdb" || path == "" {
+		return "", fmt.Errorf("%s is not set properly: expected lmdb:<path>, got %q", PostfixKeyVirtualMailboxMaps, maps)
+	}
+	if !strings.HasSuffix(path, ".lmdb") {
+		path += ".lmdb"
+	}
+	return path, nil
+}
+
 // LoadDataDirs returns the directories of mail and attachments. Unlike LoadConfig
 // it accepts that they, or the mailbox map in them, don't exist yet.
 func LoadDataDirs(path string) (mail, attachments string, err error) {
@@ -210,12 +221,6 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		webPort = "65200"
 	}
 
-	initialSetup, _ := cfg.Section(SetupSection).Key(SetupKeyEnabled).Bool()
-	initialPassword := cfg.Section(SetupSection).Key(SetupKeyPassword).String()
-	if initialSetup && len(initialPassword) < 8 {
-		return nil, fmt.Errorf("initial setup requires a temporary master password of at least 8 characters")
-	}
-
 	postfixConfigPath := cfg.Section("").Key(KeyPostfixConfig).String()
 	if !utils.FileExists(postfixConfigPath) {
 		return nil, fmt.Errorf("unable to find postfix config %s", postfixConfigPath)
@@ -226,26 +231,9 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, err
 	}
 
-	maps := postfix[PostfixKeyVirtualMailboxMaps]
-	mapType, mapPath, ok := strings.Cut(maps, ":")
-	if !ok || (mapType != "lmdb" && mapType != "hash") || mapPath == "" {
-		return nil, fmt.Errorf("%s is not set properly in %s: expected lmdb:<path> or hash:<path>, got %q", PostfixKeyVirtualMailboxMaps, postfixConfigPath, maps)
-	}
-
-	var resolvedMapPath string
-	switch mapType {
-	case "lmdb":
-		if strings.HasSuffix(mapPath, ".lmdb") {
-			resolvedMapPath = mapPath
-		} else {
-			resolvedMapPath = mapPath + ".lmdb"
-		}
-	case "hash":
-		if strings.HasSuffix(mapPath, ".db") {
-			resolvedMapPath = mapPath
-		} else {
-			resolvedMapPath = mapPath + ".db"
-		}
+	resolvedMapPath, err := MailboxMap(postfix)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", postfixConfigPath, err)
 	}
 
 	if !utils.FileExists(resolvedMapPath) {
@@ -257,8 +245,6 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		if !utils.DirectoryExists(baseDir) {
 			return nil, fmt.Errorf("base dir %s does not exist, check %s in %s", baseDir, PostfixKeyVirtualMailboxBase, postfixConfigPath)
 		}
-	} else if mapType == "hash" {
-		return nil, fmt.Errorf("base dir is empty, check %s in %s", PostfixKeyVirtualMailboxBase, postfixConfigPath)
 	}
 
 	domains := postfix[PostfixKeyVirtualMailboxDomains]
@@ -276,11 +262,6 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 	myDomain := postfix[PostfixKeyMyDomain]
 	if myDomain == "" {
 		myDomain = "localhost"
-	}
-
-	serviceConfigPath := cfg.Section("").Key(KeyServiceConfig).String()
-	if serviceConfigPath == "" {
-		serviceConfigPath = defaultServiceConfigPath
 	}
 
 	registrationEnabled := cfg.Section("").Key(KeyRegistrationEnabled).String()
@@ -309,6 +290,11 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("%s: %w", postfixConfigPath, err)
 	}
 
+	sizeLimit, err := MessageSizeLimit(postfix)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", postfixConfigPath, err)
+	}
+
 	tlsCert := cfg.Section(WebSection).Key(WebKeyTLSCert).String()
 	tlsKey := cfg.Section(WebSection).Key(WebKeyTLSKey).String()
 	if (tlsCert == "") != (tlsKey == "") {
@@ -322,15 +308,15 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		VMailboxBase:         baseDir,
 		VMailboxMaps:         resolvedMapPath,
 		VMailboxDomains:      validDomains,
-		ServiceConfigPath:    serviceConfigPath,
+		ServiceConfigPath:    serviceConfigPath(cfg),
 		AttachmentsPath:      attachmentsPath(cfg),
 		RegistrationEnabled:  registrationEnabled == "true",
 		WebSessionExpireTime: webSessionExpireTime,
-		SetupEnabled:         initialSetup,
-		SetupPassword:        initialPassword,
 		MailboxMode:          mode,
 		EncryptionForbidden:  encryptionForbidden,
 		LMTPPort:             deliveryPort,
+		RecipientDelimiter:   RecipientDelimiter(postfix),
+		MessageSizeLimit:     sizeLimit,
 		WebTLSCert:           tlsCert,
 		WebTLSKey:            tlsKey,
 	}, nil

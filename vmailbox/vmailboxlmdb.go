@@ -97,7 +97,7 @@ func (v *vMailboxLMDB) Remove(email string) error {
 	})
 }
 
-func (v *vMailboxLMDB) Add(email string) error {
+func (v *vMailboxLMDB) Add(email, owner string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -107,12 +107,12 @@ func (v *vMailboxLMDB) Add(email string) error {
 
 	return withFileLock(v.env, unix.F_WRLCK, func() error {
 		return v.env.Update(func(txn *lmdb.Txn) error {
-			return txn.Put(v.dbi, []byte(email), []byte("noop"), 0)
+			return txn.Put(v.dbi, []byte(email), []byte(owner), 0)
 		})
 	})
 }
 
-func (v *vMailboxLMDB) ReadAll() ([]string, error) {
+func (v *vMailboxLMDB) ReadAll() (map[string]string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -120,7 +120,7 @@ func (v *vMailboxLMDB) ReadAll() ([]string, error) {
 		return nil, errors.New("environment is not initialized")
 	}
 
-	var emails []string
+	owners := map[string]string{}
 	err := withFileLock(v.env, unix.F_RDLCK, func() error {
 		return v.env.View(func(txn *lmdb.Txn) error {
 			cur, err := txn.OpenCursor(v.dbi)
@@ -130,45 +130,40 @@ func (v *vMailboxLMDB) ReadAll() ([]string, error) {
 			defer cur.Close()
 
 			for {
-				k, _, err := cur.Get(nil, nil, lmdb.Next)
+				k, value, err := cur.Get(nil, nil, lmdb.Next)
 				if lmdb.IsNotFound(err) {
 					return nil
 				}
 				if err != nil {
 					return err
 				}
-				emails = append(emails, string(k))
+				owners[string(k)] = string(value)
 			}
 		})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return emails, nil
+	return owners, nil
 }
 
-func (v *vMailboxLMDB) EnsureConsistency(knownEmails []string) error {
-	emails, err := v.ReadAll()
+func (v *vMailboxLMDB) EnsureConsistency(owners map[string]string) error {
+	existing, err := v.ReadAll()
 	if err != nil {
 		return err
 	}
-
-	existing := make(map[string]struct{}, len(emails))
-	for _, email := range emails {
-		existing[email] = struct{}{}
-	}
-
-	for _, known := range knownEmails {
-		if _, ok := existing[known]; ok {
-			delete(existing, known)
-		} else {
-			if err := v.Add(known); err != nil {
-				return err
-			}
+	for email, owner := range owners {
+		if found, ok := existing[email]; ok && found == owner {
+			continue
+		}
+		if err := v.Add(email, owner); err != nil {
+			return err
 		}
 	}
-
 	for email := range existing {
+		if _, ok := owners[email]; ok {
+			continue
+		}
 		if err := v.Remove(email); err != nil {
 			return err
 		}
@@ -187,6 +182,34 @@ func (v *vMailboxLMDB) Close() error {
 	err := v.env.Close()
 	v.env = nil
 	return err
+}
+
+// Contains looks for an address in the file of the map without changing anything.
+func Contains(path, email string) (bool, error) {
+	env, err := lmdb.NewEnv()
+	if err != nil {
+		return false, err
+	}
+	defer env.Close()
+	if err := env.Open(path, lmdb.NoSubdir|lmdb.NoLock|lmdb.Readonly, 0); err != nil {
+		return false, err
+	}
+	found := false
+	err = withFileLock(env, unix.F_RDLCK, func() error {
+		return env.View(func(txn *lmdb.Txn) error {
+			dbi, err := txn.OpenRoot(0)
+			if err != nil {
+				return err
+			}
+			_, err = txn.Get(dbi, []byte(email))
+			found = err == nil
+			if lmdb.IsNotFound(err) {
+				return nil
+			}
+			return err
+		})
+	})
+	return found, err
 }
 
 func withFileLock(env *lmdb.Env, lockType int16, f func() error) error {

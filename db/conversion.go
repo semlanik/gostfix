@@ -20,6 +20,7 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.mongodb.org/mongo-driver/mongo/writeconcern"
+	"go.mongodb.org/mongo-driver/x/mongo/driver/topology"
 )
 
 // conversions are the users whose existing mails have to be encrypted or
@@ -198,8 +199,30 @@ func (s *Storage) unfinishedUsers(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// errSwitched tells that the user changed the direction during a run.
-var errSwitched = errors.New("the encryption was switched")
+var (
+	// errSwitched tells that the user changed the direction during a run.
+	errSwitched = errors.New("the encryption was switched")
+	// errMailsLeft tells that a run didn't change all mails, another one wouldn't
+	// do it either.
+	errMailsLeft = errors.New("some mails are left")
+)
+
+// unavailable tells that the database didn't answer, or that it is stopping or
+// changing its primary. Everything may work again in a moment.
+func unavailable(err error) bool {
+	var selection topology.ServerSelectionError
+	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) || errors.As(err, &selection) || errors.Is(err, mongo.ErrClientDisconnected) {
+		return true
+	}
+	var server mongo.ServerError
+	if !errors.As(err, &server) {
+		return false
+	}
+	return server.HasErrorLabel("RetryableWriteError") || slices.ContainsFunc(stateChanges, server.HasErrorCode)
+}
+
+// stateChanges are the codes that the drivers call "state change errors".
+var stateChanges = []int{91, 189, 10107, 11600, 11602, 13435, 13436}
 
 func (s *Storage) convertUser(ctx context.Context, user string, key *mailcrypt.AccountKey) error {
 	a, err := s.account(ctx, user)
@@ -214,6 +237,7 @@ func (s *Storage) convertUser(ctx context.Context, user string, key *mailcrypt.A
 		return nil
 	}
 	var errs []error
+	again := false
 	for _, m := range a.Keys.Mailboxes {
 		if m.State != common.EncryptionSealing && m.State != common.EncryptionOpening {
 			continue
@@ -230,13 +254,26 @@ func (s *Storage) convertUser(ctx context.Context, user string, key *mailcrypt.A
 			continue
 		}
 		if err != nil {
-			result.failed = max(result.failed, 1)
 			errs = append(errs, err)
+		}
+		if err != nil && !errors.Is(err, errMailsLeft) {
+			// Of the database. Without a result the settings show that it goes on.
+			again = true
+			if unavailable(err) {
+				break // for the other mailboxes, too
+			}
+			continue
+		}
+		if err != nil {
+			result.failed = max(result.failed, 1)
 		}
 		if ctx.Err() == nil {
 			result.user = user
 			s.conversions.finished(m.Email, result)
 		}
+	}
+	if again {
+		s.conversions.later(ctx, func() { s.retryConversion(user, key) })
 	}
 	return errors.Join(errs...)
 }
@@ -297,8 +334,8 @@ func (c *conversion) run(ctx context.Context, key *mailcrypt.AccountKey) (result
 				result.locked = true
 				return result, nil
 			}
-			if err != nil {
-				return result, err
+			if err != nil { // damaged
+				return result, fmt.Errorf("%w: %w", errMailsLeft, err)
 			}
 		}
 	}
@@ -336,6 +373,9 @@ func (c *conversion) each(ctx context.Context, filter, fields bson.M, do func(co
 		if err := do(ctx, &m); err != nil {
 			if ctx.Err() != nil {
 				return failed, ctx.Err()
+			}
+			if unavailable(err) {
+				return failed, err
 			}
 			// Only the id: everything else is private.
 			log.Printf("The encryption of the mail %s couldn't be changed: %v", m.ID.Hex(), err)
@@ -482,10 +522,10 @@ func (c *conversion) finish(ctx context.Context, failed int) error {
 		return nil
 	}
 	if count > 0 {
-		return fmt.Errorf("%d mails are left", count)
+		return fmt.Errorf("%w: %d", errMailsLeft, count)
 	}
 	if !c.seals() {
-		return c.s.saveWithoutMailbox(ctx, a, c.mailbox.Email)
+		return c.s.saveAccount(ctx, a, a.without(c.mailbox.Email), nil)
 	}
 	keys := *a.Keys
 	keys.Mailboxes = slices.Clone(keys.Mailboxes)
@@ -493,34 +533,25 @@ func (c *conversion) finish(ctx context.Context, failed int) error {
 	return c.s.saveAccount(ctx, a, &keys, nil)
 }
 
-// saveWithoutMailbox removes the key pair, with the last one also the others.
-func (s *Storage) saveWithoutMailbox(ctx context.Context, a *account, email string) error {
+// without returns the keys without the ones of a mailbox. If it was the last one
+// saveAccount removes the others, too.
+func (a *account) without(email string) *accountKeys {
 	keys := *a.Keys
 	keys.Mailboxes = slices.DeleteFunc(slices.Clone(keys.Mailboxes), func(m mailboxKey) bool { return m.Email == email })
-	return s.saveAccount(ctx, a, &keys, nil)
+	return &keys
 }
 
 // removeKey forgets the key pair of a mailbox whose mails are deleted. The
-// server may change the account at the same time, the lock is only for one process.
+// server may change the account at the same time.
 func (s *Storage) removeKey(ctx context.Context, user, email string) error {
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-	err := common.ErrUserChanged
-	for range 10 {
-		if err = s.tryRemoveKey(ctx, user, email); !errors.Is(err, common.ErrUserChanged) {
-			break
+	err := s.changeAccount(ctx, user, func(a *account) (*accountKeys, bson.M, error) {
+		if a.mailbox(email) < 0 {
+			return a.Keys, nil, nil
 		}
-	}
-	return err
-}
-
-func (s *Storage) tryRemoveKey(ctx context.Context, user, email string) error {
-	a, err := s.account(ctx, user)
+		return a.without(email), nil, nil
+	})
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil
 	}
-	if err != nil || a.mailbox(email) < 0 {
-		return err
-	}
-	return s.saveWithoutMailbox(ctx, a, email)
+	return err
 }

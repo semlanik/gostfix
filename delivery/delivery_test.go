@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gostfix/common"
+	"gostfix/config"
 	"gostfix/mailcrypt"
 )
 
@@ -84,7 +85,7 @@ func TestInboxDeliver(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			storage, dir := &fakeStorage{err: tt.storage}, filepath.Join(t.TempDir(), "attachments")
-			inbox, err := NewInbox(storage, dir)
+			inbox, err := NewInbox(storage, dir, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +105,7 @@ func TestInboxDeliver(t *testing.T) {
 
 func TestInboxHasEmail(t *testing.T) {
 	storage := &fakeStorage{}
-	inbox, err := NewInbox(storage, "")
+	inbox, err := NewInbox(storage, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestMessageIDIgnoresCase(t *testing.T) {
 func newInbox(t *testing.T, storage Storage) (*Inbox, string) {
 	t.Helper()
 	dir := t.TempDir()
-	inbox, err := NewInbox(storage, dir)
+	inbox, err := NewInbox(storage, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestNewInboxRemovesUnfinishedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := NewInbox(&fakeStorage{}, dir); err != nil || count(t, dir) != 2 {
+	if _, err := NewInbox(&fakeStorage{}, dir, ""); err != nil || count(t, dir) != 2 {
 		t.Errorf("%v, %d files", err, count(t, dir))
 	}
 }
@@ -393,5 +394,62 @@ func TestParseMessageWithoutHeaders(t *testing.T) {
 		if err != nil || strings.TrimRight(m.Mail.Body.PlainText, "\n") != want {
 			t.Errorf("%q: text %q, want %q, %v", raw, m.Mail.Body.PlainText, want, err)
 		}
+	}
+}
+
+// addressStorage has mailboxes by address.
+type addressStorage struct {
+	fakeStorage
+	mailboxes map[string]bool
+}
+
+func (f *addressStorage) HasEmail(_ context.Context, email string) (bool, error) {
+	return f.mailboxes[email], f.err
+}
+
+func TestExtensionOfRecipient(t *testing.T) {
+	const extended = "alice+Shop@example.com"
+	for _, tt := range []struct {
+		delimiters string
+		mailboxes  []string
+		want       string
+	}{
+		{"+", []string{alice}, alice},
+		{"+", []string{alice, "alice+shop@example.com"}, "alice+shop@example.com"},
+		{"", []string{alice}, ""},
+		{"-", []string{alice}, ""},
+		{"+", nil, ""},
+	} {
+		storage := &addressStorage{mailboxes: map[string]bool{}}
+		for _, email := range tt.mailboxes {
+			storage.mailboxes[email] = true
+		}
+		inbox, err := NewInbox(storage, "", tt.delimiters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if known, err := inbox.HasEmail(t.Context(), extended); err != nil || known != (tt.want != "") {
+			t.Errorf("%+v: HasEmail = %v, %v", tt, known, err)
+		}
+		if config.StripExtension(extended, tt.delimiters) == extended {
+			continue // the storage refuses it
+		}
+		raw := []byte("Subject: x\n\ntext\n")
+		stored, err := inbox.Deliver(t.Context(), raw, Envelope{Recipient: extended})
+		if stored != (tt.want != "") || (err == nil) != stored || storage.email != tt.want {
+			t.Errorf("%+v: stored %v in %q, %v", tt, stored, storage.email, err)
+		}
+		// A repeated delivery is noticed even if the mailbox is another one now.
+		if stored && storage.id != MessageID(strings.ToLower(extended), raw) {
+			t.Errorf("%+v: id %s", tt, storage.id)
+		}
+	}
+	storage := &addressStorage{fakeStorage: fakeStorage{err: errors.New("down")}}
+	inbox, _ := NewInbox(storage, "", "+")
+	if _, err := inbox.HasEmail(t.Context(), extended); err == nil {
+		t.Error("an error of the database looks like an unknown recipient")
+	}
+	if _, err := inbox.Deliver(t.Context(), nil, Envelope{Recipient: extended}); err == nil {
+		t.Error("Deliver without a database succeeded")
 	}
 }

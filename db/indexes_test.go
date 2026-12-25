@@ -156,6 +156,7 @@ func TestAddUserCreatesIndex(t *testing.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
 			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(), // tokens
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 			),
@@ -179,6 +180,7 @@ func TestAddUserCreatesIndex(t *testing.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
 			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(), // tokens
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 			),

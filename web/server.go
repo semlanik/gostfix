@@ -85,7 +85,12 @@ type WebAuthenticator interface {
 	CheckUser(user, password string) error
 	Login(user, password string) (string, bool)
 	Logout(user, token string) error
+	// Verify is for requests of the user: it extends the session.
 	Verify(user, token string) bool
+	// Check doesn't extend it. An error says nothing about the session.
+	Check(user, token string) (bool, error)
+	// LogoutOthers ends all sessions but the one of the token.
+	LogoutOthers(user, token string) error
 	CheckPrivileges(user string, privilege int) (bool, error)
 }
 
@@ -305,6 +310,11 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, user, 
 		return
 	}
 	defer file.Close()
+	if err := file.Load(); err != nil {
+		log.Printf("Unable to read the attachment %s: %v", attachment, err)
+		s.error(http.StatusInternalServerError, "Unable to read attachment", w)
+		return
+	}
 	if file.Sealed {
 		w.Header().Set("Cache-Control", "no-store")
 	}

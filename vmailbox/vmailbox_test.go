@@ -28,6 +28,7 @@ package vmailbox
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,12 +37,13 @@ import (
 
 const LMDBDriverName = "LMDB"
 
+// compareData looks only at the addresses.
 func compareData(v VMailboxUtil, expectedData []string) error {
-	data, err := v.ReadAll()
+	owners, err := v.ReadAll()
 	if err != nil {
 		return fmt.Errorf("failed to read data: %w", err)
 	}
-	if !slices.Equal(data, expectedData) {
+	if data := slices.Sorted(maps.Keys(owners)); !slices.Equal(data, expectedData) {
 		return fmt.Errorf("expected: %v, actual: %v", expectedData, data)
 	}
 	return nil
@@ -122,7 +124,7 @@ func TestAdd(t *testing.T) {
 	defer v.Close()
 
 	for _, data := range testData {
-		if err := v.Add(data); err != nil {
+		if err := v.Add(data, "owner"); err != nil {
 			t.Errorf("%s: Add(%s) failed: %v", LMDBDriverName, data, err)
 		}
 	}
@@ -171,20 +173,18 @@ func TestEnsureConsistency(t *testing.T) {
 	}
 	defer v.Close()
 
-	cases := [][]string{
-		{"test1", "test2", "test3", "test4"},
-		{"test1", "test3", "test4"},
-		{"test3", "test6", "test7"},
+	// The values of the reference are those of an older gostfix.
+	for _, owners := range []map[string]string{
+		{"test1": "test1", "test2": "test1", "test3": "test3", "test4": "test3"},
+		{"test1": "test1", "test3": "test3", "test4": "test3"},
+		{"test3": "test1", "test6": "test1", "test7": "test7"},
 		{},
-		nil,
-	}
-
-	for _, consistentSet := range cases {
-		if err := v.EnsureConsistency(consistentSet); err != nil {
-			t.Errorf("%s: EnsureConsistency(%v): %v", LMDBDriverName, consistentSet, err)
+	} {
+		if err := v.EnsureConsistency(owners); err != nil {
+			t.Errorf("%s: EnsureConsistency(%v): %v", LMDBDriverName, owners, err)
 		}
-		if err := compareData(v, consistentSet); err != nil {
-			t.Errorf("%s: %v", LMDBDriverName, err)
+		if got, err := v.ReadAll(); err != nil || !maps.Equal(got, owners) {
+			t.Errorf("%s: %v, %v, want %v", LMDBDriverName, got, err, owners)
 		}
 	}
 }
@@ -193,7 +193,7 @@ func TestInvalidOpenAndUninitialized(t *testing.T) {
 	v := NewVMailboxLMDB()
 
 	// Operations before Open must error
-	if err := v.Add("a@b.com"); err == nil {
+	if err := v.Add("a@b.com", "a@b.com"); err == nil {
 		t.Error("Add before Open should fail")
 	}
 	if err := v.Remove("a@b.com"); err == nil {
@@ -202,7 +202,7 @@ func TestInvalidOpenAndUninitialized(t *testing.T) {
 	if _, err := v.ReadAll(); err == nil {
 		t.Error("ReadAll before Open should fail")
 	}
-	if err := v.EnsureConsistency([]string{"a@b.com"}); err == nil {
+	if err := v.EnsureConsistency(map[string]string{"a@b.com": "a@b.com"}); err == nil {
 		t.Error("EnsureConsistency before Open should fail")
 	}
 
@@ -237,5 +237,26 @@ func TestInvalidClose(t *testing.T) {
 	}
 	if err := v.Close(); err == nil {
 		t.Fatal("Close should fail second time")
+	}
+}
+
+func TestContains(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "contains.lmdb")
+	if _, err := Contains(path, "test1"); err == nil {
+		t.Error("no error for a missing file")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the file was created")
+	}
+	if err := copyFile("testdata/testreference.lmdb", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	for email, want := range map[string]bool{"test1": true, "test4": false, "": false} {
+		if found, err := Contains(path, email); found != want || email != "" && err != nil {
+			t.Errorf("Contains(%q) = %v, %v", email, found, err)
+		}
 	}
 }

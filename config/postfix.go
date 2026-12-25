@@ -16,12 +16,16 @@ const (
 	PostfixKeyVirtualMailboxDomains = "virtual_mailbox_domains"
 	PostfixKeyVirtualTransport      = "virtual_transport"
 	PostfixKeySASLPath              = "smtpd_sasl_path"
+	PostfixKeyRecipientDelimiter    = "recipient_delimiter"
+	PostfixKeyMessageSizeLimit      = "message_size_limit"
 )
 
 const (
 	// DefaultMailboxBase has the mailbox files if main.cf doesn't name a directory.
 	DefaultMailboxBase = "/postfix"
 	defaultSASLPort    = "65201"
+	// defaultMessageSize is the one of postfix.
+	defaultMessageSize = 10240000
 )
 
 // What postfix and gostfix both need is only set in main.cf, never in main.ini
@@ -78,6 +82,40 @@ func MailboxBase(path string) (string, error) {
 		return "", err
 	}
 	return cmp.Or(postfix[PostfixKeyVirtualMailboxBase], DefaultMailboxBase), nil
+}
+
+// RecipientDelimiter returns the characters that start the extension of an
+// address, "" if there are no extensions.
+func RecipientDelimiter(postfix Postfix) string {
+	return postfix[PostfixKeyRecipientDelimiter]
+}
+
+// StripExtension returns bob@example.com for bob+shop@example.com if "+" is one of
+// the delimiters. Like postfix it doesn't look at the first character.
+func StripExtension(address, delimiters string) string {
+	at := strings.LastIndex(address, "@")
+	if at < 0 || delimiters == "" {
+		return address
+	}
+	start := strings.IndexAny(address[:at], delimiters)
+	if start <= 0 {
+		return address
+	}
+	return address[:start] + address[at:]
+}
+
+// MessageSizeLimit returns the largest message that postfix accepts, 0 if there
+// is no limit.
+func MessageSizeLimit(postfix Postfix) (int64, error) {
+	value := postfix[PostfixKeyMessageSizeLimit]
+	if value == "" {
+		return defaultMessageSize, nil
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit < 0 {
+		return 0, fmt.Errorf("%s is %q instead of a number", PostfixKeyMessageSizeLimit, value)
+	}
+	return limit, nil
 }
 
 // UsesLMTP tells if postfix passes new mail to gostfix directly. Otherwise it

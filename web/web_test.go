@@ -284,10 +284,13 @@ func (f *fakeWebStorage) RegisterNotifier(notifier common.Notifier) {
 }
 
 type fakeWebAuth struct {
-	mu         sync.Mutex
-	passwords  map[string]string
-	tokens     map[string]string
-	privileges map[string]int
+	loggedOutOthers []string // "<user> <token>"
+	logoutOthersErr error
+	checkErr        error
+	mu              sync.Mutex
+	passwords       map[string]string
+	tokens          map[string]string
+	privileges      map[string]int
 }
 
 const fakePassword = "secret"
@@ -331,6 +334,19 @@ func (a *fakeWebAuth) Verify(user, token string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return token != "" && a.tokens[user] == token
+}
+
+func (a *fakeWebAuth) Check(user, token string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return token != "" && a.tokens[user] == token, a.checkErr
+}
+
+func (a *fakeWebAuth) LogoutOthers(user, token string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.loggedOutOthers = append(a.loggedOutOthers, user+" "+token)
+	return a.logoutOthersErr
 }
 
 func (a *fakeWebAuth) CheckPrivileges(user string, privilege int) (bool, error) {

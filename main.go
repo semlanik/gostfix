@@ -184,7 +184,7 @@ func ensureIndexes(ctx context.Context, ensure func(context.Context) error) {
 
 // newReceivers returns everything that takes mail from postfix.
 func newReceivers(cfg *config.GostfixConfig, storage *db.Storage) (delivery.Receivers, error) {
-	inbox, err := delivery.NewInbox(storage, cfg.AttachmentsPath)
+	inbox, err := delivery.NewInbox(storage, cfg.AttachmentsPath, cfg.RecipientDelimiter)
 	if err != nil {
 		return nil, err
 	}

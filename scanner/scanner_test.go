@@ -150,7 +150,7 @@ func parseMbox(t *testing.T, text, attachments string) []*common.Mail {
 		t.Fatal(err)
 	}
 	storage := newFakeMailStorage(nil)
-	inbox, err := delivery.NewInbox(storage, attachments)
+	inbox, err := delivery.NewInbox(storage, attachments, "")
 	if err != nil {
 		t.Fatal(err)
 	}

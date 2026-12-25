@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"sync"
 	"time"
 
 	"gostfix/config"
@@ -58,7 +59,7 @@ func NewAuthenticator(cfg config.DatabaseConfig, sessionExpire ...time.Duration)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.GetURI()))
+	client, err := mongo.Connect(ctx, options.Client().SetTimeout(time.Minute).ApplyURI(cfg.GetURI()))
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +82,12 @@ func NewAuthenticatorFromDatabase(database *mongo.Database, sessionExpire time.D
 	}
 }
 
+// noUser returns a hash with the cost of those in the database.
+var noUser = sync.OnceValue(func() []byte {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("nobody"), bcrypt.DefaultCost)
+	return hash
+})
+
 func (a *Authenticator) CheckUser(user, password string) error {
 	log.Printf("Check user: %s", user)
 	result := struct {
@@ -89,6 +96,8 @@ func (a *Authenticator) CheckUser(user, password string) error {
 	}{}
 	err := a.usersCollection.FindOne(context.Background(), bson.M{"user": user}).Decode(&result)
 	if err != nil {
+		// As slow as with a user, otherwise the time tells who exists.
+		_ = bcrypt.CompareHashAndPassword(noUser(), []byte(password))
 		return errors.New("invalid user or password")
 	}
 
@@ -123,47 +132,13 @@ func (a *Authenticator) addToken(user, token string) error {
 }
 
 func (a *Authenticator) cleanupTokens(user string) {
-	if len(user) == 0 {
+	if len(user) == 0 || a.sessionExpire <= 0 {
 		return
 	}
-
-	log.Printf("Cleanup tokens: %s", user)
-
-	cur, err := a.tokensCollection.Aggregate(context.Background(),
-		bson.A{
-			bson.M{"$match": bson.M{"user": user}},
-			bson.M{"$unwind": "$token"},
-		})
-	if err != nil {
-		log.Printf("Unable to aggregate tokens for cleanup (%s): %v", user, err)
-		return
-	}
-	defer cur.Close(context.Background())
-
-	type tokenMetadata struct {
-		Expire int64
-		Token  string
-	}
-
-	tokensToKeep := bson.A{}
-	now := time.Now().Unix()
-	for cur.Next(context.Background()) {
-		result := struct {
-			Token *tokenMetadata
-		}{
-			Token: &tokenMetadata{},
-		}
-
-		err = cur.Decode(&result)
-		if err == nil && result.Token != nil && result.Token.Expire >= now {
-			tokensToKeep = append(tokensToKeep, result.Token)
-		} else if result.Token != nil {
-			log.Printf("Expired token found for %s : %d", user, result.Token.Expire)
-		}
-	}
-
-	if _, err = a.tokensCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$set": bson.M{"token": tokensToKeep}}); err != nil {
-		log.Printf("Unable to persist cleaned tokens for %s: %v", user, err)
+	// In one step: a login or a request at the same time changes the list, too.
+	expired := bson.M{"token": bson.M{"expire": bson.M{"$lt": time.Now().Unix()}}}
+	if _, err := a.tokensCollection.UpdateOne(context.Background(), bson.M{"user": user}, bson.M{"$pull": expired}); err != nil {
+		log.Printf("Unable to remove expired tokens of %s: %v", user, err)
 	}
 }
 
@@ -195,68 +170,56 @@ func (a *Authenticator) Logout(user, token string) error {
 	return err
 }
 
-func (a *Authenticator) checkToken(user, token string) error {
-	if token == "" {
-		return errors.New("invalid token")
-	}
-
-	cur, err := a.tokensCollection.Aggregate(context.Background(),
-		bson.A{
-			bson.M{"$match": bson.M{"user": user}},
-			bson.M{"$unwind": "$token"},
-			bson.M{"$match": bson.M{"token.token": token}},
-		})
-	if err != nil {
-		log.Printf("Unable to check token for %s: %v", user, err)
-		return err
-	}
-	defer cur.Close(context.Background())
-
-	ok := false
-	if cur.Next(context.Background()) {
-		result := struct {
-			Token struct {
-				Expire int64
-			}
-		}{}
-
-		err = cur.Decode(&result)
-		ok = err == nil && (a.sessionExpire <= 0 || result.Token.Expire >= time.Now().Unix())
-	}
-
-	if ok {
-		if a.sessionExpire > 0 {
-			opts := options.Update().SetArrayFilters(options.ArrayFilters{
-				Registry: bson.DefaultRegistry,
-				Filters: bson.A{
-					bson.M{"element.token": token},
-				}})
-			_, err = a.tokensCollection.UpdateOne(context.Background(),
-				bson.M{
-					"user": user,
-				},
-				bson.M{
-					"$set": bson.M{
-						"token.$[element].expire": time.Now().Add(a.sessionExpire).Unix(),
-					},
-				},
-				opts)
-			if err != nil {
-				log.Printf("Unable to update token expiration time for user %s", user)
-			}
-		}
-		return nil
-	}
-
-	return errors.New("token expired")
+// LogoutOthers ends all sessions but the one of the token.
+func (a *Authenticator) LogoutOthers(user, token string) error {
+	_, err := a.tokensCollection.UpdateOne(context.Background(), bson.M{"user": user},
+		bson.M{"$pull": bson.M{"token": bson.M{"token": bson.M{"$ne": token}}}})
+	return err
 }
 
+// Verify is for requests of the user: it extends the session.
 func (a *Authenticator) Verify(user, token string) bool {
-	if !utils.RegExpUtilsInstance().EmailChecker.MatchString(user) {
+	valid, err := a.Check(user, token)
+	if err != nil {
+		log.Printf("Unable to check the session of %s: %v", user, err)
+	}
+	if !valid {
 		return false
 	}
+	if a.sessionExpire > 0 {
+		_, err := a.tokensCollection.UpdateOne(context.Background(),
+			bson.M{"user": user, "token.token": token},
+			bson.M{"$set": bson.M{"token.$.expire": time.Now().Add(a.sessionExpire).Unix()}})
+		if err != nil {
+			log.Printf("Unable to update token expiration time for user %s", user)
+		}
+	}
+	return true
+}
 
-	return a.checkToken(user, token) == nil
+// Check tells whether the session is valid and the user still exists. It doesn't
+// extend the session. An error says nothing about the session.
+func (a *Authenticator) Check(user, token string) (bool, error) {
+	if token == "" || !utils.RegExpUtilsInstance().EmailChecker.MatchString(user) {
+		return false, nil
+	}
+	session := bson.M{"token": token}
+	if a.sessionExpire > 0 {
+		session["expire"] = bson.M{"$gte": time.Now().Unix()}
+	}
+	found, err := exists(a.tokensCollection, bson.M{"user": user, "token": bson.M{"$elemMatch": session}})
+	if err != nil || !found {
+		return false, err
+	}
+	return exists(a.usersCollection, bson.M{"user": user})
+}
+
+func exists(collection *mongo.Collection, filter bson.M) (bool, error) {
+	err := collection.FindOne(context.Background(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (a *Authenticator) CheckPrivileges(user string, privilege int) (bool, error) {

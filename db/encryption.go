@@ -86,18 +86,6 @@ func (s *Storage) account(ctx context.Context, user string) (*account, error) {
 	return a, err
 }
 
-// checkedAccount returns common.ErrWrongPassword if the password isn't right.
-func (s *Storage) checkedAccount(ctx context.Context, user, password string) (*account, error) {
-	a, err := s.account(ctx, user)
-	if err != nil {
-		return nil, err
-	}
-	if bcrypt.CompareHashAndPassword([]byte(a.Password), []byte(password)) != nil {
-		return nil, common.ErrWrongPassword
-	}
-	return a, nil
-}
-
 // saveAccount replaces the keys and sets the other fields, if nobody changed the
 // password or the keys since a was read. Other processes don't know s.sealing.
 func (s *Storage) saveAccount(ctx context.Context, a *account, keys *accountKeys, set bson.M) error {
@@ -132,6 +120,42 @@ func (s *Storage) saveAccount(ctx context.Context, a *account, keys *accountKeys
 	}
 	if result.MatchedCount == 0 {
 		return common.ErrUserChanged
+	}
+	return nil
+}
+
+// changeAttempts is how often a change starts again because somebody else changed
+// the account at the same time.
+const changeAttempts = 5
+
+// changeAccount saves what change returns for the present account: its keys and
+// other fields. The same keys and no fields are no change, keys without a mailbox
+// are removed. change may take long, because it derives keys from passwords, so
+// it runs without s.sealing: new mail would have to wait. saveAccount refuses the
+// result if the account isn't the same any more, then change is called again.
+func (s *Storage) changeAccount(ctx context.Context, user string, change func(*account) (*accountKeys, bson.M, error)) error {
+	for attempt := 1; ; attempt++ {
+		a, err := s.account(ctx, user)
+		if err != nil {
+			return err
+		}
+		keys, fields, err := change(a)
+		if err != nil || keys == a.Keys && len(fields) == 0 {
+			return err
+		}
+		s.sealing.Lock()
+		err = s.saveAccount(ctx, a, keys, fields)
+		s.sealing.Unlock()
+		if !errors.Is(err, common.ErrUserChanged) || attempt == changeAttempts {
+			return err
+		}
+	}
+}
+
+// checkPassword returns common.ErrWrongPassword if the password isn't right.
+func (a *account) checkPassword(password string) error {
+	if bcrypt.CompareHashAndPassword([]byte(a.Password), []byte(password)) != nil {
+		return common.ErrWrongPassword
 	}
 	return nil
 }
@@ -257,12 +281,42 @@ func (s *Storage) readMail(ctx context.Context, user, id string, key *mailcrypt.
 	return m, nil
 }
 
-// Attachment has the readable content.
+// Attachment has the readable content, a sealed one only after Load.
 type Attachment struct {
 	io.ReadSeekCloser
 	Modified time.Time
 	// Sealed tells that the content is encrypted on the disk.
 	Sealed bool
+
+	sealed io.Reader                    // the file until Load
+	open   func([]byte) ([]byte, error) // decrypts
+}
+
+// sealedFile keeps a caller who forgets Load from sending encrypted data.
+type sealedFile struct{ io.Closer }
+
+var errNotLoaded = errors.New("the attachment isn't decrypted yet")
+
+func (sealedFile) Read([]byte) (int, error)       { return 0, errNotLoaded }
+func (sealedFile) Seek(int64, int) (int64, error) { return 0, errNotLoaded }
+
+// Load decrypts a sealed attachment. The content is in memory from then on, so
+// the caller has to limit how many there are at the same time.
+func (a *Attachment) Load() error {
+	if a.open == nil {
+		return nil
+	}
+	sealed, err := io.ReadAll(a.sealed)
+	if err != nil {
+		return err
+	}
+	content, err := a.open(sealed)
+	if err != nil {
+		return err
+	}
+	_ = a.ReadSeekCloser.Close()
+	a.ReadSeekCloser, a.sealed, a.open = memoryFile{bytes.NewReader(content)}, nil, nil
+	return nil
 }
 
 type memoryFile struct{ *bytes.Reader }
@@ -318,16 +372,9 @@ func (s *Storage) openAttachment(ctx context.Context, user, id string, key *mail
 	if m.Sealed == nil {
 		return &Attachment{ReadSeekCloser: file, Modified: info.ModTime()}, nil
 	}
-	defer file.Close()
-	sealed, err := io.ReadAll(file)
-	if err != nil {
-		return nil, err
-	}
-	content, err := private.Open(mailcrypt.AttachmentOf(id), sealed)
-	if err != nil {
-		return nil, err
-	}
-	return &Attachment{ReadSeekCloser: memoryFile{bytes.NewReader(content)}, Modified: info.ModTime(), Sealed: true}, nil
+	return &Attachment{ReadSeekCloser: sealedFile{file}, Modified: info.ModTime(), Sealed: true, sealed: file, open: func(sealed []byte) ([]byte, error) {
+		return private.Open(mailcrypt.AttachmentOf(id), sealed)
+	}}, nil
 }
 
 // OpenKeys returns nil if the user has no encrypted mailbox, and
@@ -355,42 +402,46 @@ func (a *account) open(password string) (*mailcrypt.AccountKey, error) {
 // follow in the background, see RunConversions. recovery is only returned with
 // the first encrypted mailbox of a user, key if there is an unlocked one.
 func (s *Storage) SetEncryption(user, password, email string, on bool) (recovery string, key *mailcrypt.AccountKey, err error) {
-	ctx := context.Background()
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-
-	a, err := s.checkedAccount(ctx, user, password)
-	if err != nil {
-		return "", nil, err
-	}
 	emails, err := s.GetEmails(user)
 	if err != nil {
 		return "", nil, err
 	}
-	if !slices.Contains(emails, email) {
-		return "", nil, common.ErrUnknownMailbox
+	err = s.changeAccount(context.Background(), user, func(a *account) (keys *accountKeys, _ bson.M, err error) {
+		keys, recovery, key, err = a.setEncryption(password, email, on, slices.Contains(emails, email), s.encryptionForbidden)
+		return keys, nil, err
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	s.requestConversion(user, key)
+	return recovery, key, nil
+}
+
+// setEncryption returns the same keys if there is nothing to change.
+func (a *account) setEncryption(password, email string, on, known, forbidden bool) (keys *accountKeys, recovery string, key *mailcrypt.AccountKey, err error) {
+	if err := a.checkPassword(password); err != nil {
+		return nil, "", nil, err
+	}
+	if !known {
+		return nil, "", nil, common.ErrUnknownMailbox
 	}
 	key, err = a.open(password)
 	if errors.Is(err, common.ErrKeysLocked) && !on {
 		err = nil // new mails can be readable again without them
 	}
 	if err != nil {
-		return "", nil, err
+		return nil, "", nil, err
 	}
 
 	i := a.mailbox(email)
-	if !on && i < 0 {
-		return "", key, nil
+	if !on && i < 0 || i >= 0 && on == a.Keys.Mailboxes[i].sealsNew() {
+		return a.Keys, "", key, nil
 	}
-	if i >= 0 && on == a.Keys.Mailboxes[i].sealsNew() {
-		s.requestConversion(user, key)
-		return "", key, nil
-	}
-	if on && s.encryptionForbidden {
-		return "", nil, common.ErrEncryptionForbidden
+	if on && forbidden {
+		return nil, "", nil, common.ErrEncryptionForbidden
 	}
 
-	keys := &accountKeys{}
+	keys = &accountKeys{}
 	if a.Keys != nil {
 		*keys = *a.Keys
 		keys.Mailboxes = slices.Clone(a.Keys.Mailboxes)
@@ -404,101 +455,92 @@ func (s *Storage) SetEncryption(user, password, email string, on bool) (recovery
 	default:
 		if a.Keys == nil {
 			key, recovery = mailcrypt.NewAccountKey(), mailcrypt.NewRecoveryKey()
-			if keys.Password, err = key.LockWithPassword(user, password); err != nil {
-				return "", nil, err
+			if keys.Password, err = key.LockWithPassword(a.User, password); err != nil {
+				return nil, "", nil, err
 			}
-			if keys.Recovery, err = key.LockWithRecoveryKey(user, recovery); err != nil {
-				return "", nil, err
+			if keys.Recovery, err = key.LockWithRecoveryKey(a.User, recovery); err != nil {
+				return nil, "", nil, err
 			}
 		}
-		pair, err := key.NewMailboxKey(user, email)
+		pair, err := key.NewMailboxKey(a.User, email)
 		if err != nil {
-			return "", nil, err
+			return nil, "", nil, err
 		}
 		keys.Mailboxes = append(keys.Mailboxes, mailboxKey{pair, email, common.EncryptionSealing})
 	}
-	if err := s.saveAccount(ctx, a, keys, nil); err != nil {
-		return "", nil, err
-	}
-	s.requestConversion(user, key)
-	return recovery, key, nil
+	return keys, recovery, key, nil
 }
 
 // NewRecoveryKey replaces the recovery key, the old one is void.
-func (s *Storage) NewRecoveryKey(user, password string) (string, error) {
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-	a, err := s.checkedAccount(context.Background(), user, password)
+func (s *Storage) NewRecoveryKey(user, password string) (recovery string, err error) {
+	err = s.changeAccount(context.Background(), user, func(a *account) (*accountKeys, bson.M, error) {
+		if err := a.checkPassword(password); err != nil {
+			return nil, nil, err
+		}
+		key, err := a.open(password)
+		if err != nil {
+			return nil, nil, err
+		}
+		if key == nil {
+			return nil, nil, common.ErrUnknownMailbox
+		}
+		recovery = mailcrypt.NewRecoveryKey()
+		keys := *a.Keys
+		keys.Recovery, err = key.LockWithRecoveryKey(user, recovery)
+		return &keys, nil, err
+	})
 	if err != nil {
 		return "", err
 	}
-	key, err := a.open(password)
-	if err != nil {
-		return "", err
-	}
-	if key == nil {
-		return "", common.ErrUnknownMailbox
-	}
-	recovery, keys := mailcrypt.NewRecoveryKey(), *a.Keys
-	if keys.Recovery, err = key.LockWithRecoveryKey(user, recovery); err != nil {
-		return "", err
-	}
-	return recovery, s.saveAccount(context.Background(), a, &keys, nil)
+	return recovery, nil
 }
 
 // RecoverKeys opens the keys with the recovery key and locks them with the
 // current password.
-func (s *Storage) RecoverKeys(user, password, recovery string) (*mailcrypt.AccountKey, error) {
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-	a, err := s.checkedAccount(context.Background(), user, password)
+func (s *Storage) RecoverKeys(user, password, recovery string) (key *mailcrypt.AccountKey, err error) {
+	err = s.changeAccount(context.Background(), user, func(a *account) (*accountKeys, bson.M, error) {
+		if err := a.checkPassword(password); err != nil {
+			return nil, nil, err
+		}
+		if a.Keys == nil {
+			return nil, nil, common.ErrUnknownMailbox
+		}
+		var err error
+		if key, err = mailcrypt.OpenWithRecoveryKey(user, recovery, a.Keys.Recovery); err != nil {
+			return nil, nil, common.ErrWrongRecoveryKey
+		}
+		keys := *a.Keys
+		keys.Password, err = key.LockWithPassword(user, password)
+		return &keys, nil, err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if a.Keys == nil {
-		return nil, common.ErrUnknownMailbox
-	}
-	key, err := mailcrypt.OpenWithRecoveryKey(user, recovery, a.Keys.Recovery)
-	if err != nil {
-		return nil, common.ErrWrongRecoveryKey
-	}
-	keys := *a.Keys
-	if keys.Password, err = key.LockWithPassword(user, password); err != nil {
-		return nil, err
-	}
-	return key, s.saveAccount(context.Background(), a, &keys, nil)
+	return key, nil
 }
 
 // ChangeUser is UpdateUser for somebody who knows the password: the keys of
 // encrypted mailboxes are locked with the new one.
 func (s *Storage) ChangeUser(user, oldPassword, password, fullName string) error {
-	s.sealing.Lock()
-	defer s.sealing.Unlock()
-	a, err := s.checkedAccount(context.Background(), user, oldPassword)
-	if err != nil {
-		return err
-	}
-	set, err := userFields(password, fullName)
-	if err != nil || len(set) == 0 {
-		return err
-	}
-	if a.Keys == nil {
-		return s.saveAccount(context.Background(), a, nil, set)
-	}
-	keys := *a.Keys
-	if password != "" {
-		key, err := a.open(oldPassword)
-		switch {
-		case errors.Is(err, common.ErrKeysLocked): // the recovery key still opens them
-		case err != nil:
-			return err
-		default:
-			if keys.Password, err = key.LockWithPassword(user, password); err != nil {
-				return err
-			}
+	return s.changeAccount(context.Background(), user, func(a *account) (*accountKeys, bson.M, error) {
+		if err := a.checkPassword(oldPassword); err != nil {
+			return nil, nil, err
 		}
-	}
-	return s.saveAccount(context.Background(), a, &keys, set)
+		set, err := userFields(password, fullName)
+		if err != nil || a.Keys == nil || password == "" {
+			return a.Keys, set, err
+		}
+		keys := *a.Keys
+		key, err := a.open(oldPassword)
+		if errors.Is(err, common.ErrKeysLocked) { // the recovery key still opens them
+			return &keys, set, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		keys.Password, err = key.LockWithPassword(user, password)
+		return &keys, set, err
+	})
 }
 
 // Encryption returns the state of all mailboxes of the user.

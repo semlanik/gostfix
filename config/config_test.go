@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,20 +75,22 @@ func TestLoadConfig_LMDBAndDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_HashMapAndValidationErrors(t *testing.T) {
+func TestLoadConfig_DefaultsAndValidationErrors(t *testing.T) {
 	dir := t.TempDir()
 	baseDir := filepath.Join(dir, "vmail")
 	if err := os.Mkdir(baseDir, 0755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	hashBase := filepath.Join(dir, "vmailbox")
-	if err := os.WriteFile(hashBase+".db", []byte("stub"), 0644); err != nil {
-		t.Fatalf("write db stub: %v", err)
+	mapBase := filepath.Join(dir, "vmailbox")
+	for _, end := range []string{".lmdb", ".db"} {
+		if err := os.WriteFile(mapBase+end, []byte("stub"), 0644); err != nil {
+			t.Fatalf("write map stub: %v", err)
+		}
 	}
 
 	postfixPath := filepath.Join(dir, "main.cf")
 	postfixContent := "virtual_mailbox_base = " + baseDir + "\n" +
-		"virtual_mailbox_maps = hash:" + hashBase + "\n" +
+		"virtual_mailbox_maps = lmdb:" + mapBase + "\n" +
 		"virtual_mailbox_domains = example.org\n"
 	if err := os.WriteFile(postfixPath, []byte(postfixContent), 0644); err != nil {
 		t.Fatalf("write main.cf: %v", err)
@@ -110,20 +113,21 @@ func TestLoadConfig_HashMapAndValidationErrors(t *testing.T) {
 	if cfg.WebPort != "8080" || cfg.SASLPort != "65201" {
 		t.Errorf("unexpected ports: web=%q sasl=%q", cfg.WebPort, cfg.SASLPort)
 	}
-	if !cfg.SetupEnabled || cfg.SetupPassword != "supersecret" {
-		t.Errorf("unexpected setup config: enabled=%v pass=%q", cfg.SetupEnabled, cfg.SetupPassword)
-	}
 	if cfg.WebSessionExpireTime != 24*time.Hour {
 		t.Errorf("default WebSessionExpireTime = %v, want 24h", cfg.WebSessionExpireTime)
 	}
 
-	// Short setup password should error
-	badIni := filepath.Join(dir, "bad.ini")
-	if err := os.WriteFile(badIni, []byte("postfix_config = "+postfixPath+"\n[intial_setup]\nenabled = true\npassword = short\n"), 0644); err != nil {
+	// Postfix would never learn about new addresses.
+	hashPostfix := filepath.Join(dir, "hash.cf")
+	if err := os.WriteFile(hashPostfix, []byte(strings.Replace(postfixContent, "lmdb:", "hash:", 1)), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadConfig(badIni); err == nil {
-		t.Error("expected error for short setup password")
+	hashIni := filepath.Join(dir, "hash.ini")
+	if err := os.WriteFile(hashIni, []byte("postfix_config = "+hashPostfix+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(hashIni); err == nil || !strings.Contains(err.Error(), "lmdb:") || !strings.Contains(err.Error(), "virtual_transport") {
+		t.Errorf("hash: map: %v", err)
 	}
 
 	// Missing main.ini

@@ -27,9 +27,13 @@ package vmailbox
 
 type VMailboxUtil interface {
 	Open(mailbox string) error
-	Add(email string) error
+	// Add sets the login of the owner as the value: postfix compares it with the
+	// login of whoever sends with this address, see smtpd_sender_login_maps.
+	Add(email, owner string) error
 	Remove(email string) error
-	ReadAll() ([]string, error)
-	EnsureConsistency(knownEmails []string) error
+	// ReadAll returns the owners by address.
+	ReadAll() (map[string]string, error)
+	// EnsureConsistency makes the map the same as owners.
+	EnsureConsistency(owners map[string]string) error
 	Close() error
 }

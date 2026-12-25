@@ -99,7 +99,7 @@ type fixture struct {
 
 func newInbox(t *testing.T, storage delivery.Storage, attachments string) *delivery.Inbox {
 	t.Helper()
-	inbox, err := delivery.NewInbox(storage, attachments)
+	inbox, err := delivery.NewInbox(storage, attachments, "")
 	if err != nil {
 		t.Fatal(err)
 	}

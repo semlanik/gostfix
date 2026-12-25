@@ -10,6 +10,7 @@ package db
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,6 +67,7 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(),
 		)
 		s, err := NewStorageFromDatabase(mt.DB)
 		if err != nil {
@@ -83,6 +85,7 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 				{Key: "name", Value: "allEmails"},
 				{Key: "type", Value: "view"},
 			}),
+			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
@@ -108,6 +111,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		mt.AddMockResponses(
 			// InsertOne user
 			mtest.CreateSuccessResponse(),
+			// tokens of an earlier user
+			mtest.CreateSuccessResponse(),
 			// addEmail: FindOne user
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// addEmail: GetAllEmails
@@ -126,7 +131,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		if err != nil {
 			mt.Fatalf("vm.ReadAll: %v", err)
 		}
-		if !slices.Equal(all, []string{"alice@example.com"}) {
+		if !maps.Equal(all, map[string]string{"alice@example.com": "alice@example.com"}) {
 			mt.Errorf("LMDB entries = %v, want [alice@example.com]", all)
 		}
 	})
@@ -151,6 +156,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			// DeleteOne emailsCollection
 			mtest.CreateSuccessResponse(),
 			// DeleteOne usersCollection
+			mtest.CreateSuccessResponse(),
+			// DeleteOne tokensCollection
 			mtest.CreateSuccessResponse(),
 		)
 		if err := s.RemoveUser("alice@example.com"); err != nil {
@@ -195,6 +202,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 
 		mt.AddMockResponses(
 			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(), // tokens
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
 			mtest.CreateSuccessResponse(),
@@ -211,7 +219,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Fatalf("open lmdb: %v", err)
 		}
 		defer vm.Close()
-		_ = vm.Add("alias@example.com")
+		_ = vm.Add("alias@example.com", "alice@example.com")
 
 		attDir := mt.TempDir()
 		attFile := filepath.Join(attDir, "att-123")
@@ -258,13 +266,14 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Fatalf("open lmdb: %v", err)
 		}
 		defer vm.Close()
-		_ = vm.Add("stale@example.com")
+		_ = vm.Add("stale@example.com", "noop")
 
 		s := NewStorageForTesting(mt.DB, WithVMailbox(vm), WithVMailboxBase("/spool"))
 
 		mt.AddMockResponses(
 			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
 			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
+			mtest.CreateSuccessResponse(), // tokens
 		)
 		if err := s.UpdateUser("alice@example.com", "newpass", "Alice Smith"); err != nil {
 			mt.Fatalf("UpdateUser: %v", err)
@@ -300,18 +309,19 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Error("CheckEmailExists should be true")
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch, bson.D{
-			{Key: "emails", Value: bson.A{"alice@example.com", "bob@example.com"}},
-		}))
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch,
+			bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "email", Value: bson.A{"alice@example.com", "../info@example.com"}}},
+			bson.D{{Key: "user", Value: "bob@example.com"}, {Key: "email", Value: bson.A{"bob@example.com"}}},
+		))
 		emailMaps, err := s.ReadEmailMaps()
 		if err != nil {
 			mt.Fatalf("ReadEmailMaps: %v", err)
 		}
-		if emailMaps["alice@example.com"] != "/spool/alice@example.com" || emailMaps["bob@example.com"] != "/spool/bob@example.com" {
+		if len(emailMaps) != 2 || emailMaps["alice@example.com"] != "/spool/alice@example.com" || emailMaps["bob@example.com"] != "/spool/bob@example.com" {
 			mt.Errorf("unexpected emailMaps: %v", emailMaps)
 		}
 		lmdbEmails, _ := vm.ReadAll()
-		if !slices.Equal(lmdbEmails, []string{"alice@example.com", "bob@example.com"}) {
+		if !maps.Equal(lmdbEmails, map[string]string{"alice@example.com": "alice@example.com", "../info@example.com": "alice@example.com", "bob@example.com": "bob@example.com"}) {
 			mt.Errorf("LMDB after ReadEmailMaps = %v", lmdbEmails)
 		}
 
