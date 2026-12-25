@@ -2,16 +2,9 @@ const passwordRegex = /[A-Z0-9!"\#$%&'()*+,\-./:;<=>?@\[\\\]^_‘{|}~]/;
 const fullNameRegex = /^[\w]+[\w ]*$/;
 
 function initControls() {
-    $('.inpt, .password').find('.icon').mousedown(function(e) {
-        if ($(e.target).parent().hasClass('password')) {
-            $(e.target).parent().find('input').attr('type', 'text');
-        }
-    });
-
-    $('.inpt, .password').find('.icon').mouseup(function(e) {
-        if ($(e.target).parent().hasClass('password')) {
-            $(e.target).parent().find('input').attr('type', 'password');
-        }
+    $('.field.password .iconBtn').on('click', function() {
+        var input = $(this).parent().find('input');
+        input.attr('type', input.attr('type') == 'password' ? 'text' : 'password');
     });
 }
 
@@ -25,11 +18,11 @@ function validateForm(form) {
         return false;
     }
 
-    if ($(form).find('.inpt').hasClass('bad')) {
-        $(form).find('.btn').addClass('disabled');
+    if ($(form).find('.field').hasClass('bad')) {
+        $(form).find('.btn').prop('disabled', true);
         return false;
     }
-    $(form).find('.btn').removeClass('disabled');
+    $(form).find('.btn').prop('disabled', false);
     return true;
 }
 

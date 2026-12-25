@@ -1,26 +1,21 @@
-<div style="height: 100%; width: 100%; display:flex; flex-direction: column;">
-    <div class="horizontalPaddingBox" style="flex-grow: 0!important;">
-        <div style="width: 100%; display: flex; flex-direction: row;">
-            <div class="elidedText" style="display: block; flex: 1 1 auto;">
-                <span class="primaryText" style="font-size: var(--big-text-size);">{{.Subject}}</span></br></br>
-                <span class="primaryText"><span class="noselect">From: </span>{{.From}}</span></br>
-                <span class="secondaryText"><span class="noselect">To: </span>{{.To}}</span></br>
-            </div>
-            <img id="readIcon{{.MailId}}" class="iconBtn" style="width: 20px; margin-right: 10px;" onclick="toggleRead('{{.MailId}}');" src="/assets/{{if .Read}}read{{else}}unread{{end}}.svg"/>
-            <img id="restoreIcon" class="iconBtn" style="display:{{if .Trash}}block{{else}}none{{end}}; width: 20px; margin-right: 10px;" onclick="restoreMail({{.MailId}}, closeDetails);" src="/assets/restore.svg"/>
-            <img id="deleteIcon" class="iconBtn" style="width: 20px; margin-right: 10px;" onclick="removeMail({{.MailId}}, closeDetails);" src="/assets/remove.svg"/>
-            <img class="iconBtn" style="width: 20px; height: 20px; margin-left:10px;" onclick="closeDetails();" src="/assets/back.svg"/>
-        </div>
-        {{if len .Attachments}}
-        <div class="noselect" style="width: 100%; display: flex; flex-direction: row;">
-            <img id="attachementIcon" style="width: 20px; height: 20px; margin-top: auto; margin-bottom: auto; margin-right: 5px;" src="/assets/attachments.svg"/>
-            {{range .Attachments}}
-                <div class="attachment" onclick="downloadAttachment({{.Id}}, {{.FileName}})">{{.FileName}}</div>
-            {{end}}
-        </div>
+<div class="view">
+    <div class="row">
+        <h1 class="fill cut" title="{{.Subject}}">{{or .Subject "(no subject)"}}</h1>
+        <button type="button" class="iconBtn" title="Mark as read or unread" aria-label="Mark as read or unread" onclick="toggleRead('{{.MailId}}');"><span id="readIcon{{.MailId}}" class="icon icon-{{if .Read}}read{{else}}unread{{end}}"></span></button>
+        {{if .Trash}}<button type="button" class="iconBtn" title="Restore" aria-label="Restore" onclick="restoreMail({{.MailId}}, closeDetails);"><span class="icon icon-restore"></span></button>{{end}}
+        <button type="button" class="iconBtn" title="Remove" aria-label="Remove" onclick="removeMail({{.MailId}}, closeDetails);"><span class="icon icon-remove"></span></button>
+        <button type="button" class="iconBtn" title="Close" aria-label="Close" onclick="closeDetails();"><span class="icon icon-close"></span></button>
+    </div>
+    <div>
+        <div class="cut" title="{{.From}}"><b>{{.From}}</b></div>
+        <div class="cut soft" title="{{.To}}">To: {{.To}}</div>
+    </div>
+    {{if len .Attachments}}
+    <div class="row wrap">
+        {{range .Attachments}}
+        <button type="button" class="chip" onclick="downloadAttachment({{.Id}}, {{.FileName}})"><span class="icon icon-attachment"></span><span class="cut">{{.FileName}}</span></button>
         {{end}}
     </div>
-    <div id="mailBody" class="contentArea horizontalPaddingBox">
-        <iframe title="Mail" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" style="display: block; width: 100%; height: 100%; border: 0;" srcdoc="{{.Document}}"></iframe>
-    </div>
+    {{end}}
+    <iframe title="Mail" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc="{{.Document}}"></iframe>
 </div>

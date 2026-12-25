@@ -31,6 +31,7 @@ import (
 	"fmt"
 	template "html/template"
 	"log"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,7 @@ const (
 	RegisterTemplateName   = "register.html"
 	SettingsTemplateName   = "settings.html"
 	AdminTemplateName      = "admin.html"
+	CommonTemplateName     = "common.html"
 )
 
 type Templater struct {
@@ -149,6 +151,13 @@ func parseTemplate(path, staticDir string) (*template.Template, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to read template %s: %w", path, err)
 	}
+	// The head and the foot of all pages.
+	commonPath := filepath.Join(filepath.Dir(path), CommonTemplateName)
+	shared, err := os.ReadFile(commonPath)
+	if err != nil {
+		return nil, fmt.Errorf("unable to read template %s: %w", commonPath, err)
+	}
+	content = append(content, shared...)
 
 	content = staticAddress.ReplaceAllFunc(content, func(quoted []byte) []byte {
 		address := string(bytes.Trim(quoted, `"`))
@@ -158,7 +167,25 @@ func parseTemplate(path, staticDir string) (*template.Template, error) {
 		}
 		return fmt.Appendf(nil, `"%s?v=%.6x"`, address, sha256.Sum256(file))
 	})
-	return template.New(filepath.Base(path)).Parse(string(content))
+	return template.New(filepath.Base(path)).Funcs(templateFuncs).Parse(string(content))
+}
+
+var templateFuncs = template.FuncMap{"sender": senderName, "initial": initial}
+
+// senderName returns the name without the address, if there is one.
+func senderName(from string) string {
+	if address, err := mail.ParseAddress(from); err == nil && strings.TrimSpace(address.Name) != "" {
+		return address.Name
+	}
+	return from
+}
+
+// initial is the letter that stands for a user.
+func initial(name string) string {
+	for _, letter := range name {
+		return strings.ToUpper(string(letter))
+	}
+	return ""
 }
 
 func (t *Templater) ExecuteIndex(data any) string {

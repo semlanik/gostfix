@@ -1,0 +1,12 @@
+{{define "head"}}
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="icon" href="/assets/logo.png">
+        <link type="text/css" href="/css/gostfix.css" rel="stylesheet">
+        <script src="/js/theme.js"></script>
+        <script src="/js/jquery-3.7.1.min.js"></script>
+        <title>Gostfix mail {{.Version}}</title>
+{{end}}
+{{define "foot"}}
+            <footer class="foot"><img src="/assets/logo.svg" alt=""><span class="cut"><a href="https://github.com/semlanik/gostfix" target="_blank">gostfix</a> {{.Version}} Web interface. Copyright (c) 2020 Alexey Edelev &lt;semlanik@gmail.com&gt;</span></footer>
+{{end}}

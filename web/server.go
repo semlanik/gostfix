@@ -264,7 +264,7 @@ func (files staticFiles) Open(name string) (http.File, error) {
 // contentPolicy also counts for the frame with a mail. The templates have inline
 // scripts, and mails have remote pictures and inline styles.
 const contentPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
-	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; " +
+	"style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
 	"img-src 'self' data: https: http:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; " +
 	"form-action 'self'; frame-ancestors 'none'"
 

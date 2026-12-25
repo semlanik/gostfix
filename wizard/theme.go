@@ -5,11 +5,11 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// Colors of the web interface, see web/css/styles.css.
+// Colors of the web interface, see web/css/gostfix.css.
 const (
 	webPrimary     = "#41cd52"
-	webPrimaryDark = "#3ab949"
-	webSecondary   = "#e6ffe9"
+	webPrimaryDark = "#23873a"
+	webSecondary   = "#dcf5e0"
 )
 
 // Styles of important lines in plain output, readable on a dark and on a light
@@ -21,7 +21,7 @@ var (
 
 // theme gives the forms the green look of the web interface. huh never asks the
 // terminal for its background, so every color has to be readable on a dark and
-// on a light one: text is a darker green than the web interface has, and options
+// on a light one: text has a green between those of the web interface, and options
 // and answers keep the text color of the terminal.
 func theme(bool) *huh.Styles {
 	t := huh.ThemeCharm(false)

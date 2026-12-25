@@ -54,7 +54,7 @@ function encryptionText(mailbox) {
 }
 
 function encryptionButton(text, action, mailbox) {
-    return $('<div class="btn materialLevel1"></div>').text(text).on('click', function() {
+    return $('<button type="button" class="btn second"></button>').text(text).on('click', function() {
         openEncryptionDialog(action, mailbox);
     });
 }
@@ -72,7 +72,7 @@ function showEncryption() {
     var hasKeys = false;
     encryptionState.mailboxes.forEach(function(mailbox) {
         var row = $('<div class="encryptionRow"></div>');
-        row.append($('<div class="encryptionMailbox elidedText"></div>').text(mailbox.email));
+        row.append($('<div class="encryptionMailbox cut"></div>').text(mailbox.email));
         row.append($('<div class="encryptionStatus"></div>').text(encryptionText(mailbox)));
         hasKeys = hasKeys || mailbox.state != 'off';
         if (mailbox.failed) {

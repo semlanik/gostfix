@@ -273,6 +273,22 @@ the recovery key is lost too, the encryption can still be turned off for new mai
 An older gostfix refuses the data of this version, also if nobody encrypts a mailbox. The update itself changes no mails.
 Without gostfixwizard, stop gostfix and run `gostfixmanage migrate` once after the update.
 
+## Own theme
+
+The web interface has a light and a dark theme, everybody chooses in the settings. All colors, shapes, sizes and icons are in the
+first part of `web/css/gostfix.css`. For an own theme add one block there with the values that differ from the light one:
+
+```css
+[data-theme=ocean] {
+    --name: 'Ocean';
+    --color-action: #1565a8;
+    --color-action-hover: #0f4c80;
+    --color-selected: #d6e8f7;
+}
+```
+
+The settings offer it after the next start of gostfix. In a container the image has to be built again, see [Update](#update).
+
 # Nginx
 
 Only needed if gostfix runs without `tls_cert`.

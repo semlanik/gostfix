@@ -26,8 +26,6 @@
 package web
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -214,16 +212,13 @@ func (s *Server) handleStatusLine(w http.ResponseWriter, user, email string) {
 		emailsIndexes = append(emailsIndexes, EmailIndexes{i, existingEmail})
 	}
 
-	emailHash := md5.Sum([]byte(strings.Trim(email, "\t ")))
 	fmt.Fprint(w, s.templater.ExecuteStatusLine(&struct {
 		Name          string
 		Email         string
-		EmailHash     string
 		EmailsIndexes []EmailIndexes
 	}{
 		Name:          info.FullName,
 		Email:         email,
-		EmailHash:     hex.EncodeToString(emailHash[:]),
 		EmailsIndexes: emailsIndexes,
 	}))
 }

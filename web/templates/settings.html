@@ -1,19 +1,16 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <meta charset="utf-8"/>
-        <link rel="icon" href="/assets/logo.png">
-        <link href="https://fonts.googleapis.com/css?family=Titillium+Web&display=swap" rel="stylesheet">
-        <link type="text/css" href="/css/index.css" rel="stylesheet">
-        <link type="text/css" href="/css/styles.css" rel="stylesheet">
-        <link type="text/css" href="/css/controls.css" rel="stylesheet">
-        <script src="/js/jquery-3.7.1.min.js"></script>
+        {{template "head" .}}
         <script src="/js/forms.js"></script>
         <script src="/js/notifications.js"></script>
+        <script src="/js/account.js"></script>
         <script src="/js/encryption.js"></script>
         <script>
             $(document).ready(function() {
+                loadStatusLine(lastMailbox())
                 initControls()
+                initThemes()
 
                 addValidation('#fullNameField', null, validateFullName)
                 addValidation('#passwordField', null, validatePassword)
@@ -28,101 +25,83 @@
                     data: formValue,
                     success: function(result) {
                         showToast(Severity.Normal, "User information updated successfully")
+                        loadStatusLine(lastMailbox())
                     },
                     error: function(jqXHR, textStatus, errorThrown) {
-                        showToast(Severity.Warning, "Unable to udapte user information: " + errorThrown + " " + textStatus)
+                        showToast(Severity.Warning, "Unable to update user information: " + errorThrown + " " + textStatus)
                     }
                 })
             }
-
-            function back() {
-                window.history.back();
-            }
         </script>
-        <title>Gostfix mail {{.Version}}</title>
     </head>
     <body>
-        <dialog id="encryptionDialog" class="encryptionDialog">
+        <dialog id="encryptionDialog">
             <form id="encryptionForm" novalidate>
-                <div id="encryptionTitle" class="settingsHeader"></div>
+                <h1 id="encryptionTitle"></h1>
                 <div id="encryptionText"></div>
-                <div id="encryptionRecoveryKeyField" class="inpt">
+                <div id="encryptionRecoveryKeyField" class="field">
+                    <label for="encryptionRecoveryKey">Recovery key</label>
                     <input id="encryptionRecoveryKey" type="text" maxlength="100" autocomplete="off" spellcheck="false" required>
-                    <span class="highlight"></span>
-                    <span class="bar"></span>
-                    <label>Recovery key</label>
                 </div>
-                <div class="inpt">
+                <div class="field">
+                    <label for="encryptionPassword">Current password</label>
                     <input id="encryptionPassword" type="password" maxlength="72" autocomplete="off" required>
-                    <span class="highlight"></span>
-                    <span class="bar"></span>
-                    <label>Current password</label>
                 </div>
                 <p id="encryptionError"></p>
-                <div class="encryptionButtons">
-                    <button id="encryptionCancel" type="button" class="btn">Cancel</button>
+                <div class="buttons">
+                    <button id="encryptionCancel" type="button" class="btn second">Cancel</button>
                     <button id="encryptionConfirm" type="submit" class="btn"></button>
                 </div>
             </form>
         </dialog>
-        <dialog id="recoveryDialog" class="encryptionDialog">
-            <div class="settingsHeader">Your recovery key</div>
+        <dialog id="recoveryDialog">
+            <h1>Your recovery key</h1>
             <p>Store it in a safe place, not on this server. It is shown only now. You need it to read your encrypted mails if you forget your password.</p>
             <p id="recoveryKey"></p>
-            <div class="encryptionButtons">
+            <div class="buttons">
                 <button id="recoveryStored" type="button" class="btn">I have stored it</button>
             </div>
         </dialog>
-        <div id="main">
-            <div class="horizontalPaddingBox">
-                <div class="contentBox">
-                    <div class="leftPanel">
-                        <div class="folderBtn" onclick="back();">Back</div>
-                        <div class="folderBtn">User settings</div>
-                    </div>
-                    <div class="verticalPaddingBox">
-                        <div class="innerConentBox materialLevel1">
-                            <div style="height: 100%; overflow-y: auto; display: flex; flex-direction: column;">
-                                <div class="settingsHeader">
-                                    User settings
-                                </div>
-                                <form id="updateForm" style="margin: 0 auto;">
-                                    <div class="inpt bad">
-                                        <input id="fullNameField" name="fullName" type="text" required maxlength="128" autocomplete="off" value="{{.FullName}}">
-                                        <span class="highlight"></span>
-                                        <span class="bar"></span>
-                                        <label>Full name</label>
-                                    </div>
-                                    <div class="inpt password bad">
-                                        <input id="passwordField" name="password" type="password" required maxlength="72" autocomplete="off">
-                                        <span class="highlight"></span>
-                                        <span class="bar"></span>
-                                        <label>New password</label>
-                                        <img class="icon" src="/assets/eye.svg"/>
-                                    </div>
-                                    <div class="inpt">
-                                        <input id="oldPasswordField" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
-                                        <span class="highlight"></span>
-                                        <span class="bar"></span>
-                                        <label>Current password</label>
-                                    </div>
-                                    <div id="updateButton" class="btn materialLevel1" style="margin-bottom: 30px;" onclick="update();">Update</div>
-                                </form>
-                                <div class="settingsHeader">
-                                    Encryption
-                                </div>
-                                <div id="encryption">
-                                    <p id="encryptionNote"></p>
-                                    <div id="encryptionMailboxes"></div>
-                                    <div id="encryptionUnlock" class="btn materialLevel1" style="display: none;">Enter recovery key</div>
-                                    <div id="encryptionRecovery" class="btn materialLevel1" style="display: none;">New recovery key</div>
-                                </div>
-                            </div>
+        <div class="page settings">
+            <div id="statusLine"></div>
+            <nav class="side">
+                <button type="button" class="folder" onclick="window.history.back();">Back</button>
+                <button type="button" class="folder current">User settings</button>
+            </nav>
+            <main class="content card">
+                <section class="section">
+                    <h1>User settings</h1>
+                    <form id="updateForm" onsubmit="update(); return false;" novalidate>
+                        <div class="field bad">
+                            <label for="fullNameField">Full name</label>
+                            <input id="fullNameField" name="fullName" type="text" required maxlength="128" autocomplete="off" placeholder=" " value="{{.FullName}}">
                         </div>
-                    </div>
-                </div>
-            </div>
-            <div id="copyrightBox" class="elidedText"><img src="/assets/logo.svg" height="30px"/><a href="https://github.com/semlanik/gostfix" target="_blank">gostfix</a>&nbsp;{{.Version}} Web interface. Copyright (c) 2020 Alexey Edelev &lt;semlanik@gmail.com&gt;</div>
+                        <div class="field password bad">
+                            <label for="passwordField">New password</label>
+                            <input id="passwordField" name="password" type="password" maxlength="72" autocomplete="off" placeholder=" ">
+                            <button type="button" class="iconBtn" title="Show the password" aria-label="Show the password"><span class="icon icon-eye"></span></button>
+                        </div>
+                        <div class="field">
+                            <label for="oldPasswordField">Current password</label>
+                            <input id="oldPasswordField" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
+                        </div>
+                        <button id="updateButton" type="submit" class="btn">Update</button>
+                    </form>
+                </section>
+                <section class="section">
+                    <h1>Theme</h1>
+                    <div id="themes" class="row wrap" role="radiogroup" aria-label="Theme"></div>
+                    <p class="soft">For this browser only.</p>
+                </section>
+                <section id="encryption" class="section">
+                    <h1>Encryption</h1>
+                    <p id="encryptionNote"></p>
+                    <div id="encryptionMailboxes"></div>
+                    <button id="encryptionUnlock" type="button" class="btn" style="display: none;">Enter recovery key</button>
+                    <button id="encryptionRecovery" type="button" class="btn second" style="display: none;">New recovery key</button>
+                </section>
+            </main>
+            {{template "foot" .}}
         </div>
     </body>
 </html>

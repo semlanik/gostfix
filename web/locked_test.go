@@ -47,7 +47,7 @@ func TestLoginUnlocksMails(t *testing.T) {
 	}
 	mail := do(http.MethodGet, "/mail/"+lockedID, cookies, nil)
 	if mail.Code != http.StatusOK || !strings.Contains(mail.Body.String(), "the hidden text") || mail.Header().Get("X-Mail-Locked") != "" ||
-		mail.Header().Get("Cache-Control") != "no-store" || !strings.Contains(mail.Body.String(), "/assets/read.svg") {
+		mail.Header().Get("Cache-Control") != "no-store" || !strings.Contains(mail.Body.String(), "icon icon-read") {
 		t.Errorf("%d %v\n%s", mail.Code, mail.Header(), mail.Body)
 	}
 	if !storage.readMarks[lockedID] {
@@ -73,14 +73,14 @@ func TestLockedMail(t *testing.T) {
 	if mail.Code != http.StatusOK || mail.Header().Get("X-Mail-Locked") != "true" || mail.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("%d %v", mail.Code, mail.Header())
 	}
-	if strings.Contains(body, "the hidden text") || !strings.Contains(body, "Readable subject") || !strings.Contains(body, "readable-name.pdf") || !strings.Contains(body, "recovery key") || !strings.Contains(body, "/assets/unread.svg") {
+	if strings.Contains(body, "the hidden text") || !strings.Contains(body, "Readable subject") || !strings.Contains(body, "readable-name.pdf") || !strings.Contains(body, "recovery key") || !strings.Contains(body, "icon icon-unread") {
 		t.Errorf("page:\n%s", body)
 	}
 	if storage.readMarks[lockedID] {
 		t.Error("a mail that nobody could read is marked as read")
 	}
 	storage.mails[lockedID].Read = true
-	if body := do(http.MethodGet, "/mail/"+lockedID, cookies, nil).Body.String(); !strings.Contains(body, "/assets/read.svg") {
+	if body := do(http.MethodGet, "/mail/"+lockedID, cookies, nil).Body.String(); !strings.Contains(body, "icon icon-read") {
 		t.Error("a mail that was read before is shown as unread")
 	}
 	if file := do(http.MethodGet, "/attachment/secretfile", cookies, nil); file.Code != http.StatusLocked || strings.Contains(file.Body.String(), "attachment-data") {

@@ -28,14 +28,20 @@ func contrast(a, b color.Color) float64 {
 }
 
 func TestThemeUsesWebColors(t *testing.T) {
-	css, err := os.ReadFile("../web/css/styles.css")
+	logo, err := os.ReadFile("../web/assets/logo.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logo), webPrimary) {
+		t.Errorf("the logo has no %s", webPrimary)
+	}
+	css, err := os.ReadFile("../web/css/gostfix.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{
-		"--primary-color":      webPrimary,
-		"--primary-dark-color": webPrimaryDark,
-		"--secondary-color":    webSecondary,
+		"--color-action":   webPrimaryDark,
+		"--color-selected": webSecondary,
 	} {
 		if !strings.Contains(string(css), name+": "+value+";") {
 			t.Errorf("%s is not %s in the web interface", name, value)

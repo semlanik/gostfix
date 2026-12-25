@@ -1,29 +1,16 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <meta charset="utf-8"/>
-        <link rel="icon" href="/assets/logo.png">
-        <link href="https://fonts.googleapis.com/css?family=Titillium+Web&display=swap" rel="stylesheet">
-        <link type="text/css" href="/css/index.css" rel="stylesheet">
-        <link type="text/css" href="/css/styles.css" rel="stylesheet">
-        <link type="text/css" href="/css/controls.css" rel="stylesheet">
-        <script src="/js/jquery-3.7.1.min.js"></script>
-        <title>Gostfix mail {{.Version}}</title>
+        {{template "head" .}}
     </head>
     <body>
-        <div id="main">
-            <div class="horizontalPaddingBox">
-                <div style="display: flex; width: 100%; height: 100%; justify-content: center;">
-                    <div style="margin: auto; display: flex; flex-direction: row;">
-                        <img src="/assets/error.svg" height="100px"/>
-                        <div style="display: flex; flex-direction: column;">
-                            <span style="font-size: 26px;">{{.Code}}</span></br>
-                            <span style="font-size: var(--big-text-size);">{{.Text}}</span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div id="copyrightBox" class="elidedText"><img src="/assets/logo.svg" height="30px"/><a href="https://github.com/semlanik/gostfix" target="_blank">gostfix</a>&nbsp;{{.Version}} Web interface. Copyright (c) 2020 Alexey Edelev &lt;semlanik@gmail.com&gt;</div>
+        <div class="page single">
+            <main class="middle">
+                <span class="icon icon-error"></span>
+                <h1>{{.Code}}</h1>
+                <span>{{.Text}}</span>
+            </main>
+            {{template "foot" .}}
         </div>
     </body>
 </html>

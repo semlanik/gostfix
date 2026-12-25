@@ -32,7 +32,7 @@ var listRequest = null; // the newest request of the mail list, answers of older
 var pendingMoves = 0; // requests that remove or restore a mail
 var mailsMoved = false;
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
-const emailEndRegex = /[;,\s]/g;
+const emailEndRegex = /[;,\s]/;
 
 var folders = new Array();
 var notifierSocket = null;
@@ -40,20 +40,6 @@ var notifierSocket = null;
 var toEmailList = new Array();
 var toEmailIndex = 0;
 var toEmailPreviousSelectionPosition = 0;
-
-$(window).click(function(e){
-    var target = $(e.target);
-    var isDropDown = false;
-    for (var i = 0; i < target.parents().length; i++) {
-        isDropDown = target.parents()[i].classList.contains('dropbtn');
-        if (isDropDown) {
-            break;
-        }
-    }
-    if (!e.target.matches('.dropbtn') && !isDropDown) {
-        $('.dropdown-content').hide();
-    }
-})
 
 $(document).ready(function(){
     $.ajaxSetup({
@@ -64,6 +50,7 @@ $(document).ready(function(){
     urlPaths = $(location).attr('pathname').split('/');
     if (urlPaths != null && urlPaths.length >= 2 && urlPaths[1] == 'm') {
         mailbox = urlPaths[2];
+        sessionStorage.setItem('mailbox', mailbox); // for the settings
     } else {
         mailbox = null;
     }
@@ -71,7 +58,7 @@ $(document).ready(function(){
     $(window).bind('hashchange', onHashChanged);
     onHashChanged();
     loadFolders();
-    loadStatusLine();
+    loadStatusLine(mailbox);
 
     $('#mailNewButton').click(mailNew);
     connectNotifier();
@@ -121,9 +108,9 @@ function addToEmail(toEmail) {
     var style = emailRegex.test(toEmail) ? 'valid' : 'invalid';
     // Only as text: the address may be anything that was pasted.
     const id = 'toEmail' + toEmailIndex;
-    const remove = $('<img class="iconBtn" style="height: 12px; margin: auto;" src="/assets/cross.svg"/>');
+    const remove = $('<button type="button" class="iconBtn" title="Remove" aria-label="Remove"><span class="icon icon-close"></span></button>');
     remove.on('click', function() { removeToEmail(id, toEmail); });
-    $('<div class="toEmail"></div>').addClass(style).attr('id', id).text(toEmail).append(remove).insertBefore('#toEmailField');
+    $('<div class="chip"></div>').addClass(style).attr('id', id).text(toEmail).append(remove).insertBefore('#toEmailField');
     toEmailIndex++;
     toEmailList.push(toEmail);
     checkSendDisabled();
@@ -140,11 +127,7 @@ function removeToEmail(id, email) {
 }
 
 function checkSendDisabled() {
-    if (toEmailList.length > 0) {
-        $('#sendButton').removeClass('disabled');
-    } else {
-        $('#sendButton').addClass('disabled');
-    }
+    $('#sendButton').prop('disabled', toEmailList.length <= 0);
 }
 
 function mailNew(e) {
@@ -213,9 +196,7 @@ function requestMail(mailId) {
                 currentMail = mailId;
                 // A locked mail stays unread.
                 if (jqXHR.getResponseHeader('X-Mail-Locked') != 'true') {
-                    if ($('#readListIcon'+mailId)) {
-                        $('#readListIcon'+mailId).attr('src', '/assets/read.svg');
-                    }
+                    setReadIcon('#readListIcon'+mailId, true);
                     $('#mail'+mailId).removeClass('unread');
                     $('#mail'+mailId).addClass('read');
                 }
@@ -258,6 +239,7 @@ function loadFolders() {
                 folders.push(folder);
                 updateFolderStat(folderList.stats[i])
             }
+            markCurrentFolder();
         },
         error: function(jqXHR, textStatus, errorThrown) {
             showToast(Severity.Critical, 'Unable to update folder list: ' + errorThrown + ' ' + textStatus);
@@ -293,22 +275,6 @@ function closeMailNew() {
     window.location.hash = currentFolder + currentPage;
 }
 
-function loadStatusLine() {
-    if (mailbox === null) {
-        return
-    }
-
-    $.ajax({
-        url: '/m/' + mailbox + '/statusLine',
-        success: function(result) {
-            $('#statusLine').html(result);
-        },
-        error: function(jqXHR, textStatus, errorThrown) {
-            showToast(Severity.Critical, 'Unable to load status line: ' + errorThrown + ' ' + textStatus);
-        }
-    });
-}
-
 function localDate(elementToChange, timestamp) {
     var today = new Date();
     var date = new Date(timestamp * 1000);
@@ -317,7 +283,7 @@ function localDate(elementToChange, timestamp) {
     if (today.getDate() == date.getDate()
         && today.getMonth() == date.getMonth()
         && today.getFullYear() == date.getFullYear()) {
-            dateString = date.toLocaleTimeString('en-US');
+            dateString = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     } else if (today.getFullYear() == date.getFullYear()) {
         const options = { day: 'numeric', month: 'short' };
         dateString = date.toLocaleDateString('en-US', options);
@@ -328,31 +294,21 @@ function localDate(elementToChange, timestamp) {
     $('#'+elementToChange).text(dateString);
 }
 
+function setReadIcon(icon, read) {
+    $(icon).removeClass(read ? 'icon-unread' : 'icon-read');
+    $(icon).addClass(read ? 'icon-read' : 'icon-unread');
+}
+
 function setRead(mailId, read) {
     $.ajax({
         url: '/mail/'+mailId,
         type: 'PATCH',
         data: {read: read},
         success: function(result) {
-            if (read) {
-                if ($('#readIcon'+mailId)) {
-                    $('#readIcon'+mailId).attr('src', '/assets/read.svg');
-                }
-                if ($('#readListIcon'+mailId)) {
-                    $('#readListIcon'+mailId).attr('src', '/assets/read.svg');
-                }
-                $('#mail'+mailId).removeClass('unread');
-                $('#mail'+mailId).addClass('read');
-            } else {
-                if ($('#readIcon'+mailId)) {
-                    $('#readIcon'+mailId).attr('src', '/assets/unread.svg');
-                }
-                if ($('#readListIcon'+mailId)) {
-                    $('#readListIcon'+mailId).attr('src', '/assets/unread.svg');
-                }
-                $('#mail'+mailId).removeClass('read');
-                $('#mail'+mailId).addClass('unread');
-            }
+            setReadIcon('#readIcon'+mailId, read);
+            setReadIcon('#readListIcon'+mailId, read);
+            $('#mail'+mailId).removeClass(read ? 'unread' : 'read');
+            $('#mail'+mailId).addClass(read ? 'read' : 'unread');
             checkMailUnread();
         },
         error: function(jqXHR, textStatus, errorThrown) {
@@ -461,23 +417,23 @@ function downloadAttachment(attachmentId, filename) {
 function setDetailsVisible(visible) {
     if (visible) {
         $('#mailDetails').show();
-        $('#mailList').css({pointerEvents: 'none'});
+        $('#mailList').css({visibility: 'hidden'});
     } else {
         currentMail = '';
         $('#mailDetails').hide();
         $('#mailDetails').html('');
-        $('#mailList').css({pointerEvents: 'auto'});
+        $('#mailList').css({visibility: 'visible'});
     }
 }
 
 function setMailNewVisible(visible) {
     if (visible) {
         $('#mailNew').show();
-        $('#mailList').css({pointerEvents: 'none'});
+        $('#mailList').css({visibility: 'hidden'});
     } else {
         currentMail = '';
         $('#mailNew').hide();
-        $('#mailList').css({pointerEvents: 'auto'});
+        $('#mailList').css({visibility: 'visible'});
     }
 
     while (toEmailList.length > 0 && $('#toEmailList').children().length > 1) {
@@ -528,6 +484,7 @@ function updateMailList(folder, page, keepSelection) {
             }
             currentFolder = folder;
             enableRestoreFunctionality();
+            markCurrentFolder();
             currentPage = page;
             var selected = keepSelection ? selectionList : [];
             resetSelectionList();
@@ -566,10 +523,6 @@ function prevPage() {
     window.location.hash = currentFolder + newPage;
 }
 
-function toggleDropDown(dd) {
-    $('#'+dd).toggle();
-}
-
 function sendNewMail(force) {
     if (mailbox === null) {
         return
@@ -605,14 +558,6 @@ function sendNewMail(force) {
             showToast(Severity.Critical, 'Unable to send email: ' + errorThrown + ' ' + textStatus);
         }
     });
-}
-
-function logout() {
-    window.location.href = '/logout';
-}
-
-function settings() {
-    window.location.href = '/settings';
 }
 
 function connectNotifier() {
@@ -696,11 +641,11 @@ function toggleSelectionRead() {
 function checkMailUnread() {
     for (var i = 0; i < selectionList.length; ++i) {
         if ($('#mail'+selectionList[i]).hasClass('unread')) {
-            $('#multiActionsRead').attr('src', '/assets/unread.svg');
+            setReadIcon('#multiActionsRead', false);
             return true;
         }
     }
-    $('#multiActionsRead').attr('src', '/assets/read.svg');
+    setReadIcon('#multiActionsRead', true);
     return false;
 }
 
@@ -746,10 +691,15 @@ function resetSelectionList() {
 
 function enableRestoreFunctionality() {
     if (currentFolder == 'Trash') {
-        $('#multiActionsRestore').css('display', 'block');
-        $('[id^="restoreListIcon"]').css('display', 'block');
+        $('#main').addClass('trash');
     } else {
-        $('#multiActionsRestore').css('display', 'none');
-        $('[id^="restoreListIcon"]').css('display', 'none');
+        $('#main').removeClass('trash');
+    }
+}
+
+function markCurrentFolder() {
+    $('.folder').removeClass('current');
+    if (currentFolder != '') {
+        $('#folder'+currentFolder).addClass('current');
     }
 }

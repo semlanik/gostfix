@@ -313,7 +313,7 @@ test('opening a mail marks it read unless it is locked', () => {
     page.js.requestMail('a1');
     const [readable] = page.take('GET', ['a1']);
     readable.success('readable details', 'success', {getResponseHeader: () => null});
-    assert.strictEqual(page.attr('#readListIcona1', 'src'), '/assets/read.svg');
+    assert.ok(page.hasClass('#readListIcona1', 'icon-read'));
     assert.ok(page.hasClass('#maila1', 'read'));
     assert.ok(!page.hasClass('#maila1', 'unread'));
     assert.strictEqual(page.html('#mailDetails'), 'readable details');
@@ -322,7 +322,7 @@ test('opening a mail marks it read unless it is locked', () => {
     page.js.requestMail('a2');
     const [locked] = page.take('GET', ['a2']);
     locked.success('locked details', 'success', {getResponseHeader: () => 'true'});
-    assert.strictEqual(page.attr('#readListIcona2', 'src'), undefined);
+    assert.ok(!page.hasClass('#readListIcona2', 'icon-read'));
     assert.ok(!page.hasClass('#maila2', 'read'));
     assert.ok(page.hasClass('#maila2', 'unread'));
     assert.strictEqual(page.html('#mailDetails'), 'locked details');
@@ -388,4 +388,21 @@ test('a mail that leaves the selection is unchecked', () => {
     assert.ok(page.checked('a1'));
     page.js.removeFromSelectionList('a1');
     assert.ok(!page.checked('a1'));
+});
+
+test('every separator ends an address', () => {
+    const page = load('#Inbox0');
+    let text = '';
+    page.js.$ = (old => selector => {
+        const self = old(selector);
+        if (selector == '#toEmailField') {
+            self.val = value => { if (value === undefined) return text; text = value; return self; };
+        }
+        return self;
+    })(page.js.$);
+    for (const key of 'a@example.net, b@example.net, ') {
+        text += key;
+        page.js.toEmailFieldChanged({target: {selectionStart: text.length}});
+    }
+    assert.deepStrictEqual(Array.from(page.js.toEmailList), ['a@example.net', 'b@example.net']);
 });

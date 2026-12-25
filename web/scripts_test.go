@@ -42,6 +42,9 @@ func TestEncryptionJS(t *testing.T) {
 // TestFormsJS runs the tests of js/forms.js.
 func TestFormsJS(t *testing.T) { runNodeTest(t, "js/forms.js", "testdata/forms_test.js") }
 
+// TestThemeJS runs the tests of js/theme.js.
+func TestThemeJS(t *testing.T) { runNodeTest(t, "js/theme.js", "testdata/theme_test.js") }
+
 func runNodeTest(t *testing.T, script, tests string) {
 	node, err := exec.LookPath("node")
 	if err != nil {

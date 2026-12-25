@@ -120,7 +120,70 @@
   - It doesn't protect from someone who controls the running server: they see new mails at the delivery and passwords at the
     login. Only decryption in the browser would keep the stored mails from the server, with much more work.
 
+## Web interface
+
+- [x] **Fix the button styles in the encryption popups.** At least the round corners are missing.
+  - The buttons in `web/templates/settings.html` lack the class `materialLevel1`, which has the corners.
+  - They are `<button>` elements, so they don't inherit the font of the page either.
+
+- [ ] **"Empty trash" button in the toolbar of the Trash folder.**
+
+- [x] **Show "Folder is empty" in empty folders.**
+
+- [ ] **Error toasts for failures, like an unsuccessful login.**
+  - A failed login only shows the login page again, without a reason.
+  - Changing the read state of a mail fails silently (`setRead` in `web/js/index.js`).
+
+- [ ] **Search in all mails, and a filter for the current folder.**
+
+  To consider:
+  - The texts of encrypted mailboxes can't be searched by MongoDB. Sender, recipients, subject and date are readable.
+
+- [ ] **Reply, with nice mail chaining.**
+
+  To consider:
+  - `Message-ID`, `In-Reply-To` and `References` aren't stored, and old mails can't be parsed again.
+  - Sent mails have no `Message-ID` from gostfix (`web/templates/mailTemplate.eml`).
+
+- [ ] **Forward, with nice mail chaining.** The same missing headers as for replies.
+
+- [ ] **Two-factor authentication with OTP and FIDO.** One-time codes of an authenticator app (TOTP), and security keys or
+  passkeys (FIDO2/WebAuthn).
+
+  To consider:
+  - Mail programs sign in on port 587 with only a password. Without app passwords the second factor doesn't protect sending.
+  - A lost phone or key: backup codes for the user, and a reset with `gostfixmanage`.
+  - The keys of encrypted mailboxes are opened with the password, so a sign-in with only a passkey can't open these mails.
+  - WebAuthn needs HTTPS and is bound to the host name of the web interface.
+
+- [ ] **Migrate the communication between web UI and backend to HTTP/2 and gRPC.**
+
+  To consider:
+  - Browsers can't use plain gRPC, it needs gRPC-Web or a similar protocol.
+  - The nginx configuration that the wizard prints uses HTTP/1.1 to gostfix.
+
+## Spam
+
+- [ ] **Spam filter between postfix and gostfix.** Mails are checked and marked as spam automatically.
+
+- [ ] **Spam folder that shows the mails marked as spam.** The folder is in the list already, but nothing puts mails into it.
+
+## Server
+
+- [ ] **Find out why the service hangs, and look for the root cause.**
+
+  Found by reading the code, none of it is confirmed as the cause:
+  - Live updates stop in the browser: there is one notification channel per mailbox, so a second tab takes it from the first, and
+    closing one tab removes the channel of the other (reproduced in a test, `web/webnotifier.go`). The page never connects again.
+  - Most requests to the database have no time limit (`context.Background()` in `db/`). A change of keys or password holds the lock
+    `sealing` meanwhile, and all deliveries wait for it.
+  - Sending a mail connects to `mydomain:25` without a time limit (`defaultSendMail` in `web/mailbox.go`).
+  - The health check only looks whether the ports are open, so a server that hangs counts as healthy.
+
 ## Administrator UI
+
+- [ ] **Administrator console.** Track the work of the services, show statistics, and change the settings that can be changed at
+  runtime. The settings are listed below.
 
 - [ ] **Check `main.ini` and add the missing configuration to the administrator UI.**
 
@@ -138,9 +201,8 @@
   | | `mailbox_encryption` | whether users may encrypt their mailboxes |
   | `web` | `session_expire_time` | lifetime of a web session |
   | `web` | `tls_cert`, `tls_key` | HTTPS certificate, only together |
-  | `intial_setup` | `enabled`, `password` | initial setup (the section name is misspelled in the code) |
 
-  `service_config`, `mailbox_mode`, `tls_cert`, `tls_key` and `intial_setup` are also missing in
+  `service_config`, `mailbox_mode`, `tls_cert` and `tls_key` are also missing in
   `templates/main.ini.default`.
 
   To consider:
