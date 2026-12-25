@@ -53,6 +53,8 @@ type fakeWebStorage struct {
 	actionErr     error
 	calls         []string // of the actions in the settings
 	resumed       []string
+	total         *uint32 // of all folders, nil: 2
+	frame         *common.Frame
 }
 
 func newFakeWebStorage() *fakeWebStorage {
@@ -155,12 +157,16 @@ func (f *fakeWebStorage) GetFolders(email string) []*common.Folder {
 }
 
 func (f *fakeWebStorage) GetEmailStats(user, email, folder string) (*common.FolderStat, error) {
+	if f.total != nil {
+		return &common.FolderStat{Folder: folder, Total: *f.total}, nil
+	}
 	return &common.FolderStat{Folder: folder, Total: 2, Unread: 1}, nil
 }
 
 func (f *fakeWebStorage) GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.frame = frame
 	var list []*common.MailMetadata
 	for _, m := range f.mails {
 		if m.Email == email && m.Folder == folder {
@@ -287,6 +293,7 @@ type fakeWebAuth struct {
 	loggedOutOthers []string // "<user> <token>"
 	logoutOthersErr error
 	checkErr        error
+	checks          int
 	mu              sync.Mutex
 	passwords       map[string]string
 	tokens          map[string]string
@@ -339,6 +346,7 @@ func (a *fakeWebAuth) Verify(user, token string) bool {
 func (a *fakeWebAuth) Check(user, token string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.checks++
 	return token != "" && a.tokens[user] == token, a.checkErr
 }
 
@@ -402,8 +410,8 @@ func loginCookies(t *testing.T, srv *Server, user, password string) []*http.Cook
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("POST /login status = %d, want 307", rec.Code)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /login status = %d, want 303", rec.Code)
 	}
 	return rec.Result().Cookies()
 }
@@ -420,14 +428,14 @@ func TestWebAuthAndRegistrationFlows(t *testing.T) {
 	// Root redirects to /m/0
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/m/0" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/m/0" {
 		t.Errorf("GET / = %d (%s)", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// Unauthenticated /m/0 redirects to /login
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/m/0", nil))
-	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/login" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
 		t.Errorf("unauth GET /m/0 = %d (%s)", rec.Code, rec.Header().Get("Location"))
 	}
 
@@ -460,13 +468,13 @@ func TestWebAuthAndRegistrationFlows(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/login" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
 		t.Errorf("GET /logout = %d (%s)", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// Registration enabled flow
 	srvReg, _, auReg, scReg, _ := newTestServer(t, true)
-	auReg.passwords["newuser@example.com"] = "pass123"
+	auReg.passwords["newuser@example.com"] = "new-password"
 
 	// checkEmail available vs existing
 	rec = httptest.NewRecorder()
@@ -482,15 +490,15 @@ func TestWebAuthAndRegistrationFlows(t *testing.T) {
 
 	form := url.Values{
 		"user":     {"newuser"},
-		"password": {"pass123"},
+		"password": {"new-password"},
 		"fullName": {"New User"},
 	}
 	req = httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec = httptest.NewRecorder()
 	srvReg.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Errorf("POST /register = %d, want 307", rec.Code)
+	if rec.Code != http.StatusSeeOther {
+		t.Errorf("POST /register = %d, want 303", rec.Code)
 	}
 	if scReg.reconfigured != 1 {
 		t.Errorf("scanner.Reconfigure count = %d, want 1", scReg.reconfigured)
@@ -527,8 +535,8 @@ func TestWebMailboxMailSettingsAdminAndAttachments(t *testing.T) {
 		t.Errorf("GET /m/0 = %d, want 200", rec.Code)
 	}
 	// Out-of-range mailbox redirects to /m/0
-	if rec := doReq(http.MethodGet, "/m/99", nil); rec.Code != http.StatusTemporaryRedirect {
-		t.Errorf("GET /m/99 = %d, want 307", rec.Code)
+	if rec := doReq(http.MethodGet, "/m/99", nil); rec.Code != http.StatusSeeOther {
+		t.Errorf("GET /m/99 = %d, want 303", rec.Code)
 	}
 
 	// Folders JSON
@@ -568,7 +576,7 @@ func TestWebMailboxMailSettingsAdminAndAttachments(t *testing.T) {
 		return nil
 	}
 	rec = doReq(http.MethodPost, "/m/0/sendNewMail", url.Values{
-		"to":      {" bob@example.com , invalid-email , carol@example.com "},
+		"to":      {" bob@example.com , carol@example.com "},
 		"subject": {"Greetings"},
 		"body":    {"Hello there"},
 	})
@@ -584,7 +592,7 @@ func TestWebMailboxMailSettingsAdminAndAttachments(t *testing.T) {
 
 	// Mail details (plain & HTML)
 	rec = doReq(http.MethodGet, "/mail/m1", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Line 1</br>Line 2") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Line 1\nLine 2") {
 		t.Errorf("GET /mail/m1 = %d", rec.Code)
 	}
 	if !st.readMarks["m1"] {
@@ -592,7 +600,7 @@ func TestWebMailboxMailSettingsAdminAndAttachments(t *testing.T) {
 	}
 	rec = doReq(http.MethodGet, "/mail/m2", nil)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<head>") {
-		t.Errorf("GET /mail/m2 should sanitize HTML tags, got status=%d", rec.Code)
+		t.Errorf("GET /mail/m2 = %d, its HTML has to stay in the attribute of the frame", rec.Code)
 	}
 
 	// Mail PATCH (read & trash) and invalid empty PATCH
@@ -679,7 +687,7 @@ func TestWebNotifierWebSocket(t *testing.T) {
 	// Wait briefly for registration
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if _, ok := srv.notifier.getNotifier("alice@example.com"); ok {
+		if sockets(srv, "alice@example.com") > 0 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)

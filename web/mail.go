@@ -28,13 +28,11 @@ package web
 import (
 	"errors"
 	"fmt"
-	template "html/template"
+	"html"
 	"log"
 	"net/http"
-	"strings"
 
 	"gostfix/common"
-	"gostfix/utils"
 )
 
 func (s *Server) handleMailRequest(w http.ResponseWriter, r *http.Request, user, mailId string) {
@@ -56,6 +54,8 @@ func (s *Server) handleMailRequest(w http.ResponseWriter, r *http.Request, user,
 		s.handleMailDelete(w, user, mailId)
 	case http.MethodPatch:
 		s.handleMailUpdate(w, r, user, mailId)
+	default:
+		s.error(http.StatusMethodNotAllowed, "Method not allowed", w)
 	}
 }
 
@@ -67,16 +67,9 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 		return
 	}
 
-	text := mail.Mail.Body.RichText
-	if text == "" {
-		text = strings.ReplaceAll(mail.Mail.Body.PlainText, "\n", "</br>")
-	} else {
-		utils.SanitizeTags(&text)
-	}
-
-	w.Header().Set("Cache-Control", "no-store")
+	document := mailDocument(mail)
 	if locked {
-		text = "This mail is encrypted. Sign in again, or open the settings and enter your recovery key."
+		document = textDocument("This mail is encrypted. Sign in again, or open the settings and enter your recovery key.")
 		w.Header().Set("X-Mail-Locked", "true")
 	} else {
 		_ = s.storage.SetRead(user, mailId, true)
@@ -85,22 +78,43 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 		From        string
 		To          string
 		Subject     string
-		Text        template.HTML
+		Document    string // a string, so that the template escapes it
 		MailId      string
 		Read        bool
 		Trash       bool
 		Attachments []*common.AttachmentHeader
 	}{
-		From:    mail.Mail.Header.From,
-		To:      mail.Mail.Header.To,
-		Subject: mail.Mail.Header.Subject,
-		Text:    template.HTML(text),
-		MailId:  mailId,
-		Read:    !locked || mail.Read,
+		From:     mail.Mail.Header.From,
+		To:       mail.Mail.Header.To,
+		Subject:  mail.Mail.Header.Subject,
+		Document: document,
+		MailId:   mailId,
+		Read:     !locked || mail.Read,
 		Trash: mail.Trash ||
 			mail.Folder == common.Trash, // Legacy for old databases
 		Attachments: mail.Mail.Body.Attachments,
 	}))
+}
+
+// documentStart is for the frame that shows a mail. Links open in a new tab.
+const documentStart = `<!DOCTYPE html><meta charset="utf-8"><base target="_blank">` +
+	`<style>body{margin:0;font-family:sans-serif;overflow-wrap:anywhere}</style>`
+
+// mailDocument returns a page with the text of a mail. It may have scripts, only
+// the sandbox of the frame in details.html makes it harmless.
+func mailDocument(m *common.MailMetadata) string {
+	if m.Mail.Body.RichText != "" {
+		return documentStart + m.Mail.Body.RichText
+	}
+	text := m.Mail.Body.PlainText
+	if m.Folder == common.Sent {
+		text = html.UnescapeString(text) // they are stored escaped
+	}
+	return textDocument(text)
+}
+
+func textDocument(text string) string {
+	return documentStart + `<div style="white-space:pre-wrap">` + html.EscapeString(text) + `</div>`
 }
 
 func (s *Server) handleMailUpdate(w http.ResponseWriter, r *http.Request, user, mailId string) {

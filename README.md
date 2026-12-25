@@ -51,8 +51,8 @@ kinds of certificates need neither.
 
 - If certbot has a valid certificate for the host name already, it is used and nothing is requested.
 - Otherwise certbot proves the host name on port 80: it listens there itself, or it writes to the directory of your web server.
-- The wizard installs `/etc/letsencrypt/renewal-hooks/deploy/gostfix`. After a renewal certbot runs it, it copies the certificate
-  to `certs/`, and gostfix and postfix use it within a minute. If you choose another kind of certificate later, the hook is removed.
+- The wizard installs `/etc/letsencrypt/renewal-hooks/deploy/gostfix-<8 characters>`. After a renewal certbot runs it,
+  it copies the certificate to `certs/`, and gostfix and postfix use it within a minute. If you choose another kind of certificate later, the hook is removed.
 
 ## Behind a web server
 
@@ -194,13 +194,14 @@ Before you start:
   otherwise answered by your web server. If certbot has the certificate already, port 80 only matters for its renewal
 - an existing MongoDB server on the same machine has to accept connections from the Docker network, not only from `127.0.0.1`
 
-Manage users and mailboxes in the data directory, then restart gostfix, otherwise postfix doesn't know new addresses:
+Manage users and mailboxes in the data directory:
 
 ```
 docker compose run --rm gostfix manage user add bob@example.com
 docker compose run --rm gostfix manage email add bob@example.com info@example.com
-docker compose restart gostfix
 ```
+
+A running gostfix with LMTP needs no restart. With mailbox files (see "Delivery") run `docker compose restart gostfix` afterwards.
 
 Back up the whole data directory. `secrets/` contains the MongoDB password and `certs/` the private key.
 
@@ -283,6 +284,10 @@ Only needed if gostfix runs without `tls_cert`.
     # Add proxy micro-web services
     location / {
         proxy_pass http://localhost:65200;
+        # gostfix refuses forms that seem to come from another website
+        proxy_set_header Host $host;
+        # The session cookie is only sent with HTTPS then
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     # Add web sockets proxy

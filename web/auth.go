@@ -45,7 +45,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	// Check if user already logged in and entered register page accidentally
 	if s.authenticator.Verify(s.extractAuth(w, r)) {
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 		return
 	}
 
@@ -57,44 +57,49 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}{build.Version, s.activeConfig().MyDomain}))
 		return
 	case http.MethodPost:
-		user := r.FormValue("user")
-		password := r.FormValue("password")
-		fullName := r.FormValue("fullName")
-		if user != "" && password != "" && fullName != "" {
-			ok, email := s.checkEmail(user)
-			if ok && len(password) < 128 && len(fullName) < 128 && utils.RegExpUtilsInstance().FullNameChecker.MatchString(fullName) {
-				err := s.storage.AddUser(email, password, fullName)
-				if err != nil {
-					log.Println(err.Error())
-					s.error(http.StatusInternalServerError, "Unable to create user", w)
-					return
-				}
-
-				if s.scanner != nil {
-					s.scanner.Reconfigure()
-				}
-				token, _ := s.authenticator.Login(email, password)
-				s.login(email, token, w, r)
-				return
-			}
+		user := r.PostFormValue("user")
+		password := r.PostFormValue("password")
+		fullName := r.PostFormValue("fullName")
+		if !utils.ValidPassword(password) {
+			s.error(http.StatusBadRequest, passwordRule, w)
+			return
 		}
-	}
+		ok, email := s.checkEmail(user)
+		if !ok || len(fullName) >= 128 || !utils.RegExpUtilsInstance().FullNameChecker.MatchString(fullName) {
+			s.error(http.StatusBadRequest, "The name can't be used", w)
+			return
+		}
+		if err := s.storage.AddUser(email, password, fullName); err != nil {
+			log.Println(err.Error())
+			s.error(http.StatusInternalServerError, "Unable to create user", w)
+			return
+		}
 
-	s.error(http.StatusNotImplemented, "Invalid registration handling", w)
+		if s.scanner != nil {
+			s.scanner.Reconfigure()
+		}
+		token, _ := s.authenticator.Login(email, password)
+		s.login(email, token, w, r)
+	default:
+		s.error(http.StatusMethodNotAllowed, "Method not allowed", w)
+	}
 }
+
+// passwordRule describes utils.ValidPassword.
+var passwordRule = fmt.Sprintf("A password needs %d to %d characters, some count as more than one", utils.MinPassword, utils.MaxPassword)
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		// Check if user already logged in and entered login page accidentally
 		if s.authenticator.Verify(s.extractAuth(w, r)) {
-			http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 			return
 		}
 	case http.MethodPost:
 		// Check passed in form login/password pair first
-		user := r.FormValue("user")
-		password := r.FormValue("password")
+		user := r.PostFormValue("user")
+		password := r.PostFormValue("password")
 		token, ok := s.authenticator.Login(user, password)
 		if ok {
 			s.unlockKeys(user, token, password)
@@ -132,45 +137,41 @@ func (s *Server) unlockKeys(user, token, password string) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.logout(w, r)
-	http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 func (s *Server) handleCheckEmail(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err == nil {
-		if ok, _ := s.checkEmail(r.FormValue("user")); ok {
-			_, _ = w.Write([]byte{0})
-			return
-		}
-		s.error(http.StatusNotAcceptable, "Email exists", w)
+	// Only the page for the registration needs it, others would find out who has a
+	// mailbox here.
+	if !s.activeConfig().RegistrationEnabled {
+		s.error(http.StatusNotImplemented, "Registration is disabled on this server", w)
 		return
 	}
-	s.error(http.StatusBadRequest, "Invalid arguments", w)
+	if ok, _ := s.checkEmail(r.FormValue("user")); ok {
+		_, _ = w.Write([]byte{0})
+		return
+	}
+	s.error(http.StatusNotAcceptable, "Email exists", w)
 }
 
+// checkEmail tells whether somebody may register the name.
 func (s *Server) checkEmail(user string) (bool, string) {
 	email := user + "@" + s.activeConfig().MyDomain
-	return utils.RegExpUtilsInstance().EmailChecker.MatchString(email) && !s.storage.CheckEmailExists(email), email
+	return utils.ValidLocalPart(user) && utils.ValidMailbox(email) && !s.storage.CheckEmailExists(email), email
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	session, err := s.sessionStore.Get(r, CookieSessionToken)
-	if err == nil {
-		if user, ok := session.Values["user"].(string); ok && user != "" {
-			if token, ok := session.Values["token"].(string); ok && token != "" {
-				_ = s.authenticator.Logout(user, token)
-				s.keys.remove(user, token)
-			}
+	user, token := s.extractAuth(w, r)
+	if user != "" && token != "" {
+		if err := s.authenticator.Logout(user, token); err != nil {
+			log.Printf("Unable to end the session: %v", err)
 		}
-		session.Values["user"] = ""
-		session.Values["token"] = ""
-		_ = session.Save(r, w)
+		s.endSession(user, token)
 	}
+	s.saveSession(w, r, "", "")
 }
 
 func (s *Server) login(user, token string, w http.ResponseWriter, r *http.Request) {
-	session, _ := s.sessionStore.Get(r, CookieSessionToken)
-	session.Values["user"] = user
-	session.Values["token"] = token
-	_ = session.Save(r, w)
-	http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+	s.saveSession(w, r, user, token)
+	http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 }

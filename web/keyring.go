@@ -107,6 +107,19 @@ func (k *keyring) remove(user, token string) {
 	k.removeLocked(user, token)
 }
 
+// removeOthers ends all sessions of the user but one.
+func (k *keyring) removeOthers(user, token string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if u := k.users[user]; u != nil {
+		for other := range u.sessions {
+			if other != token {
+				k.removeLocked(user, other)
+			}
+		}
+	}
+}
+
 func (k *keyring) removeLocked(user, token string) {
 	u := k.users[user]
 	if u == nil {

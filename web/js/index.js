@@ -119,7 +119,11 @@ function addToEmail(toEmail) {
         return;
     }
     var style = emailRegex.test(toEmail) ? 'valid' : 'invalid';
-    $('<div class="'+ style + ' toEmail" id="toEmail' + toEmailIndex + '">' + toEmail + '<img class="iconBtn" style="height: 12px; margin-left:10px; margin: auto;" onclick="removeToEmail(\'toEmail' + toEmailIndex + '\', \'' + toEmail + '\');" src="/assets/cross.svg"/></div>').insertBefore('#toEmailField');
+    // Only as text: the address may be anything that was pasted.
+    const id = 'toEmail' + toEmailIndex;
+    const remove = $('<img class="iconBtn" style="height: 12px; margin: auto;" src="/assets/cross.svg"/>');
+    remove.on('click', function() { removeToEmail(id, toEmail); });
+    $('<div class="toEmail"></div>').addClass(style).attr('id', id).text(toEmail).append(remove).insertBefore('#toEmailField');
     toEmailIndex++;
     toEmailList.push(toEmail);
     checkSendDisabled();
@@ -166,6 +170,11 @@ function onHashChanged() {
 
     hashRegex = /^#([a-zA-Z]+)(\d*)\/?([A-Fa-f\d]*)/g;
     hashParts = hashRegex.exec(hashLocation);
+    if (hashParts === null) {
+        setDetailsVisible(false);
+        openFolder('Inbox');
+        return;
+    }
     page = 0;
     if (hashParts.length >= 3 && hashParts[2] != '') {
         page = parseInt(hashParts[2]);
@@ -305,7 +314,7 @@ function localDate(elementToChange, timestamp) {
     var date = new Date(timestamp * 1000);
 
     dateString = '';
-    if (today.getDay() == date.getDay()
+    if (today.getDate() == date.getDate()
         && today.getMonth() == date.getMonth()
         && today.getFullYear() == date.getFullYear()) {
             dateString = date.toLocaleTimeString('en-US');
@@ -717,7 +726,7 @@ function removeFromSelectionList(mailId) {
     }
 
     selectionList.splice(i, 1);
-    $('#'+mailId).prop('checked', false);
+    $('#mailCheckbox'+mailId).prop('checked', false);
     if (selectionList.length <= 0) {
         $('#multiActionsControls').css('display', 'none');
         $('#selectAllCheckbox').prop('checked', false);

@@ -4,9 +4,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"gostfix/config"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -81,12 +84,16 @@ func writeTestCert(t *testing.T, certFile, keyFile string, serial int64, modTime
 func TestCertLoaderPicksUpRenewal(t *testing.T) {
 	dir := t.TempDir()
 	loader := &certLoader{certFile: filepath.Join(dir, "cert.pem"), keyFile: filepath.Join(dir, "key.pem")}
-	if _, err := loader.getCertificate(nil); err == nil {
+	if err := loader.load(); err == nil {
 		t.Fatal("a missing certificate should be an error")
 	}
+	if _, err := loader.getCertificate(nil); err == nil {
+		t.Fatal("there is no certificate")
+	}
 
-	serial := func() int64 {
+	expect := func(what string, want int64) {
 		t.Helper()
+		loader.reload()
 		cert, err := loader.getCertificate(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -95,22 +102,48 @@ func TestCertLoaderPicksUpRenewal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return leaf.SerialNumber.Int64()
+		if got := leaf.SerialNumber.Int64(); got != want {
+			t.Fatalf("%s: serial = %d, want %d", what, got, want)
+		}
 	}
 
 	now := time.Now()
 	writeTestCert(t, loader.certFile, loader.keyFile, 1, now)
-	if got := serial(); got != 1 {
-		t.Fatalf("serial = %d, want 1", got)
-	}
+	expect("first", 1)
 	writeTestCert(t, loader.certFile, loader.keyFile, 2, now.Add(time.Minute))
-	if got := serial(); got != 2 {
-		t.Fatalf("serial after renewal = %d, want 2", got)
-	}
-	if err := os.WriteFile(loader.certFile, []byte("broken"), 0600); err != nil {
+	expect("renewal", 2)
+	key, err := os.ReadFile(loader.keyFile)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := serial(); got != 2 {
-		t.Fatalf("a broken renewal should keep the old certificate, got %d", got)
+	if err := os.WriteFile(loader.keyFile, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect("a broken renewal keeps the old one", 2)
+	// The certificate has the same time as before, only the key changed.
+	if err := errors.Join(os.WriteFile(loader.keyFile, key, 0600), os.Chtimes(loader.keyFile, now, now.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := loader.load(); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(loader.keyFile); !loader.modTimes[1].Equal(info.ModTime()) {
+		t.Error("a new key alone isn't loaded")
+	}
+}
+
+// Handshakes read while the watcher loads.
+func TestServerWithTLS(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.GostfixConfig{WebPort: "0", WebTLSCert: filepath.Join(dir, "cert.pem"), WebTLSKey: filepath.Join(dir, "key.pem")}
+	srv, err := NewServerWithDeps(ServerDeps{Config: cfg, Storage: newFakeWebStorage(), Authenticator: newFakeWebAuth(), TemplatesDir: "templates", StaticDir: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.Run(); srv.Error() == "" {
+		t.Error("runs without a certificate")
+	}
+	if srv.httpServer.TLSConfig == nil || srv.httpServer.TLSConfig.MinVersion != tls.VersionTLS12 {
+		t.Error("TLS isn't configured before the start")
 	}
 }

@@ -1,7 +1,10 @@
-To: {{.To}}
-Date: {{.Date}}
-Subject: {{.Subject}}
 From: {{.From}}
-Content-Type: text/plain; charset="utf8"
+To: {{.To}}
+{{if .Cc}}Cc: {{.Cc}}
+{{end}}Date: {{.Date}}
+Subject: {{.Subject}}
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
 
 {{.Body}}

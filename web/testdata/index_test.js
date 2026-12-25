@@ -37,9 +37,10 @@ const row = id => '<div id="mail' + id + '"></div>';
 function load(hash) {
     const elements = {};
     let rows = [];
+    const inserted = [];
     const element = function(selector) {
         const mail = /^#mail([0-9a-f]+)$/.exec(selector);
-        const state = elements[selector] = elements[selector] || {text: '', html: '', prop: {}, css: {}, attr: {}, classes: {}};
+        const state = elements[selector] = (selector[0] != '<' && elements[selector]) || {text: '', html: '', prop: {}, css: {}, attr: {}, classes: {}, events: {}, children: []};
         const self = {
             length: mail && !rows.includes(mail[1]) ? 0 : 1,
             text: value => { state.text = value; return self; },
@@ -73,13 +74,17 @@ function load(hash) {
             addClass: name => { state.classes[name] = true; return self; },
             removeClass: name => { delete state.classes[name]; return self; },
             remove: () => { rows = rows.filter(id => !mail || id != mail[1]); return self; },
+            append: child => { state.children.push(child); return self; },
+            insertBefore: () => { inserted.push(state); return self; },
             each: callback => {
                 rows.forEach(id => callback.call({id: 'mailCheckbox' + id}));
                 return self;
             },
             hasClass: name => state.classes[name] === true,
         };
-        for (const name of ['show', 'hide', 'val', 'click', 'bind', 'on', 'ready']) {
+        self.on = (name, callback) => { state.events[name] = callback; return self; };
+        self.state = state;
+        for (const name of ['show', 'hide', 'val', 'click', 'bind', 'ready']) {
             self[name] = () => self;
         }
         return self;
@@ -114,7 +119,9 @@ function load(hash) {
         replaced: replaced,
         rows: () => rows,
         toasts: toasts,
+        inserted: inserted,
         attr: (selector, name) => element(selector).attr(name),
+        text: selector => elements[selector].text,
         html: selector => element(selector).html(),
         addClass: (selector, name) => element(selector).addClass(name),
         hasClass: (selector, name) => element(selector).hasClass(name),
@@ -337,4 +344,48 @@ test('an encrypted attachment explains how to recover it', () => {
         severity: 2,
         message: 'Unable to download attachment: failed error',
     });
+});
+
+test('a pasted address is only text', () => {
+    const page = load('#Inbox0');
+    const address = `<img src=x onerror="alert(1)">'); alert(2); ('`;
+    page.js.addToEmail(address);
+    page.js.addToEmail('bob@example.net');
+    assert.deepStrictEqual(page.inserted.map(chip => chip.text), [address, 'bob@example.net']);
+    assert.ok(page.inserted[0].classes.invalid && page.inserted[1].classes.valid);
+    assert.strictEqual(page.inserted[0].attr.id, 'toEmail0');
+    // The button removes its own address.
+    page.inserted[0].children[0].state.events.click();
+    assert.deepStrictEqual(Array.from(page.js.toEmailList), ['bob@example.net']);
+});
+
+test('a mail of the same weekday last week has a date', () => {
+    const page = load('#Inbox0');
+    const day = 24 * 60 * 60;
+    // In the middle of a month, so that the weeks before are in the same one.
+    const now = Date.UTC(2026, 5, 16, 12) / 1000;
+    page.js.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [now * 1000])); }
+    };
+    const texts = [0, 7, 14].map(days => {
+        page.js.localDate('date' + days, now - days * day);
+        return page.text('#date' + days);
+    });
+    assert.match(texts[0], /:/);
+    assert.doesNotMatch(texts[1], /:/);
+    assert.doesNotMatch(texts[2], /:/);
+});
+
+test('an unknown address opens the inbox', () => {
+    const page = load('#123');
+    page.js.onHashChanged();
+    assert.strictEqual(page.location.hash, 'Inbox');
+});
+
+test('a mail that leaves the selection is unchecked', () => {
+    const page = open('Inbox', 0, 2, ['a1', 'a2']);
+    page.js.addToSelectionList('a1');
+    assert.ok(page.checked('a1'));
+    page.js.removeFromSelectionList('a1');
+    assert.ok(!page.checked('a1'));
 });

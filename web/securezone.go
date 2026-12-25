@@ -33,6 +33,7 @@ import (
 
 	"gostfix/auth"
 	"gostfix/common"
+	"gostfix/utils"
 )
 
 func (s *Server) handleSecureZone(w http.ResponseWriter, r *http.Request, user string) {
@@ -54,7 +55,7 @@ func (s *Server) handleSecureZone(w http.ResponseWriter, r *http.Request, user s
 	s.error(http.StatusNotImplemented, "Admin panel is not implemented", w)
 }
 
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, user string) {
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, user, token string) {
 	if user == "" {
 		log.Printf("User could not be empty. Invalid usage of handleSettings")
 		s.error(http.StatusUnauthorized, "Unauthorized", w)
@@ -73,19 +74,21 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, user str
 			FullName string
 		}{thisBuild().String(), info.FullName}))
 	case http.MethodPatch:
-		s.handleSettingsUpdate(w, r, user)
+		s.handleSettingsUpdate(w, r, user, token)
+	default:
+		s.error(http.StatusMethodNotAllowed, "Method not allowed", w)
 	}
 }
 
-func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request, user string) {
-	if err := r.ParseForm(); err != nil {
-		s.error(http.StatusUnauthorized, "Password entered is invalid", w)
+func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request, user, token string) {
+	oldPassword := r.PostFormValue("oldPassword")
+	password := r.PostFormValue("password")
+	fullName := r.PostFormValue("fullName")
+
+	if password != "" && !utils.ValidPassword(password) {
+		s.error(http.StatusBadRequest, passwordRule, w)
 		return
 	}
-
-	oldPassword := r.FormValue("oldPassword")
-	password := r.FormValue("password")
-	fullName := r.FormValue("fullName")
 
 	// It checks the old password.
 	err := s.storage.ChangeUser(user, oldPassword, password, fullName)
@@ -97,6 +100,17 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request, us
 		log.Println(err.Error())
 		s.error(http.StatusInternalServerError, "Unable to update user data", w)
 		return
+	}
+	if password != "" {
+		// Somebody else may be signed in, that is a reason for a new password.
+		err := s.authenticator.LogoutOthers(user, token)
+		s.keys.removeOthers(user, token)
+		s.notifier.closeOthers(user, token)
+		if err != nil {
+			log.Printf("Unable to end the other sessions: %v", err)
+			s.error(http.StatusInternalServerError, "The password was changed, but other sessions couldn't be signed out", w)
+			return
+		}
 	}
 	_, _ = w.Write([]byte{0})
 }

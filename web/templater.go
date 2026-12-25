@@ -34,6 +34,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	texttemplate "text/template"
 )
 
 const (
@@ -63,7 +65,7 @@ type Templater struct {
 	statusLineTemplate *template.Template
 	foldersTemplate    *template.Template
 	mailNewTemplate    *template.Template
-	mailTemplate       *template.Template
+	mailTemplate       *texttemplate.Template // not HTML
 	settingsTemplate   *template.Template
 }
 
@@ -109,7 +111,7 @@ func NewTemplater(templatesPath, staticDir string) (*Templater, error) {
 	if err != nil {
 		return nil, err
 	}
-	mailTmpl, err := load(MailTemplateName)
+	mailTmpl, err := texttemplate.ParseFiles(filepath.Join(templatesPath, MailTemplateName))
 	if err != nil {
 		return nil, err
 	}
@@ -199,8 +201,18 @@ func (t *Templater) ExecuteNewMail(data any) string {
 	return executeTemplateCommon(t.mailNewTemplate, data)
 }
 
-func (t *Templater) ExecuteMail(data any) string {
-	return executeTemplateCommon(t.mailTemplate, data)
+// ExecuteMail returns the complete message.
+func (t *Templater) ExecuteMail(m outgoingMail) (string, error) {
+	header, err := m.header()
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	if err := t.mailTemplate.Execute(&out, header); err != nil {
+		return "", err
+	}
+	message := strings.ReplaceAll(out.String(), "\r\n", "\n")
+	return strings.ReplaceAll(message, "\n", "\r\n"), nil
 }
 
 func (t *Templater) ExecuteSettings(data any) string {

@@ -32,7 +32,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,52 +49,84 @@ func (s *Server) Run() {
 }
 
 func (s *Server) listenAndServe() error {
-	cfg := s.activeConfig()
-	if cfg.WebTLSCert == "" {
+	if s.certificate == nil {
 		return s.httpServer.ListenAndServe()
 	}
-
-	loader := &certLoader{certFile: cfg.WebTLSCert, keyFile: cfg.WebTLSKey}
-	if _, err := loader.getCertificate(nil); err != nil {
+	if err := s.certificate.load(); err != nil {
 		return err
 	}
-	s.httpServer.TLSConfig = &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: loader.getCertificate,
-	}
+	done := make(chan struct{})
+	defer close(done)
+	go s.certificate.watch(done)
 	return s.httpServer.ListenAndServeTLS("", "")
 }
 
-// certLoader serves a certificate from disk and picks up renewed files.
+// certificateInterval is how often the files are compared.
+const certificateInterval = 10 * time.Second
+
+// certLoader serves a certificate from disk and picks up renewed files. Only one
+// goroutine may load, all connections read.
 type certLoader struct {
 	certFile, keyFile string
 
-	mu      sync.Mutex
-	cert    *tls.Certificate
-	modTime time.Time
+	cert     atomic.Pointer[tls.Certificate]
+	modTimes [2]time.Time // of the loaded files
+	lastErr  string
 }
 
 func (l *certLoader) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	info, err := os.Stat(l.certFile)
-	if err == nil && l.cert != nil && info.ModTime().Equal(l.modTime) {
-		return l.cert, nil
+	if cert := l.cert.Load(); cert != nil {
+		return cert, nil
 	}
-	if err == nil {
-		var cert tls.Certificate
-		if cert, err = tls.LoadX509KeyPair(l.certFile, l.keyFile); err == nil {
-			l.cert, l.modTime = &cert, info.ModTime()
-			return l.cert, nil
+	return nil, errors.New("no certificate is loaded")
+}
+
+// load reads the files if they changed.
+func (l *certLoader) load() error {
+	var modTimes [2]time.Time
+	for i, name := range []string{l.certFile, l.keyFile} {
+		info, err := os.Stat(name)
+		if err != nil {
+			return err
+		}
+		modTimes[i] = info.ModTime()
+	}
+	if l.cert.Load() != nil && modTimes[0].Equal(l.modTimes[0]) && modTimes[1].Equal(l.modTimes[1]) {
+		return nil
+	}
+	cert, err := tls.LoadX509KeyPair(l.certFile, l.keyFile)
+	if err != nil {
+		return err
+	}
+	l.modTimes = modTimes
+	l.cert.Store(&cert)
+	return nil
+}
+
+// reload keeps the working certificate if there is a problem: a renewal may be
+// half written. The same problem is logged once.
+func (l *certLoader) reload() {
+	text := ""
+	if err := l.load(); err != nil {
+		text = err.Error()
+	}
+	if text != "" && text != l.lastErr {
+		log.Printf("Unable to reload TLS certificate: %s", text)
+	}
+	l.lastErr = text
+}
+
+func (l *certLoader) watch(done <-chan struct{}) {
+	ticker := time.NewTicker(certificateInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			l.reload()
 		}
 	}
-	if l.cert != nil {
-		// A renewal may be half written, keep the working certificate.
-		log.Printf("Unable to reload TLS certificate: %v", err)
-		return l.cert, nil
-	}
-	return nil, err
 }
 
 func (s *Server) Stop() {

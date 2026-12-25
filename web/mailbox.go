@@ -27,22 +27,23 @@ package web
 
 import (
 	"crypto/md5"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	template "html/template"
 	"log"
+	"math"
 	"net/http"
-	"net/smtp"
 	"strconv"
 	"strings"
 	"time"
 
 	"gostfix/common"
-	"gostfix/utils"
 )
+
+// pageSize is the number of mails on a page of the list.
+const pageSize = 50
 
 func (s *Server) handleMailbox(w http.ResponseWriter, user, email string) {
 	fmt.Fprint(w, s.templater.ExecuteIndex(&struct {
@@ -56,7 +57,7 @@ func (s *Server) handleMailbox(w http.ResponseWriter, user, email string) {
 	}))
 }
 
-func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, user string, urlParts []string) {
+func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, user, token string, urlParts []string) {
 	if user == "" {
 		log.Printf("User could not be empty. Invalid usage of handleMailboxRequest")
 		s.error(http.StatusUnauthorized, "Unauthorized", w)
@@ -70,13 +71,13 @@ func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, us
 	}
 
 	if len(urlParts) < 2 {
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 		return
 	}
 
 	mailbox, err := strconv.Atoi(urlParts[1])
 	if err != nil || mailbox < 0 || len(emails) <= mailbox {
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 		return
 	}
 
@@ -97,11 +98,15 @@ func (s *Server) handleMailboxRequest(w http.ResponseWriter, r *http.Request, us
 	case "mailList":
 		s.handleMailList(w, r, user, emails[mailbox])
 	case "sendNewMail":
-		s.handleNewMail(w, r, user, emails[mailbox])
+		if r.Method != http.MethodPost {
+			s.error(http.StatusMethodNotAllowed, "Method not allowed", w)
+			return
+		}
+		s.handleNewMail(w, r, user, token, emails[mailbox])
 	case "notifierSubscribe":
-		s.notifier.handleNotifierRequest(w, r, emails[mailbox])
+		s.notifier.handleNotifierRequest(w, r, user, token, emails[mailbox])
 	default:
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 	}
 }
 
@@ -161,7 +166,10 @@ func (s *Server) handleMailList(w http.ResponseWriter, r *http.Request, user, em
 		return
 	}
 
-	mailList, err := s.storage.GetMailList(user, email, folder, &common.Frame{Skip: int32(50 * page), Limit: 50})
+	// An address may ask for any page. The script asks for the last one itself
+	// if there are fewer.
+	page = int(min(int64(page), max(0, (int64(stat.Total)-1)/pageSize), math.MaxInt32/pageSize))
+	mailList, err := s.storage.GetMailList(user, email, folder, &common.Frame{Skip: int32(pageSize * page), Limit: pageSize})
 	if err != nil {
 		s.error(http.StatusInternalServerError, "Couldn't read email database", w)
 		return
@@ -231,110 +239,55 @@ func (s *Server) extractFolder(email string, r *http.Request) string {
 	return common.Inbox
 }
 
-func defaultSendMail(host, user, token, from string, toList []string, rawMessage string) error {
-	server := host + ":25"
-	smtpAuth := smtp.PlainAuth("token", user, token, host)
-
-	tlsconfig := &tls.Config{
-		InsecureSkipVerify: true,
-		ServerName:         host,
+func (s *Server) handleNewMail(w http.ResponseWriter, r *http.Request, user, token, email string) {
+	mail := outgoingMail{
+		From:    email,
+		Subject: r.PostFormValue("subject"),
+		Text:    r.PostFormValue("body"),
+		Date:    time.Now(),
 	}
-
-	client, err := smtp.Dial(server)
-	if err != nil {
-		return fmt.Errorf("dial: %w", err)
-	}
-	defer client.Close()
-
-	if err := client.StartTLS(tlsconfig); err != nil {
-		return fmt.Errorf("starttls: %w", err)
-	}
-
-	if err := client.Auth(smtpAuth); err != nil {
-		return fmt.Errorf("auth: %w", err)
-	}
-
-	if err := client.Mail(from); err != nil {
-		return fmt.Errorf("mail: %w", err)
-	}
-
-	for _, to := range toList {
-		if err := client.Rcpt(to); err != nil {
-			log.Println(err)
-			continue
+	var err error
+	for name, list := range map[string]*[]string{"to": &mail.To, "cc": &mail.Cc, "bcc": &mail.Bcc} {
+		if *list, err = parseRecipients(r.PostFormValue(name)); err != nil {
+			s.error(http.StatusBadRequest, "Nothing was sent: "+err.Error(), w)
+			return
 		}
 	}
-
-	mailWriter, err := client.Data()
+	if len(mail.recipients()) == 0 {
+		s.error(http.StatusBadRequest, "Nothing was sent: there is no recipient", w)
+		return
+	}
+	message, err := s.templater.ExecuteMail(mail)
 	if err != nil {
-		return fmt.Errorf("data: %w", err)
-	}
-
-	if _, err := mailWriter.Write([]byte(rawMessage)); err != nil {
-		return fmt.Errorf("write: %w", err)
-	}
-
-	if err := mailWriter.Close(); err != nil {
-		return fmt.Errorf("close: %w", err)
-	}
-
-	_ = client.Quit()
-	return nil
-}
-
-func (s *Server) handleNewMail(w http.ResponseWriter, r *http.Request, user, email string) {
-	rawMail := &common.Mail{
-		Header: &common.MailHeader{
-			From:    email,
-			To:      r.FormValue("to"),
-			Cc:      r.FormValue("cc"),
-			Bcc:     r.FormValue("bcc"),
-			Date:    time.Now().Unix(),
-			Subject: r.FormValue("subject"),
-		},
-		Body: &common.MailBody{
-			PlainText: html.EscapeString(r.FormValue("body")),
-		},
-	}
-
-	resultEmail := s.templater.ExecuteMail(&struct {
-		From    string
-		Subject string
-		Date    template.HTML
-		To      string
-		Body    template.HTML
-	}{
-		From:    rawMail.Header.From,
-		To:      rawMail.Header.To,
-		Subject: rawMail.Header.Subject,
-		Date:    template.HTML(time.Unix(rawMail.Header.Date, 0).Format(time.RFC1123Z)),
-		Body:    template.HTML(rawMail.Body.PlainText),
-	})
-
-	host := s.activeConfig().MyDomain
-	_, token := s.extractAuth(w, r)
-
-	var recipients []string
-	for _, to := range strings.Split(rawMail.Header.To, ",") {
-		to = strings.TrimSpace(to)
-		if !utils.RegExpUtilsInstance().EmailChecker.MatchString(to) {
-			log.Println("Skip email " + to)
-			continue
-		}
-		recipients = append(recipients, to)
+		log.Printf("Unable to write the mail: %v", err)
+		s.error(http.StatusInternalServerError, "Unable to send message", w)
+		return
 	}
 
 	sendFn := s.mailSender
 	if sendFn == nil {
 		sendFn = defaultSendMail
 	}
-	if err := sendFn(host, user, token, email, recipients, resultEmail); err != nil {
+	if err := sendFn(s.activeConfig().MyDomain, user, token, email, mail.recipients(), message); err != nil {
 		s.error(http.StatusInternalServerError, "Unable to send message", w)
 		log.Printf("Send mail failed: %s\n", err)
 		return
 	}
 
-	_ = s.storage.SaveMail(email, common.Sent, rawMail, true)
+	if err := s.storage.SaveMail(email, common.Sent, &common.Mail{
+		Header: &common.MailHeader{
+			From:    email,
+			To:      strings.Join(mail.To, ", "),
+			Cc:      strings.Join(mail.Cc, ", "),
+			Bcc:     strings.Join(mail.Bcc, ", "),
+			Date:    mail.Date.Unix(),
+			Subject: mail.Subject,
+		},
+		// Escaped as in all older sent mails, see mailDocument.
+		Body: &common.MailBody{PlainText: html.EscapeString(mail.Text)},
+	}, true); err != nil {
+		log.Printf("The mail was sent, but isn't in %s: %v", common.Sent, err)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte{0})
 }

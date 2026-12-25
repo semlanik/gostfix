@@ -25,46 +25,8 @@
 
 package utils
 
-import (
-	"regexp"
-	"strings"
-)
-
-var (
-	htmlTagRe = regexp.MustCompile(`(?i)</?html[^<>]*>`)
-	bodyTagRe = regexp.MustCompile(`(?i)</?body[^<>]*>`)
-)
+import "strings"
 
 func StartsWith(s, key string) bool {
 	return strings.HasPrefix(s, key)
-}
-
-func RemoveSubString(text *string, begin string, end string) {
-	if text == nil || begin == "" || end == "" {
-		return
-	}
-	for {
-		headIndex := strings.Index(*text, begin)
-		if headIndex < 0 {
-			return
-		}
-		searchStart := headIndex + len(begin)
-		relEnd := strings.Index((*text)[searchStart:], end)
-		if relEnd < 0 {
-			return
-		}
-		endIndex := searchStart + relEnd + len(end)
-		*text = (*text)[:headIndex] + (*text)[endIndex:]
-	}
-}
-
-func SanitizeTags(text *string) {
-	if text == nil {
-		return
-	}
-	*text = htmlTagRe.ReplaceAllString(*text, "")
-	*text = bodyTagRe.ReplaceAllString(*text, "")
-
-	RemoveSubString(text, "<head", "/head>")
-	RemoveSubString(text, "<style", "/style>")
 }

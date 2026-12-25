@@ -1,4 +1,4 @@
-const passwordRegex = /[A-Z0-6!"\#$%&'()*+,\-./:;<=>?@\[\\\]^_‘{|}~]/;
+const passwordRegex = /[A-Z0-9!"\#$%&'()*+,\-./:;<=>?@\[\\\]^_‘{|}~]/;
 const fullNameRegex = /^[\w]+[\w ]*$/;
 
 function initControls() {

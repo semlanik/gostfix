@@ -58,7 +58,8 @@ func TestLoginUnlocksMails(t *testing.T) {
 		t.Errorf("%d %v %q", file.Code, file.Header(), file.Body)
 	}
 	part := do(http.MethodGet, "/attachment/secretfile", cookies, http.Header{"Range": {"bytes=0-3"}})
-	if part.Code != http.StatusPartialContent || part.Body.String() != "atta" {
+	// Each part would decrypt the whole file again.
+	if part.Code != http.StatusOK || part.Body.String() != "attachment-data" {
 		t.Errorf("range: %d %q", part.Code, part.Body)
 	}
 }

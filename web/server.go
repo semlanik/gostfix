@@ -26,15 +26,20 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"gostfix/auth"
 	"gostfix/common"
@@ -103,7 +108,7 @@ type ServerDeps struct {
 	Watcher       service.NanoServiceWatcher
 	TemplatesDir  string
 	StaticDir     string
-	SessionKey    []byte
+	SessionKey    []byte // for the cookies, nil: a random one
 	MailSender    func(host, user, token, from string, to []string, rawMessage string) error
 }
 
@@ -120,6 +125,11 @@ type Server struct {
 	watcher       service.NanoServiceWatcher
 	httpServer    *http.Server
 	mailSender    func(host, user, token, from string, to []string, rawMessage string) error
+
+	// certificate is nil without TLS.
+	certificate *certLoader
+	origins     *http.CrossOriginProtection
+	downloads   *downloadLimit
 
 	mu      sync.Mutex
 	lastErr string
@@ -174,22 +184,31 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 
 	sessionKey := deps.SessionKey
 	if len(sessionKey) == 0 {
-		sessionKey = make([]byte, 32)
+		sessionKey = make([]byte, 64)
 		_, _ = rand.Read(sessionKey)
 	}
+	// The cookie has the token, which is also a password for sending. So it is
+	// encrypted, too.
+	blockKey := sha256.Sum256(append([]byte("gostfix cookie"), sessionKey...))
+	sessionStore := sessions.NewCookieStore(sessionKey, blockKey[:])
+	sessionStore.Options.HttpOnly = true
+	sessionStore.Options.SameSite = http.SameSiteLaxMode
+	sessionStore.Options.Secure = false // see saveSession
 
 	s := &Server{
 		cfg:           cfg,
 		authenticator: deps.Authenticator,
 		templater:     templater,
-		fileServer:    http.FileServer(http.Dir(staticDir)),
+		fileServer:    http.FileServer(staticFiles{http.Dir(staticDir)}),
 		keys:          newKeyring(cfg.WebSessionExpireTime),
-		sessionStore:  sessions.NewCookieStore(sessionKey),
+		sessionStore:  sessionStore,
 		storage:       deps.Storage,
 		notifier:      NewWebNotifier(),
 		scanner:       deps.Scanner,
 		watcher:       deps.Watcher,
 		mailSender:    deps.MailSender,
+		origins:       http.NewCrossOriginProtection(),
+		downloads:     newDownloadLimit(),
 	}
 
 	s.notifier.server = s
@@ -197,8 +216,20 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 		s.storage.RegisterNotifier(s.notifier)
 	}
 	s.httpServer = &http.Server{
-		Addr:    ":" + cfg.WebPort,
-		Handler: s,
+		Addr:              ":" + cfg.WebPort,
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
+	s.httpServer.RegisterOnShutdown(s.notifier.closeAll)
+	if cfg.WebTLSCert != "" {
+		s.certificate = &certLoader{certFile: cfg.WebTLSCert, keyFile: cfg.WebTLSKey}
+		s.httpServer.TLSConfig = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: s.certificate.getCertificate,
+		}
 	}
 
 	return s, nil
@@ -211,11 +242,83 @@ func (s *Server) activeConfig() *config.GostfixConfig {
 	return config.ConfigInstance()
 }
 
+// staticFiles has no lists of the files in a directory.
+type staticFiles struct{ http.FileSystem }
+
+func (files staticFiles) Open(name string) (http.File, error) {
+	file, err := files.FileSystem.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && info.IsDir() {
+		err = fs.ErrNotExist
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// contentPolicy also counts for the frame with a mail. The templates have inline
+// scripts, and mails have remote pictures and inline styles.
+const contentPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; " +
+	"img-src 'self' data: https: http:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; " +
+	"form-action 'self'; frame-ancestors 'none'"
+
+func setSecurityHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Content-Security-Policy", contentPolicy)
+	h.Set("Cache-Control", "no-store")
+}
+
+// Limits of what a browser sends.
+const (
+	maxBody     = 1 << 20
+	maxMailBody = 32 << 20
+)
+
+// parseForm answers the request itself if it returns false. The handlers can use
+// FormValue afterwards, which doesn't report errors.
+func (s *Server) parseForm(w http.ResponseWriter, r *http.Request) bool {
+	err := r.ParseForm()
+	if err == nil {
+		if err = r.ParseMultipartForm(maxBody); errors.Is(err, http.ErrNotMultipart) {
+			err = nil
+		}
+	}
+	if err == nil {
+		return true
+	}
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		s.error(http.StatusRequestEntityTooLarge, "The request is too large", w)
+	} else {
+		s.error(http.StatusBadRequest, "Invalid arguments", w)
+	}
+	return false
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log.Printf("%s %s", r.Method, r.URL.Path)
+	setSecurityHeaders(w.Header())
+	if err := s.origins.Check(r); err != nil {
+		s.error(http.StatusForbidden, "The request comes from another website", w)
+		return
+	}
 	urlParts := strings.Split(r.URL.Path, "/")[1:]
+	limit := int64(maxBody)
+	// Only where a login is necessary before the body is read.
+	if len(urlParts) == 3 && urlParts[0] == "m" && urlParts[2] == "sendNewMail" {
+		limit = maxMailBody
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+
 	if len(urlParts) == 0 || urlParts[0] == "" {
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 		return
 	}
 
@@ -231,13 +334,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		s.fileServer.ServeHTTP(w, r)
 	case "login":
-		s.handleLogin(w, r)
+		if s.parseForm(w, r) {
+			s.handleLogin(w, r)
+		}
 	case "logout":
 		s.handleLogout(w, r)
 	case "register":
-		s.handleRegister(w, r)
+		if s.parseForm(w, r) {
+			s.handleRegister(w, r)
+		}
 	case "checkEmail":
-		s.handleCheckEmail(w, r)
+		if s.parseForm(w, r) {
+			s.handleCheckEmail(w, r)
+		}
 	default:
 		s.handleSecure(w, r, urlParts)
 	}
@@ -246,19 +355,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts []string) {
 	user, token := s.extractAuth(w, r)
 	if !s.authenticator.Verify(user, token) {
-		s.keys.remove(user, token)
+		s.endSession(user, token)
 		if r.Method == http.MethodGet && urlParts[0] == "m" {
-			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
 		} else {
 			s.error(http.StatusUnauthorized, "You are not allowed to access this function", w)
 		}
 		return
 	}
 	s.keys.touch(user, token)
+	if !s.parseForm(w, r) {
+		return
+	}
 
 	switch urlParts[0] {
 	case "m":
-		s.handleMailboxRequest(w, r, user, urlParts)
+		s.handleMailboxRequest(w, r, user, token, urlParts)
 	case "attachment":
 		if len(urlParts) == 2 {
 			s.handleAttachment(w, r, user, urlParts[1])
@@ -275,12 +387,12 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 		if len(urlParts) == 2 && urlParts[1] == "encryption" {
 			s.handleEncryption(w, r, user, token)
 		} else {
-			s.handleSettings(w, r, user)
+			s.handleSettings(w, r, user, token)
 		}
 	case "admin", "s":
 		s.handleSecureZone(w, r, user)
 	default:
-		http.Redirect(w, r, "/m/0", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
 	}
 }
 
@@ -310,14 +422,33 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, user, 
 		return
 	}
 	defer file.Close()
+	if file.Sealed {
+		ctx, cancel := context.WithTimeout(r.Context(), downloadWait)
+		defer cancel()
+		release, ok := s.downloads.acquire(ctx, user)
+		if !ok {
+			w.Header().Set("Retry-After", "5")
+			s.error(http.StatusServiceUnavailable, "Too many downloads, try again later", w)
+			return
+		}
+		defer release()
+		// The slot may not be kept by somebody who doesn't read. Other requests of
+		// the connection have no limit.
+		control := http.NewResponseController(w)
+		_ = control.SetWriteDeadline(time.Now().Add(downloadTimeout))
+		defer func() { _ = control.SetWriteDeadline(time.Time{}) }()
+		// Each part would decrypt the whole file again.
+		r.Header.Del("Range")
+	}
 	if err := file.Load(); err != nil {
 		log.Printf("Unable to read the attachment %s: %v", attachment, err)
 		s.error(http.StatusInternalServerError, "Unable to read attachment", w)
 		return
 	}
-	if file.Sealed {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	// Never shown as a page: a script in it would have the session of the user.
+	// The script of the page gives the file its name.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment")
 	http.ServeContent(w, r, "", file.Modified, file)
 }
 
@@ -330,6 +461,29 @@ func (s *Server) extractAuth(w http.ResponseWriter, r *http.Request) (user, toke
 	user, _ = session.Values["user"].(string)
 	token, _ = session.Values["token"].(string)
 	return user, token
+}
+
+// saveSession stores the session in the cookie. Empty values end it.
+func (s *Server) saveSession(w http.ResponseWriter, r *http.Request, user, token string) {
+	session, err := s.sessionStore.Get(r, CookieSessionToken)
+	if err != nil {
+		// A cookie from before the last start. There is a new session anyway.
+		log.Printf("The old session is replaced: %v", err)
+	}
+	session.Values["user"] = user
+	session.Values["token"] = token
+	// Browsers drop secure cookies of plain HTTP. These are options of this session,
+	// not of the store.
+	session.Options.Secure = r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	if err := session.Save(r, w); err != nil {
+		log.Printf("Unable to store the session: %v", err)
+	}
+}
+
+// endSession forgets what the server keeps for a session.
+func (s *Server) endSession(user, token string) {
+	s.keys.remove(user, token)
+	s.notifier.closeSession(user, token)
 }
 
 func (s *Server) error(code int, text string, w http.ResponseWriter) {

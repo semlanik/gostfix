@@ -27,10 +27,10 @@ package web
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"gostfix/common"
 
@@ -43,10 +43,11 @@ type webNotification struct {
 }
 
 type websocketChannel struct {
-	connection *websocket.Conn
-	channel    chan any
-	done       chan struct{}
-	closeOnce  sync.Once
+	user, token string // of the session that opened it
+	connection  *websocket.Conn
+	channel     chan any
+	done        chan struct{}
+	closeOnce   sync.Once
 }
 
 func (c *websocketChannel) close() {
@@ -56,33 +57,44 @@ func (c *websocketChannel) close() {
 	})
 }
 
+const (
+	socketReadLimit    = 4096 // browsers send nothing but answers to pings
+	socketWriteTimeout = 10 * time.Second
+	socketPing         = 30 * time.Second
+)
+
+// webNotifier sends new mails and counters to the open pages of a mailbox.
 type webNotifier struct {
-	server        *Server
-	notifiers     map[string]*websocketChannel
-	notifiersLock sync.Mutex
+	server *Server
+	ping   time.Duration
+
+	mu        sync.Mutex
+	notifiers map[string]map[*websocketChannel]struct{} // by address, one for each page
+	closed    bool
 }
 
 func NewWebNotifier() *webNotifier {
 	return &webNotifier{
-		notifiers: make(map[string]*websocketChannel),
+		ping:      socketPing,
+		notifiers: make(map[string]map[*websocketChannel]struct{}),
 	}
 }
 
 func (wn *webNotifier) NotifyMaiboxUpdate(email string, stats []*common.FolderStat) {
-	if channel, ok := wn.getNotifier(email); ok {
-		select {
-		case channel.channel <- stats:
-		case <-channel.done:
-		default:
-		}
-	}
+	wn.notify(email, stats)
 }
 
 func (wn *webNotifier) NotifyNewMail(email string, m common.MailMetadata) {
-	if channel, ok := wn.getNotifier(email); ok {
+	wn.notify(email, &m)
+}
+
+// notify never waits: a page that doesn't read loses notifications.
+func (wn *webNotifier) notify(email string, data any) {
+	wn.mu.Lock()
+	defer wn.mu.Unlock()
+	for c := range wn.notifiers[email] {
 		select {
-		case channel.channel <- &m:
-		case <-channel.done:
+		case c.channel <- data:
 		default:
 		}
 	}
@@ -93,8 +105,11 @@ var upgrader = websocket.Upgrader{
 	WriteBufferSize: 1024,
 }
 
-func (wn *webNotifier) handleNotifierRequest(w http.ResponseWriter, r *http.Request, email string) {
-	fmt.Printf("New web socket session start %s\n", email)
+func (wn *webNotifier) handleNotifierRequest(w http.ResponseWriter, r *http.Request, user, token, email string) {
+	if wn.isClosed() {
+		wn.server.error(http.StatusServiceUnavailable, "The server is stopping", w)
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("Could not upgrade websocket %s\n", err)
@@ -102,25 +117,24 @@ func (wn *webNotifier) handleNotifierRequest(w http.ResponseWriter, r *http.Requ
 	}
 
 	c := &websocketChannel{
+		user:       user,
+		token:      token,
 		connection: conn,
 		channel:    make(chan any, 10),
 		done:       make(chan struct{}),
 	}
-	wn.addNotifier(email, c)
-
-	conn.SetCloseHandler(func(code int, text string) error {
-		fmt.Printf("Web socket session end %s\n", email)
-		wn.removeNotifier(email)
+	if !wn.add(email, c) {
 		c.close()
-		return nil
-	})
+		return
+	}
 
+	conn.SetReadLimit(socketReadLimit)
+	alive := func(string) error { return conn.SetReadDeadline(time.Now().Add(3 * wn.ping)) }
+	_ = alive("")
+	conn.SetPongHandler(alive)
 	// Read loop so control/close frames from client are processed.
 	go func() {
-		defer func() {
-			wn.removeNotifier(email)
-			c.close()
-		}()
+		defer wn.remove(email, c)
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
@@ -132,15 +146,23 @@ func (wn *webNotifier) handleNotifierRequest(w http.ResponseWriter, r *http.Requ
 }
 
 func (wn *webNotifier) handleNotifications(email string, c *websocketChannel) {
-	defer func() {
-		wn.removeNotifier(email)
-		c.close()
-	}()
+	defer wn.remove(email, c)
+	ticker := time.NewTicker(wn.ping)
+	defer ticker.Stop()
 
 	for {
 		select {
 		case <-c.done:
 			return
+		case <-ticker.C:
+			// The session may have expired, or gostfixmanage ended it. A database
+			// that doesn't answer says nothing about it.
+			if ok, err := wn.server.authenticator.Check(c.user, c.token); err == nil && !ok {
+				return
+			}
+			if err := c.connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(socketWriteTimeout)); err != nil {
+				return
+			}
 		case data := <-c.channel:
 			var err error
 			var out []byte
@@ -169,6 +191,7 @@ func (wn *webNotifier) handleNotifications(email string, c *websocketChannel) {
 				log.Printf("Unable to marshal notification data %v\n", err)
 				continue
 			}
+			_ = c.connection.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
 			if err = c.connection.WriteMessage(websocket.TextMessage, out); err != nil {
 				log.Println(err.Error())
 				return
@@ -177,21 +200,64 @@ func (wn *webNotifier) handleNotifications(email string, c *websocketChannel) {
 	}
 }
 
-func (wn *webNotifier) getNotifier(email string) (channel *websocketChannel, ok bool) {
-	wn.notifiersLock.Lock()
-	defer wn.notifiersLock.Unlock()
-	channel, ok = wn.notifiers[email]
-	return
+func (wn *webNotifier) isClosed() bool {
+	wn.mu.Lock()
+	defer wn.mu.Unlock()
+	return wn.closed
 }
 
-func (wn *webNotifier) addNotifier(email string, channel *websocketChannel) {
-	wn.notifiersLock.Lock()
-	defer wn.notifiersLock.Unlock()
-	wn.notifiers[email] = channel
+func (wn *webNotifier) add(email string, c *websocketChannel) bool {
+	wn.mu.Lock()
+	defer wn.mu.Unlock()
+	if wn.closed {
+		return false
+	}
+	if wn.notifiers[email] == nil {
+		wn.notifiers[email] = make(map[*websocketChannel]struct{})
+	}
+	wn.notifiers[email][c] = struct{}{}
+	return true
 }
 
-func (wn *webNotifier) removeNotifier(email string) {
-	wn.notifiersLock.Lock()
-	defer wn.notifiersLock.Unlock()
-	delete(wn.notifiers, email)
+// remove also closes the channel. Other pages of the address stay connected.
+func (wn *webNotifier) remove(email string, c *websocketChannel) {
+	wn.mu.Lock()
+	delete(wn.notifiers[email], c)
+	if len(wn.notifiers[email]) == 0 {
+		delete(wn.notifiers, email)
+	}
+	wn.mu.Unlock()
+	c.close()
+}
+
+// closeIf closes the channels that match. Their goroutines remove them.
+func (wn *webNotifier) closeIf(match func(c *websocketChannel) bool) {
+	wn.mu.Lock()
+	defer wn.mu.Unlock()
+	for _, channels := range wn.notifiers {
+		for c := range channels {
+			if match(c) {
+				delete(channels, c)
+				c.close()
+			}
+		}
+	}
+}
+
+// closeSession is for a session that ended.
+func (wn *webNotifier) closeSession(user, token string) {
+	wn.closeIf(func(c *websocketChannel) bool { return c.user == user && c.token == token })
+}
+
+// closeOthers keeps only the pages of one session of the user.
+func (wn *webNotifier) closeOthers(user, token string) {
+	wn.closeIf(func(c *websocketChannel) bool { return c.user == user && c.token != token })
+}
+
+// closeAll is for the end of the server, which doesn't know these connections.
+func (wn *webNotifier) closeAll() {
+	wn.mu.Lock()
+	wn.closed = true
+	wn.mu.Unlock()
+	wn.closeIf(func(*websocketChannel) bool { return true })
 }

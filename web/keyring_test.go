@@ -42,6 +42,22 @@ func TestKeyringKeyLastsUntilLastSessionRemoved(t *testing.T) {
 	})
 }
 
+func TestKeyringRemoveOthers(t *testing.T) {
+	k := newKeyring(0)
+	key := &mailcrypt.AccountKey{}
+	k.touch("bob", "A")
+	for _, token := range []string{"A", "B", "C"} {
+		k.put("alice", token, key)
+	}
+	k.removeOthers("alice", "B")
+	if _, kept := k.users["alice"].sessions["B"]; !kept || len(k.users["alice"].sessions) != 1 || k.get("alice") != key {
+		t.Errorf("sessions %v", k.users["alice"].sessions)
+	}
+	if k.users["bob"] == nil {
+		t.Error("another user lost the session")
+	}
+}
+
 func TestKeyringPutNilKeepsKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := newKeyring(0)
