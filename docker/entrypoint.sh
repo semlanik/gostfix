@@ -26,15 +26,27 @@ prepare_mail() {
 }
 
 # Postfix and gostfix read their own copies: the originals may be readable by
-# root only and are replaced by certbot at any time.
+# root only and are replaced by certbot at any time. So the copies are checked,
+# and nothing is replaced by a pair that doesn't work. "set -e" doesn't count in
+# a function that is called by "if".
 install_tls() {
-    install -d -o root -g root -m 0700 /etc/postfix/tls
-    install -d -o gostfix -g gostfix -m 0700 /run/gostfix/tls
-    install -o root -g root -m 0600 "$TLS_KEY" /etc/postfix/tls/key.pem
-    install -o root -g root -m 0644 "$TLS_CERT" /etc/postfix/tls/cert.pem
-    # The certificate goes last, gostfix reloads the pair when it changes.
-    install -o gostfix -g gostfix -m 0400 "$TLS_KEY" /run/gostfix/tls/key.pem
-    install -o gostfix -g gostfix -m 0444 "$TLS_CERT" /run/gostfix/tls/cert.pem
+    postfix_tls=/etc/postfix/tls
+    gostfix_tls=/run/gostfix/tls
+    install -d -o root -g root -m 0700 "$postfix_tls" &&
+        install -d -o gostfix -g gostfix -m 0700 "$gostfix_tls" &&
+        install -o root -g root -m 0600 "$TLS_KEY" "$postfix_tls/key.pem.new" &&
+        install -o root -g root -m 0644 "$TLS_CERT" "$postfix_tls/cert.pem.new" &&
+        /gostfix/bin/gostfixmanage check-tls "$postfix_tls/cert.pem.new" "$postfix_tls/key.pem.new" &&
+        install -o gostfix -g gostfix -m 0400 "$postfix_tls/key.pem.new" "$gostfix_tls/key.pem.new" &&
+        install -o gostfix -g gostfix -m 0444 "$postfix_tls/cert.pem.new" "$gostfix_tls/cert.pem.new" &&
+        mv -f "$gostfix_tls/key.pem.new" "$gostfix_tls/key.pem" &&
+        mv -f "$gostfix_tls/cert.pem.new" "$gostfix_tls/cert.pem" &&
+        mv -f "$postfix_tls/key.pem.new" "$postfix_tls/key.pem" &&
+        # The last one: tls_changed compares it, so an unfinished copy is repeated.
+        mv -f "$postfix_tls/cert.pem.new" "$postfix_tls/cert.pem" &&
+        return 0
+    rm -f "$postfix_tls/key.pem.new" "$postfix_tls/cert.pem.new" "$gostfix_tls/key.pem.new" "$gostfix_tls/cert.pem.new"
+    return 1
 }
 
 tls_changed() {
@@ -47,9 +59,18 @@ port_of() {
     echo "${1##*:}"
 }
 
-# gostfix takes these ports from main.cf, too.
+# web_port prints the port of the web server, like gostfix with its default.
+web_port() {
+    port=$(sed -n '/^[[:space:]]*\[/q; s/^[[:space:]]*web_port[[:space:]]*[=:][[:space:]]*//p' /gostfix/data/main.ini | tail -n 1 | tr -d "\"'\`[:space:]")
+    echo "${port:-65200}"
+}
+
+# gostfix takes the ports of SASL and LMTP from main.cf, too.
 healthcheck() {
-    ports="25 65200"
+    ports="25 $(web_port)"
+    if postconf -M 2>/dev/null | grep -Eq '^([^[:space:]]*:)?(submission|587)[[:space:]]+inet[[:space:]]'; then
+        ports="$ports 587"
+    fi
     settings=$(postconf -hx virtual_transport smtpd_sasl_path)
     transport=$(echo "$settings" | sed -n 1p)
     sasl=$(echo "$settings" | sed -n 2p)
@@ -75,9 +96,13 @@ if [ "${1:-}" = "healthcheck" ]; then
 fi
 
 # Has to work whatever is wrong with configuration, data or database.
-if [ "${1:-}" = "manage" ] && [ "${2:-}" = "version" ]; then
-    shift
-    exec /gostfix/bin/gostfixmanage "$@"
+if [ "${1:-}" = "manage" ]; then
+    case "${2:-}" in
+    version | check-tls)
+        shift
+        exec /gostfix/bin/gostfixmanage "$@"
+        ;;
+    esac
 fi
 
 install_config
@@ -91,7 +116,9 @@ if [ "${1:-}" = "manage" ]; then
         ;;
     migrate)
         shift
-        exec su-exec gostfix /gostfix/bin/gostfixmanage "$@"
+        # As root: the directory may belong to somebody else, and a migration that
+        # fails in the middle locks out every version.
+        exec /gostfix/bin/gostfixmanage "$@"
         ;;
     esac
 fi
@@ -115,23 +142,30 @@ for file in "$TLS_CERT" "$TLS_KEY"; do
         exit 1
     fi
 done
-install_tls
+if ! install_tls; then
+    echo "The TLS certificate can't be installed. Run gostfixwizard again to create or replace it." >&2
+    exit 1
+fi
 
 chown root:root /var/spool/postfix
 chmod 0755 /var/spool/postfix
+
+# Set before the services start: a signal must not get lost meanwhile.
+postfix_pid=
+gostfix_pid=
+stop_all() {
+    kill -TERM "$gostfix_pid" 2>/dev/null || true
+    # It fails while postfix is still starting, "wait" would never return then.
+    postfix stop 2>/dev/null || kill -TERM "$postfix_pid" 2>/dev/null || true
+    wait "$gostfix_pid" 2>/dev/null || true
+    wait "$postfix_pid" 2>/dev/null || true
+}
+trap 'stop_all; exit 0' TERM INT
 
 postfix start-fg &
 postfix_pid=$!
 su-exec gostfix /gostfix/bin/gostfix &
 gostfix_pid=$!
-
-stop_all() {
-    kill -TERM "$gostfix_pid" 2>/dev/null || true
-    postfix stop 2>/dev/null || true
-    wait "$gostfix_pid" 2>/dev/null || true
-    wait "$postfix_pid" 2>/dev/null || true
-}
-trap 'stop_all; exit 0' TERM INT
 
 seconds=0
 while kill -0 "$postfix_pid" 2>/dev/null && kill -0 "$gostfix_pid" 2>/dev/null; do
@@ -142,9 +176,12 @@ while kill -0 "$postfix_pid" 2>/dev/null && kill -0 "$gostfix_pid" 2>/dev/null; 
     if [ "$seconds" -ge 60 ]; then
         seconds=0
         if tls_changed; then
-            echo "TLS certificate changed, reloading"
-            install_tls
-            postfix reload || true
+            if install_tls; then
+                echo "TLS certificate changed, reloading"
+                postfix reload || true
+            else
+                echo "The new TLS certificate can't be used yet, the old one stays" >&2
+            fi
         fi
     fi
 done

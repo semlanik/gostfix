@@ -1,3 +1,7 @@
+# A database for development. The files with its user and password have to exist:
+#
+#   mkdir -p -m 0700 "$GOSTFIX_DATADIR/secrets"
+#   (umask 077; printf root > "$GOSTFIX_DATADIR/secrets/dbuser"; openssl rand -hex 24 | tr -d '\n' > "$GOSTFIX_DATADIR/secrets/dbpassword")
 services:
   database:
     container_name: gostfixmongo

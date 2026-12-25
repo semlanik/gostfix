@@ -27,6 +27,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -68,6 +69,9 @@ func dispatch(ctx context.Context, args []string, openFormat func() (formatStore
 	if len(args) > 0 && args[0] == "version" {
 		return runVersion(args[1:], out)
 	}
+	if len(args) > 0 && args[0] == "check-tls" {
+		return checkTLS(args[1:])
+	}
 	if len(args) > 0 && (args[0] == "check-format" || args[0] == "migrate") {
 		store, err := openFormat()
 		if err != nil {
@@ -83,6 +87,18 @@ func dispatch(ctx context.Context, args []string, openFormat func() (formatStore
 		return err
 	}
 	return run(args, storage, readPassword, in, out)
+}
+
+// checkTLS is for the container: it only replaces a working certificate by a pair
+// that can be used.
+func checkTLS(args []string) error {
+	if len(args) != 2 {
+		return errors.New("check-tls needs a certificate and a key")
+	}
+	if _, err := tls.LoadX509KeyPair(args[0], args[1]); err != nil {
+		return fmt.Errorf("the TLS certificate can't be used: %w", err)
+	}
+	return nil
 }
 
 func runVersion(args []string, out io.Writer) error {
