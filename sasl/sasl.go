@@ -27,11 +27,9 @@ package sasl
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -44,6 +42,7 @@ import (
 
 	"gostfix/auth"
 	"gostfix/config"
+	"gostfix/utils"
 
 	"github.com/google/uuid"
 )
@@ -60,10 +59,12 @@ type SaslServer struct {
 	authenticator Authenticator
 	addr          string
 
-	mu       sync.Mutex
-	listener net.Listener
-	stopped  bool
-	lastErr  string
+	mu          sync.Mutex
+	listener    net.Listener
+	connections map[net.Conn]struct{}
+	handlers    sync.WaitGroup
+	stopped     bool
+	lastErr     string
 }
 
 const (
@@ -80,9 +81,24 @@ const (
 	Ok      = "OK"
 )
 
+// Limits of a connection. Postfix keeps it open and connects again if it was closed.
 const (
-	ContinueStateNone = iota
-	ContinueStateCredentials
+	maxLine      = 16 << 10
+	maxRequests  = 100 // that wait for an answer of the client
+	idleTimeout  = time.Hour
+	writeTimeout = 10 * time.Second
+)
+
+// request is a sign-in that needs more data from the client.
+type request struct {
+	login   bool // mechanism LOGIN, else PLAIN
+	user    string
+	hasUser bool // of LOGIN
+}
+
+var (
+	errInvalid = errors.New("invalid user or password")
+	errBase64  = errors.New("invalid base64 data")
 )
 
 func NewSaslServer(cfg config.DatabaseConfig, listenAddr ...string) (*SaslServer, error) {
@@ -103,119 +119,144 @@ func NewSaslServerWithAuth(authenticator Authenticator, addr string) *SaslServer
 		pid:           os.Getpid(),
 		authenticator: authenticator,
 		addr:          addr,
+		connections:   make(map[net.Conn]struct{}),
 	}
 }
 
-func (s *SaslServer) handleRequest(conn net.Conn) {
-	_ = conn.SetReadDeadline(time.Time{})
+// handleRequest talks to one process of postfix. It may have several requests at
+// once, they are told apart by their ID.
+func (s *SaslServer) handleRequest(conn net.Conn, cuid int64) {
 	defer conn.Close()
+	reader := bufio.NewReaderSize(conn, maxLine)
+	requests := map[string]*request{}
+	say := func(fields ...string) bool {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+		_, err := io.WriteString(conn, strings.Join(fields, "\t")+"\n")
+		return err == nil
+	}
 
-	connectionReader := bufio.NewReader(conn)
-	continueState := ContinueStateNone
 	for {
-		fullbuf, err := connectionReader.ReadString('\n')
-		if err == io.EOF {
-			break
-		}
+		_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		line, err := reader.ReadSlice('\n')
 		if err != nil {
-			log.Printf("Read error %s\n", err)
-			break
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
+				log.Printf("Read error %s\n", err)
+			}
+			return
+		}
+		fields := strings.Split(strings.TrimRight(string(line), "\r\n"), "\t")
+		if len(fields) < 2 {
+			return
 		}
 
-		currentMessage := strings.TrimRight(fullbuf, "\r\n")
-		ids := strings.Split(currentMessage, "\t")
-		if len(ids) < 2 {
-			break
-		}
-
-		switch ids[0] {
+		ok := true
+		switch fields[0] {
 		case Version:
-			if len(ids) < 3 {
-				break
+			if fields[1] != "1" {
+				return
 			}
-
-			if major, err := strconv.Atoi(ids[1]); err != nil || major != 1 {
-				break
+			cookie := uuid.New()
+			ok = say(Version, "1", "2") &&
+				say(Mech, "PLAIN", "plaintext") &&
+				say(Mech, "LOGIN", "plaintext") &&
+				say(SPid, strconv.Itoa(s.pid)) &&
+				say(Cuid, strconv.FormatInt(cuid, 10)) &&
+				say(Cookie, hex.EncodeToString(cookie[:])) &&
+				say(Done)
+		case Auth, Cont:
+			id := fields[1]
+			var answer []string
+			r := requests[id]
+			switch {
+			case fields[0] == Auth && len(requests) >= maxRequests && r == nil:
+				answer = fail(id, errors.New("too many requests"))
+			case fields[0] == Auth:
+				r, answer = s.begin(id, fields[2:])
+			case r == nil || len(fields) < 3:
+				r, answer = nil, fail(id, errInvalid)
+			default:
+				r, answer = s.proceed(id, r, fields[2])
 			}
-
-			cookieUuid := uuid.New()
-			fmt.Fprintf(conn, "%s\t%d\t%d\n", Version, 1, 2)
-			fmt.Fprintf(conn, "%s\t%s\t%s\n", Mech, "PLAIN", "plaintext")
-			fmt.Fprintf(conn, "%s\t%s\t%s\n", Mech, "LOGIN", "plaintext")
-
-			fmt.Fprintf(conn, "%s\t%d\n", SPid, s.pid)
-			fmt.Fprintf(conn, "%s\t%d\n", Cuid, s.cuid.Load())
-
-			fmt.Fprintf(conn, "%s\t%s\n", Cookie, hex.EncodeToString(cookieUuid[:]))
-			fmt.Fprintf(conn, "%s\n", Done)
-		case Auth:
-			handled := false
-			for _, authId := range ids {
-				if resp, ok := strings.CutPrefix(authId, "resp="); ok {
-					login, err := s.checkCredentials(resp)
-					if err != nil {
-						fmt.Fprintf(conn, "%s\t%s\treason=%s\n", Fail, ids[1], err.Error())
-					} else {
-						fmt.Fprintf(conn, "%s\t%s\tuser=%s\n", Ok, ids[1], login)
-					}
-					continueState = ContinueStateNone
-					handled = true
-					break
-				}
-			}
-
-			if !handled {
-				fmt.Fprintf(conn, "%s\t%s\t%s\n", Cont, ids[1], base64.StdEncoding.EncodeToString([]byte("Username:")))
-				continueState = ContinueStateCredentials
-			}
-		case Cont:
-			if len(ids) < 2 {
-				break
-			}
-
-			if continueState == ContinueStateCredentials {
-				if len(ids) < 3 {
-					fmt.Fprintf(conn, "%s\t%s\treason=%s\n", Fail, ids[1], "invalid base64 data")
-					return
-				}
-
-				login, err := s.checkCredentials(ids[2])
-				if err != nil {
-					fmt.Fprintf(conn, "%s\t%s\treason=%s\n", Fail, ids[1], err.Error())
-				} else {
-					fmt.Fprintf(conn, "%s\t%s\tuser=%s\n", Ok, ids[1], login)
-				}
-				continueState = ContinueStateNone
+			if r == nil {
+				delete(requests, id)
 			} else {
-				fmt.Fprintf(conn, "%s\t%s\treason=%s\n", Fail, ids[1], "invalid user or password")
+				requests[id] = r
 			}
+			ok = say(answer...)
+		}
+		if !ok {
+			return
 		}
 	}
 }
 
-func (s *SaslServer) checkCredentials(credentialsBase64 string) (string, error) {
-	credentials, err := base64.StdEncoding.DecodeString(credentialsBase64)
+func fail(id string, err error) []string {
+	return []string{Fail, id, "reason=" + err.Error()}
+}
+
+func ask(id, text string) []string {
+	return []string{Cont, id, base64.StdEncoding.EncodeToString([]byte(text))}
+}
+
+// begin handles AUTH. The request is nil if the answer is the last one.
+func (s *SaslServer) begin(id string, parameters []string) (*request, []string) {
+	if len(parameters) == 0 {
+		return nil, fail(id, errInvalid)
+	}
+	r := &request{}
+	switch strings.ToUpper(parameters[0]) {
+	case "PLAIN":
+	case "LOGIN":
+		r.login = true
+	default:
+		return nil, fail(id, errors.New("unknown mechanism"))
+	}
+	for _, parameter := range parameters[1:] {
+		if response, ok := strings.CutPrefix(parameter, "resp="); ok {
+			return s.proceed(id, r, response)
+		}
+	}
+	if r.login {
+		return r, ask(id, "Username:")
+	}
+	return r, ask(id, "")
+}
+
+// proceed handles data of the client.
+func (s *SaslServer) proceed(id string, r *request, response string) (*request, []string) {
+	if response == "=" { // empty, RFC 4954
+		response = ""
+	}
+	data, err := base64.StdEncoding.DecodeString(response)
 	if err != nil {
-		return "", errors.New("invalid base64 data")
+		return nil, fail(id, errBase64)
+	}
+	if r.login && !r.hasUser {
+		r.user, r.hasUser = string(data), true
+		return r, ask(id, "Password:")
 	}
 
-	credentialList := bytes.Split(credentials, []byte{0})
-	if len(credentialList) < 3 {
-		return "", errors.New("invalid user or password")
+	identity, user, password := "", r.user, string(data)
+	if !r.login {
+		parts := strings.Split(string(data), "\x00")
+		if len(parts) != 3 {
+			return nil, fail(id, errInvalid)
+		}
+		identity, user, password = parts[0], parts[1], parts[2]
 	}
+	if !s.check(identity, user, password) {
+		return nil, fail(id, errInvalid)
+	}
+	return nil, []string{Ok, id, "user=" + user}
+}
 
-	identity := string(credentialList[0])
-	login := string(credentialList[1])
-	password := string(credentialList[2])
+// check compares a password, or the token of a session in the web interface.
+func (s *SaslServer) check(identity, user, password string) bool {
+	if utils.HasControl(user) { // it would add fields to the answer
+		return false
+	}
 	if identity == "token" {
-		if s.authenticator.Verify(login, password) {
-			return login, nil
-		}
-	} else {
-		if err := s.authenticator.CheckUser(login, password); err == nil {
-			return login, nil
-		}
+		return s.authenticator.Verify(user, password)
 	}
-
-	return "", errors.New("invalid user or password")
+	return s.authenticator.CheckUser(user, password) == nil
 }

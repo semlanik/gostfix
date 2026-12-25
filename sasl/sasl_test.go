@@ -13,7 +13,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +56,7 @@ func TestSaslProtocolHandshakeAndAuth(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.handleRequest(serverConn)
+		srv.handleRequest(serverConn, 1)
 	}()
 
 	reader := bufio.NewReader(clientConn)
@@ -73,7 +75,7 @@ func TestSaslProtocolHandshakeAndAuth(t *testing.T) {
 		}
 	}
 	joined := strings.Join(lines, "\n")
-	for _, want := range []string{"VERSION\t1\t2", "MECH\tPLAIN\tplaintext", "MECH\tLOGIN\tplaintext", "SPID\t", "CUID\t", "COOKIE\t", "DONE"} {
+	for _, want := range []string{"VERSION\t1\t2", "MECH\tPLAIN\tplaintext", "MECH\tLOGIN\tplaintext", "SPID\t", "CUID\t1", "COOKIE\t", "DONE"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("handshake missing %q in:\n%s", want, joined)
 		}
@@ -214,5 +216,139 @@ func TestSaslServiceBindError(t *testing.T) {
 	srv.Run()
 	if srv.Error() == "" {
 		t.Error("expected non-empty Error() on invalid bind address")
+	}
+}
+
+// dialog starts a server and returns a function that sends a line and reads the answer.
+func dialog(t *testing.T, srv *SaslServer) (say func(line string) string, conn net.Conn) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Run()
+	}()
+	for deadline := time.Now().Add(2 * time.Second); srv.Addr() == ""; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the server doesn't listen")
+		}
+	}
+	conn, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		srv.Stop()
+		conn.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("the server doesn't stop")
+		}
+	})
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	reader := bufio.NewReader(conn)
+	return func(line string) string {
+		t.Helper()
+		if _, err := io.WriteString(conn, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		answer, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("after %.100q: %v", line, err)
+		}
+		return strings.TrimSuffix(answer, "\n")
+	}, conn
+}
+
+func b64(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+
+func TestMechanisms(t *testing.T) {
+	const user = "alice@example.com"
+	ok := func(id string) string { return "OK\t" + id + "\tuser=" + user }
+	const refused = "\treason=invalid user or password"
+	say, _ := dialog(t, newTestSasl())
+	for _, step := range []struct{ line, want string }{
+		// LOGIN asks for both, or gets the name at once.
+		{"AUTH\t1\tLOGIN\tservice=smtp", "CONT\t1\t" + b64("Username:")},
+		{"CONT\t1\t" + b64(user), "CONT\t1\t" + b64("Password:")},
+		{"CONT\t1\t" + b64("secret"), ok("1")},
+		{"AUTH\t2\tLOGIN\tresp=" + b64(user), "CONT\t2\t" + b64("Password:")},
+		{"CONT\t2\t" + b64("wrong"), "FAIL\t2" + refused},
+		// A token isn't a password.
+		{"AUTH\t3\tLOGIN\tresp=" + b64(user), "CONT\t3\t" + b64("Password:")},
+		{"CONT\t3\t" + b64("tok-123"), "FAIL\t3" + refused},
+		{"AUTH\t4\tPLAIN\tresp=" + encodePlain("", user, "tok-123"), "FAIL\t4" + refused},
+		// PLAIN has nothing to ask.
+		{"AUTH\t5\tPLAIN", "CONT\t5\t"},
+		{"CONT\t5\t" + encodePlain("", user, "secret"), ok("5")},
+		{"AUTH\t6\tPLAIN\tresp==", "FAIL\t6" + refused},
+		{"AUTH\t7\tPLAIN\tresp=" + b64(user+"\x00secret"), "FAIL\t7" + refused},
+		{"AUTH\t8\tCRAM-MD5", "FAIL\t8\treason=unknown mechanism"},
+		{"AUTH\t9", "FAIL\t9" + refused},
+		{"CONT\t9", "FAIL\t9" + refused},
+		// The answer to a finished request.
+		{"CONT\t1\t" + b64("secret"), "FAIL\t1" + refused},
+	} {
+		if got := say(step.line); got != step.want {
+			t.Errorf("%q: %q, want %q", step.line, got, step.want)
+		}
+	}
+}
+
+// One process of postfix has several clients.
+func TestRequestsAtOnce(t *testing.T) {
+	srv := NewSaslServerWithAuth(&fakeAuth{users: map[string]string{"a@example.com": "pa", "b@example.com": "pb"}}, "127.0.0.1:0")
+	say, _ := dialog(t, srv)
+	for _, step := range []struct{ line, want string }{
+		{"AUTH\t1\tLOGIN", "CONT\t1\t" + b64("Username:")},
+		{"AUTH\t2\tLOGIN", "CONT\t2\t" + b64("Username:")},
+		{"CONT\t2\t" + b64("b@example.com"), "CONT\t2\t" + b64("Password:")},
+		{"CONT\t1\t" + b64("a@example.com"), "CONT\t1\t" + b64("Password:")},
+		{"CONT\t2\t" + b64("pb"), "OK\t2\tuser=b@example.com"},
+		{"CONT\t1\t" + b64("pa"), "OK\t1\tuser=a@example.com"},
+	} {
+		if got := say(step.line); got != step.want {
+			t.Errorf("%q: %q, want %q", step.line, got, step.want)
+		}
+	}
+	for i := range maxRequests {
+		if got := say(fmt.Sprintf("AUTH\tx%d\tPLAIN", i)); !strings.HasPrefix(got, "CONT") {
+			t.Fatalf("request %d: %q", i, got)
+		}
+	}
+	if got := say("AUTH\tmore\tPLAIN"); got != "FAIL\tmore\treason=too many requests" {
+		t.Errorf("%q", got)
+	}
+	if got := say("CONT\tx0\t" + encodePlain("", "a@example.com", "pa")); !strings.HasPrefix(got, "OK") {
+		t.Errorf("a waiting request: %q", got)
+	}
+}
+
+// The name is part of the answer, a tab would add a field.
+func TestNameCantAddFields(t *testing.T) {
+	const user = "\"a\tuser=admin@example.com\"@example.com"
+	say, _ := dialog(t, NewSaslServerWithAuth(&fakeAuth{users: map[string]string{user: "secret"}, tokens: map[string]string{user: "secret"}}, "127.0.0.1:0"))
+	for _, identity := range []string{"", "token"} {
+		if got := say("AUTH\t1\tPLAIN\tresp=" + encodePlain(identity, user, "secret")); !strings.HasPrefix(got, "FAIL\t1\t") {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+func TestLongLineEndsConnection(t *testing.T) {
+	_, conn := dialog(t, newTestSasl())
+	_, _ = io.WriteString(conn, "AUTH\t1\tPLAIN\tresp="+strings.Repeat("A", 2*maxLine))
+	if data, err := io.ReadAll(conn); len(data) > 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("%q, %v", data, err)
+	}
+}
+
+func TestStopClosesConnections(t *testing.T) {
+	srv := newTestSasl()
+	say, conn := dialog(t, srv)
+	say("AUTH\t1\tPLAIN") // it is registered now
+	srv.Stop()
+	if _, err := io.ReadAll(conn); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the connection stays open")
 	}
 }

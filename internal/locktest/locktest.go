@@ -40,8 +40,9 @@ func Helper(t *testing.T) {
 }
 
 // AssertWaits runs action while another process (fcntl locks don't exclude the
-// same one) has locked path. The action must block and succeed afterwards.
-func AssertWaits(t *testing.T, path string, action func() error) {
+// same one) has locked path. The action must block and succeed afterwards. The
+// functions meanwhile run while it is blocked.
+func AssertWaits(t *testing.T, path string, action func() error, meanwhile ...func() error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -80,6 +81,11 @@ func AssertWaits(t *testing.T, path string, action func() error) {
 		}
 	}
 
+	for _, f := range meanwhile {
+		if err := f(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	unlock()
 	select {
 	case err := <-done:

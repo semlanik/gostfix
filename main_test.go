@@ -137,6 +137,35 @@ func (s slowService) Stop() {
 	s.fakeService.Stop()
 }
 
+// The web server can't open its port, for example.
+func TestServiceThatEndsStopsAll(t *testing.T) {
+	for errMsg, want := range map[string]string{"port in use": "web: port in use", "": "web stopped"} {
+		other, web := newFakeService("other", ""), newFakeService("web", errMsg)
+		cleaned := false
+		engine := NewGostfixEngineWithServices(other, web)
+		engine.cleanup = func() { cleaned = true }
+		result := make(chan error, 1)
+		go func() { result <- engine.RunUntil(make(chan struct{})) }()
+		<-other.started
+		<-web.started
+		web.Stop() // ends without the engine
+		select {
+		case err := <-result:
+			if err == nil || err.Error() != want || !cleaned {
+				t.Errorf("err = %v, want %q, cleaned %v", err, want, cleaned)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the engine runs without the service")
+		}
+	}
+
+	stop := make(chan struct{})
+	close(stop)
+	if err := NewGostfixEngineWithServices(newFakeService("a", "")).RunUntil(stop); err != nil {
+		t.Errorf("a normal end: %v", err)
+	}
+}
+
 // Docker kills the container 10 s after the signal, however many services wait
 // for something.
 func TestServicesStopTogether(t *testing.T) {

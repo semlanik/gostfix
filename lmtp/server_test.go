@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
 	"net"
 	"net/textproto"
 	"os"
@@ -106,11 +107,13 @@ func newInbox(t *testing.T, storage delivery.Storage, attachments string) *deliv
 	return inbox
 }
 
-func start(t *testing.T) *fixture {
+func start(t *testing.T) *fixture { return startWithLimit(t, 0) }
+
+func startWithLimit(t *testing.T, maxMessage int64) *fixture {
 	t.Helper()
 	f := &fixture{T: t, attachments: t.TempDir(), done: make(chan struct{}),
 		storage: &fakeStorage{emails: []string{"alice@example.com", "bob@example.com"}, saveErr: map[string]error{}}}
-	f.server = NewServer(newInbox(t, f.storage, f.attachments), "127.0.0.1:0", "mail.example.com")
+	f.server = NewServer(newInbox(t, f.storage, f.attachments), "127.0.0.1:0", "mail.example.com", maxMessage)
 	go func() {
 		defer close(f.done)
 		f.server.Run()
@@ -311,33 +314,121 @@ func TestTemporaryErrors(t *testing.T) {
 	}
 }
 
-// The client goes away in the middle of the message.
-func TestIncompleteMessage(t *testing.T) {
-	f := start(t)
+// halfMessage sends the start of a message.
+func (f *fixture) halfMessage() *textproto.Conn {
+	f.Helper()
 	c, err := textproto.Dial("tcp", f.server.Addr())
 	if err != nil {
-		t.Fatal(err)
+		f.Fatal(err)
 	}
+	f.Cleanup(func() { _ = c.Close() })
 	if _, _, err := c.ReadResponse(220); err != nil {
-		t.Fatal(err)
+		f.Fatal(err)
 	}
 	for _, step := range []struct {
 		line string
 		code int
 	}{{"LHLO x", 250}, {"MAIL FROM:<a@example.org>", 250}, {"RCPT TO:<alice@example.com>", 250}, {"DATA", 354}} {
 		if err := c.PrintfLine("%s", step.line); err != nil {
-			t.Fatal(err)
+			f.Fatal(err)
 		}
 		if _, _, err := c.ReadResponse(step.code); err != nil {
-			t.Fatal(err)
+			f.Fatal(err)
 		}
 	}
-	if err := errors.Join(c.PrintfLine("Subject: half\r\n\r\nhalf"), c.Close()); err != nil {
+	if err := c.PrintfLine("Subject: half\r\n\r\nhalf"); err != nil {
+		f.Fatal(err)
+	}
+	return c
+}
+
+// The client goes away in the middle of the message.
+func TestIncompleteMessage(t *testing.T) {
+	f := start(t)
+	if err := f.halfMessage().Close(); err != nil {
 		t.Fatal(err)
 	}
 	f.stop() // waits for the delivery
 	if n := len(f.storage.mails()); n != 0 {
 		t.Errorf("%d mails stored", n)
+	}
+}
+
+// Nothing is stored yet, so there is nothing to wait for.
+func TestStopWithStalledMessage(t *testing.T) {
+	f := start(t)
+	f.halfMessage()
+	time.Sleep(50 * time.Millisecond) // the server reads now
+	began := time.Now()
+	f.stop()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("Stop took %v", took)
+	}
+	if n := len(f.storage.mails()); n != 0 {
+		t.Errorf("%d mails stored", n)
+	}
+}
+
+func TestMaxMessage(t *testing.T) {
+	for limit, want := range map[int64]int64{0: 0, 10240000: 64 << 20, 50 << 20: 100 << 20, math.MaxInt64: math.MaxInt64} {
+		if got := MaxMessage(limit); got != want {
+			t.Errorf("MaxMessage(%d) = %d, want %d", limit, got, want)
+		}
+	}
+	f := startWithLimit(t, 1000)
+	c := f.dial()
+	f.send(c, plain, "alice@example.com")
+	if answers := f.send(c, strings.Replace(plain, "Hello", strings.Repeat("x", 2000), 1), "alice@example.com"); answers["alice@example.com"] == nil {
+		t.Error("a message over the limit is accepted")
+	}
+	if n := len(f.storage.mails()); n != 1 {
+		t.Errorf("%d mails stored", n)
+	}
+}
+
+// With BDAT the message may be read when the session is over already.
+func TestNoDeliveryAfterEndOfSession(t *testing.T) {
+	f := start(t)
+	for name, end := range map[string]func(*session){
+		"logout": func(c *session) { _ = c.Logout() },
+		"reset":  (*session).Reset,
+	} {
+		c := &session{server: f.server}
+		if err := errors.Join(c.Mail("a@example.org", nil), c.Rcpt("alice@example.com", nil)); err != nil {
+			t.Fatal(err)
+		}
+		end(c)
+		if err := c.LMTPData(strings.NewReader(plain), nil); !errors.Is(err, errStopping) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.server.deliveries != 0 || len(f.storage.mails()) != 0 {
+		t.Errorf("%d deliveries run, %d mails", f.server.deliveries, len(f.storage.mails()))
+	}
+}
+
+type noStatus struct{}
+
+func (noStatus) SetStatus(string, error) {}
+
+// For the race detector, and Stop has to end afterwards.
+func TestSessionEndsDuringDelivery(t *testing.T) {
+	f := start(t)
+	for range 50 {
+		c := &session{server: f.server}
+		if err := errors.Join(c.Mail("a@example.org", nil), c.Rcpt("alice@example.com", nil)); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = c.LMTPData(strings.NewReader(plain), noStatus{}) })
+		wg.Go(c.Reset)
+		wg.Go(func() { _ = c.Logout() })
+		wg.Wait()
+	}
+	began := time.Now()
+	f.stop()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("Stop took %v, a delivery never ended", took)
 	}
 }
 
@@ -424,7 +515,7 @@ func TestPortInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	s := NewServer(newInbox(t, &fakeStorage{}, t.TempDir()), l.Addr().String(), "x")
+	s := NewServer(newInbox(t, &fakeStorage{}, t.TempDir()), l.Addr().String(), "x", 0)
 	s.Run()
 	if s.Error() == "" || s.ServiceName() != "LMTP Server" {
 		t.Errorf("Error() = %q, ServiceName() = %q", s.Error(), s.ServiceName())
@@ -433,7 +524,7 @@ func TestPortInUse(t *testing.T) {
 }
 
 func TestStopBeforeRun(t *testing.T) {
-	s := NewServer(newInbox(t, &fakeStorage{}, t.TempDir()), "127.0.0.1:0", "x")
+	s := NewServer(newInbox(t, &fakeStorage{}, t.TempDir()), "127.0.0.1:0", "x", 0)
 	s.Stop()
 	done := make(chan struct{})
 	go func() { defer close(done); s.Run() }()

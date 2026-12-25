@@ -191,7 +191,7 @@ func newReceivers(cfg *config.GostfixConfig, storage *db.Storage) (delivery.Rece
 	if cfg.LMTPPort != "" {
 		return delivery.Receivers{
 			scanner.NewMailImporter(storage, inbox), // of mail from the time before
-			lmtp.NewServer(inbox, "127.0.0.1:"+cfg.LMTPPort, cfg.MyDomain),
+			lmtp.NewServer(inbox, "127.0.0.1:"+cfg.LMTPPort, cfg.MyDomain, lmtp.MaxMessage(cfg.MessageSizeLimit)),
 		}, nil
 	}
 	mailScanner, err := scanner.NewMailScanner(storage, inbox)
@@ -201,8 +201,9 @@ func newReceivers(cfg *config.GostfixConfig, storage *db.Storage) (delivery.Rece
 	return delivery.Receivers{mailScanner}, nil
 }
 
-// Run starts all services and blocks until a SIGINT/SIGTERM is received.
-func (e *GostfixEngine) Run() {
+// Run starts all services and blocks until a SIGINT/SIGTERM is received or a
+// service ends.
+func (e *GostfixEngine) Run() error {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
@@ -214,12 +215,15 @@ func (e *GostfixEngine) Run() {
 		close(stopCh)
 	}()
 
-	e.RunUntil(stopCh)
+	return e.RunUntil(stopCh)
 }
 
 // RunUntil starts all services and shuts them down cleanly when stopCh is closed.
-func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
+// They need each other, so a service that ends before ends all of them, and is the
+// error. The container is started again then.
+func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) error {
 	var wg sync.WaitGroup
+	ended := make(chan error, len(e.services))
 	for i, s := range e.services {
 		wg.Add(1)
 		go func(idx int, svc service.NanoService) {
@@ -233,7 +237,13 @@ func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
 				status = service.NanoServiceStatus_NanoServiceError
 			}
 			e.setServiceStatus(idx, svc.ServiceName(), status, errMsg)
-			log.Printf("%s is stopped", svc.ServiceName())
+			if errMsg == "" {
+				log.Printf("%s is stopped", svc.ServiceName())
+				ended <- fmt.Errorf("%s stopped", svc.ServiceName())
+			} else {
+				log.Printf("%s is stopped: %s", svc.ServiceName(), errMsg)
+				ended <- fmt.Errorf("%s: %s", svc.ServiceName(), errMsg)
+			}
 		}(i, s)
 	}
 
@@ -243,8 +253,12 @@ func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
 		wg.Go(func() { e.background(ctx) })
 	}
 
-	log.Printf("Server is running successfully")
-	<-stopCh
+	log.Printf("Server is running")
+	var err error
+	select {
+	case <-stopCh:
+	case err = <-ended:
+	}
 
 	log.Printf("Server is stopping")
 	cancel()
@@ -257,6 +271,7 @@ func (e *GostfixEngine) RunUntil(stopCh <-chan struct{}) {
 		e.cleanup()
 	}
 	log.Printf("Server shutdown")
+	return err
 }
 
 func (e *GostfixEngine) setServiceStatus(idx int, name string, status service.NanoServiceStatus, errMsg string) {
@@ -308,16 +323,19 @@ func parseArgs(args []string, out io.Writer) (profile, done bool, err error) {
 	return profile, false, err
 }
 
-func main() {
+func main() { os.Exit(run()) }
+
+// run returns the exit code, so that the deferred calls aren't left out.
+func run() int {
 	var out bytes.Buffer
 	enableProfile, done, err := parseArgs(os.Args[1:], &out)
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(os.Stderr, out.String())
-		os.Exit(2)
+		return 2
 	}
 	fmt.Print(out.String())
 	if err != nil || done {
-		return
+		return 0
 	}
 
 	if enableProfile {
@@ -327,7 +345,12 @@ func main() {
 	log.Printf("gostfix %s", build.ThisBuild())
 	engine, err := NewGostfixEngine()
 	if err != nil {
-		log.Fatalf("Unable to initialize gostfix engine: %v", err)
+		log.Printf("Unable to initialize gostfix engine: %v", err)
+		return 1
 	}
-	engine.Run()
+	if err := engine.Run(); err != nil {
+		log.Printf("gostfix ends: %v", err)
+		return 1
+	}
+	return 0
 }

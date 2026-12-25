@@ -29,6 +29,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"time"
 
 	"gostfix/config"
 )
@@ -69,24 +70,70 @@ func (s *SaslServer) Run() {
 	}()
 
 	log.Printf("Listen sasl on: %s\n", l.Addr().String())
+	defer s.waitForHandlers()
 
 	for {
 		conn, err := l.Accept()
 		if err != nil {
 			s.mu.Lock()
 			stopped := s.stopped
-			if !stopped && !errors.Is(err, net.ErrClosed) {
+			if !stopped && errors.Is(err, net.ErrClosed) {
 				s.lastErr = err.Error()
 			}
 			s.mu.Unlock()
 			if stopped || errors.Is(err, net.ErrClosed) {
 				return
 			}
+			// For example too many open files, that may get better.
 			log.Println("Error accepting:", err.Error())
+			time.Sleep(acceptPause)
 			continue
 		}
-		s.cuid.Add(1)
-		go s.handleRequest(conn)
+		if !s.register(conn) {
+			_ = conn.Close()
+			return
+		}
+		cuid := s.cuid.Add(1)
+		go func() {
+			defer s.unregister(conn)
+			s.handleRequest(conn, cuid)
+		}()
+	}
+}
+
+const (
+	acceptPause = 100 * time.Millisecond
+	stopTimeout = 5 * time.Second // the database may not answer
+)
+
+func (s *SaslServer) register(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false
+	}
+	s.connections[conn] = struct{}{}
+	s.handlers.Add(1)
+	return true
+}
+
+func (s *SaslServer) unregister(conn net.Conn) {
+	s.mu.Lock()
+	delete(s.connections, conn)
+	s.mu.Unlock()
+	s.handlers.Done()
+}
+
+func (s *SaslServer) waitForHandlers() {
+	done := make(chan struct{})
+	go func() {
+		s.handlers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopTimeout):
+		log.Print("SASL requests are still running")
 	}
 }
 
@@ -104,6 +151,9 @@ func (s *SaslServer) Stop() {
 	s.mu.Lock()
 	s.stopped = true
 	l := s.listener
+	for conn := range s.connections {
+		_ = conn.Close()
+	}
 	s.mu.Unlock()
 	if l != nil {
 		_ = l.Close()

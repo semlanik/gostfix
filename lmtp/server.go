@@ -30,7 +30,9 @@ import (
 	"context"
 	"io"
 	"log"
+	"math"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,8 +76,28 @@ type Server struct {
 	lastErr    string
 }
 
-// NewServer creates a server that listens on addr. hostname is only its name in the protocol.
-func NewServer(inbox *delivery.Inbox, addr, hostname string) *Server {
+const (
+	// Postfix sends the other recipients again after this many.
+	maxRecipients   = 1000
+	leastMaxMessage = 64 << 20
+)
+
+// MaxMessage returns the limit for a server behind a postfix with this
+// message_size_limit, where 0 is no limit. A mail has more headers here than
+// postfix counted, and refusing it would send it back to the sender.
+func MaxMessage(postfixLimit int64) int64 {
+	if postfixLimit <= 0 {
+		return 0
+	}
+	if postfixLimit > math.MaxInt64/2 {
+		return math.MaxInt64
+	}
+	return max(2*postfixLimit, leastMaxMessage)
+}
+
+// NewServer creates a server that listens on addr. hostname is only its name in
+// the protocol. See MaxMessage for maxMessage.
+func NewServer(inbox *delivery.Inbox, addr, hostname string, maxMessage int64) *Server {
 	s := &Server{
 		inbox:   inbox,
 		addr:    addr,
@@ -91,6 +113,8 @@ func NewServer(inbox *delivery.Inbox, addr, hostname string) *Server {
 	s.smtp.ErrorLog = logger{}
 	s.smtp.ReadTimeout = connectionTimeout
 	s.smtp.WriteTimeout = connectionTimeout
+	s.smtp.MaxRecipients = maxRecipients
+	s.smtp.MaxMessageBytes = maxMessage
 	// Postfix has accepted the message already, so nothing in it is refused.
 	s.smtp.MaxLineLength = 0
 	s.smtp.EnableSMTPUTF8 = true
@@ -213,16 +237,20 @@ func (s *Server) end() {
 }
 
 // session is a connection. Postfix uses it for several messages.
+// With the command BDAT LMTPData runs beside the other methods.
 type session struct {
-	server     *Server
-	sender     string
-	recipients []string // as postfix wrote them
+	server *Server
 
 	mu         sync.Mutex
+	sender     string
+	recipients []string // as postfix wrote them
 	delivering bool
+	closed     bool
 }
 
 func (c *session) Mail(from string, _ *smtp.MailOptions) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sender = from
 	return nil
 }
@@ -236,26 +264,29 @@ func (c *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	if !known {
 		return errUnknownRecipient
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.recipients = append(c.recipients, to)
 	return nil
 }
 
 // LMTPData has an answer for each recipient.
 func (c *session) LMTPData(r io.Reader, status smtp.StatusCollector) error {
-	if !c.begin() {
-		return errStopping
-	}
-
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		log.Printf("LMTP server: incomplete message: %v", err)
 		return errTemporary
 	}
+	// Only now: a sender that stalls isn't a delivery that Stop has to wait for.
+	sender, recipients, ok := c.begin()
+	if !ok {
+		return errStopping
+	}
 	received := time.Now()
-	for _, to := range c.recipients {
+	for _, to := range recipients {
 		// Every mail has its own attachments, it may be deleted without the others.
 		// If it was stored before, postfix didn't get the answer the last time.
-		_, err := c.server.inbox.Deliver(c.server.ctx, raw, delivery.Envelope{Sender: c.sender, Recipient: to, Received: received})
+		_, err := c.server.inbox.Deliver(c.server.ctx, raw, delivery.Envelope{Sender: sender, Recipient: to, Received: received})
 		if err != nil {
 			log.Printf("LMTP server: unable to store a mail for %s, postfix has to repeat it: %v", strings.ToLower(to), err)
 			status.SetStatus(to, errTemporary)
@@ -271,25 +302,34 @@ func (c *session) Data(io.Reader) error { return errTemporary }
 
 // Reset is called after the answers are written, too.
 func (c *session) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sender, c.recipients = "", nil
 	c.finish()
 }
 
 func (c *session) Logout() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
 	c.finish()
 	return nil
 }
 
-func (c *session) begin() bool {
+// begin returns copies. After Reset or Logout nobody would end the delivery or
+// get the answer, so it isn't ok then.
+func (c *session) begin() (sender string, recipients []string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.delivering = c.server.begin()
-	return c.delivering
+	if c.closed || c.delivering || len(c.recipients) == 0 || !c.server.begin() {
+		return "", nil, false
+	}
+	c.delivering = true
+	return c.sender, slices.Clone(c.recipients), true
 }
 
+// finish needs the lock.
 func (c *session) finish() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.delivering {
 		c.delivering = false
 		c.server.end()
