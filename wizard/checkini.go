@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"gostfix/config"
 
@@ -59,13 +58,6 @@ func checkMainIni(got, want []byte) error {
 		}
 	}
 
-	setup := gotINI.Section("intial_setup")
-	if setup.Key("enabled").MustBool(false) {
-		password := setup.Key("password").String()
-		if utf8.RuneCountInString(password) < 8 {
-			errs = append(errs, errors.New("password must have at least 8 characters when intial_setup is enabled"))
-		}
-	}
 	return errors.Join(errs...)
 }
 

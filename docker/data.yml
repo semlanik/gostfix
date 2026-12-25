@@ -1,7 +1,0 @@
-services:
-  data-gen:
-    build:
-      context: .
-      dockerfile: data.Dockerfile
-    volumes:
-      - ${GOSTFIX_DATADIR}:/data:rw

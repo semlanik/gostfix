@@ -107,9 +107,8 @@ func TestCheckMainIniValues(t *testing.T) {
 		{"unknown encryption value", "mailbox_encryption", "mailbox_encryption = no", "mailbox_encryption"},
 		{"broken duration", "session_expire_time", "session_expire_time = soon", "session_expire_time"},
 		{"other duration", "session_expire_time", "session_expire_time = 1h30m", ""},
-		{"setup without password", "tls_key", "tls_key = /run/gostfix/tls/key.pem\n[intial_setup]\nenabled = true\npassword = short", "password"},
-		{"setup with password", "tls_key", "tls_key = /run/gostfix/tls/key.pem\n[intial_setup]\nenabled = true\npassword = long-enough", ""},
-		{"disabled setup", "tls_key", "tls_key = /run/gostfix/tls/key.pem\n[intial_setup]\nenabled = false", ""},
+		// Nothing reads this section any more.
+		{"setup without password", "tls_key", "tls_key = /run/gostfix/tls/key.pem\n[intial_setup]\nenabled = true\npassword = short", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := checkMainIni(checkiniReplaceKey(t, want, tt.key, tt.line), want)
@@ -152,6 +151,12 @@ func TestCheckMainCF(t *testing.T) {
 		got := append(append([]byte(nil), want...), []byte("\nBROKEN\n")...)
 		if err := checkMainCF(got, want); err == nil {
 			t.Fatal("expected a parse error")
+		}
+	})
+	t.Run("of an older version", func(t *testing.T) {
+		got := checkiniRemoveKey(t, want, "smtpd_sender_login_maps")
+		if err := checkMainCF(append(got, []byte("\nsmtpd_sasl_auth_enable = yes\n")...), want); err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 	t.Run("accepted changes", func(t *testing.T) {

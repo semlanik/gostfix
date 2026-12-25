@@ -116,7 +116,7 @@ func TestRenderPostfixMain(t *testing.T) {
 		"alias_maps":              "",
 		// Anything wider makes the server an open relay for the Docker network.
 		"mynetworks":                          "127.0.0.0/8",
-		"smtpd_relay_restrictions":            "permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination",
+		"smtpd_relay_restrictions":            "permit_mynetworks,reject_unauth_destination",
 		"smtpd_tls_auth_only":                 "yes",
 		"smtpd_sasl_path":                     "inet:127.0.0.1:65201",
 		"virtual_transport":                   "lmtp:inet:127.0.0.1:65202",
@@ -133,10 +133,10 @@ func TestRenderPostfixMain(t *testing.T) {
 		"smtpd_tls_key_file":                  "/etc/postfix/tls/key.pem",
 		"smtpd_tls_security_level":            "may",
 		"smtp_tls_security_level":             "may",
-		"smtpd_sasl_auth_enable":              "yes",
+		"smtpd_sender_login_maps":             "lmdb:/postfix/vmailbox",
 		"smtpd_sasl_type":                     "dovecot",
 		"smtpd_sasl_security_options":         "noanonymous",
-		"smtpd_recipient_restrictions":        "permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination,reject_unlisted_recipient",
+		"smtpd_recipient_restrictions":        "permit_mynetworks,reject_unauth_destination,reject_unlisted_recipient",
 	} {
 		if value, ok := values[name]; !ok || value != want {
 			t.Errorf("%s = %q (present: %v), want %q", name, value, ok, want)
@@ -144,6 +144,56 @@ func TestRenderPostfixMain(t *testing.T) {
 	}
 	if len(values) != 40 {
 		t.Errorf("%d parameters, want 40", len(values))
+	}
+}
+
+// Everything that the wizard sets has the same value in the templates.
+func TestPostfixTemplates(t *testing.T) {
+	o := testOptions(t)
+	o.Hostname, o.Domain = "mail.example.com", "example.com"
+	mainCf, err1 := RenderPostfixMain(o)
+	template, err2 := os.ReadFile("../templates/postfix/main.cf")
+	want, err3 := config.ParsePostfix(mainCf)
+	got, err4 := config.ParsePostfix(template)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		t.Fatal(err)
+	}
+	shared := func(name string) bool {
+		return strings.HasPrefix(name, "smtp") || strings.HasPrefix(name, "virtual_") || strings.HasPrefix(name, "lmtp_") || strings.HasPrefix(name, "gostfix_") || name == "message_size_limit"
+	}
+	for name := range want {
+		if _, ok := got[name]; !ok && shared(name) && name != "smtp_tls_CAfile" { // there is no such file outside the container
+			t.Errorf("the template has no %s", name)
+		}
+	}
+	for name, value := range got {
+		if shared(name) {
+			if name != "virtual_transport" && value != want[name] {
+				t.Errorf("%s = %q, the wizard writes %q", name, value, want[name])
+			}
+		}
+	}
+	if got["virtual_transport"] != "gostfix:" || got["smtpd_sender_login_maps"] == "" || got["sendmail_path"] != "/usr/sbin/sendmail" {
+		t.Errorf("template: %q", got)
+	}
+	services := func(data []byte) string {
+		var b strings.Builder
+		for line := range strings.Lines(string(data)) {
+			if fields := strings.Fields(line); len(fields) > 0 && !strings.HasPrefix(fields[0], "#") {
+				b.WriteString(strings.Join(fields, " ") + "\n")
+			}
+		}
+		_, submission, _ := strings.Cut(b.String(), "submission inet")
+		submission, _, _ = strings.Cut(submission, " unix ")
+		_, transport, _ := strings.Cut(b.String(), "gostfix unix")
+		return submission[:strings.LastIndex(submission, "\n")] + "\n" + transport
+	}
+	master, err := os.ReadFile("../templates/postfix/master.cf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := services(master), services(masterCF); got != want {
+		t.Errorf("master.cf:\n%s\nthe wizard writes\n%s", got, want)
 	}
 }
 
@@ -159,6 +209,12 @@ func TestRenderPostfixMaster(t *testing.T) {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("master.cf misses %q", want)
 		}
+	}
+	// Port 25 is for other servers. Users may only send with their own addresses.
+	smtp, submission, _ := strings.Cut(string(got), "\nsubmission inet")
+	if strings.Contains(smtp, "sasl") || !strings.Contains(submission, "-o smtpd_sasl_auth_enable=yes") ||
+		!strings.Contains(submission, "-o smtpd_sender_restrictions=reject_sender_login_mismatch,reject_unlisted_sender") {
+		t.Errorf("sign-in and sender checks belong to submission only:\n%s", got)
 	}
 	got[0] = 'X'
 	if again, _ := RenderPostfixMaster(testOptions(t)); again[0] == 'X' {

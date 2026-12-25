@@ -92,14 +92,14 @@ mail_owner = postfix
 # other configuration parameters.
 #
 #myhostname = virtual.domain.tld
-myhostname = mail.test.semlanik.org
+myhostname = mail.example.com
 
 # The mydomain parameter specifies the local internet domain name.
 # The default is to use $myhostname minus the first component.
 # $mydomain is used as a default value for many other configuration
 # parameters.
 #
-mydomain = test.semlanik.org
+mydomain = example.com
 
 # SENDING MAIL
 #
@@ -223,7 +223,7 @@ mydestination =
 # In the left-hand side, specify a bare username, an @domain.tld
 # wild-card, or specify a user@domain.tld address.
 #
-local_recipient_maps = lmdb:/postfix/data/vmailbox
+local_recipient_maps =
 
 # The unknown_local_recipient_reject_code specifies the SMTP server
 # response code when a recipient domain matches $mydestination or
@@ -423,7 +423,7 @@ relay_domains = $mydestination
 # Basically, the software tries user+foo and .forward+foo before
 # trying user and .forward.
 #
-recipient_delimiter = ;
+#recipient_delimiter = +
 
 # DELIVERY TO MAILBOX
 #
@@ -568,7 +568,7 @@ mail_spool_directory = /var/spool/mail
 #
 #smtpd_banner = $myhostname ESMTP $mail_name
 #smtpd_banner = $myhostname ESMTP $mail_name ($mail_version)
-smtpd_banner = $myhostname ESMTP $mail_name
+smtpd_banner = $myhostname ESMTP
 
 
 # PARALLEL DELIVERY TO THE SAME DESTINATION
@@ -640,7 +640,7 @@ smtpd_banner = $myhostname ESMTP $mail_name
 # sendmail_path: The full pathname of the Postfix sendmail command.
 # This is the Sendmail-compatible mail posting interface.
 #
-sendmail_path = /usr/sbin/postfix
+sendmail_path = /usr/sbin/sendmail
 
 # newaliases_path: The full pathname of the Postfix newaliases command.
 # This is the Sendmail-compatible command to build alias databases.
@@ -676,31 +676,39 @@ setgid_group = postdrop
 #readme_directory =
 inet_protocols = ipv4
 
-#5 MB
-message_size_limit = 5242880
+# The settings of gostfix. gostfixwizard writes the same ones, see README.md.
 
-#smtpd_tls_security_level = encrypt
-#smtp_tls_security_level = encrypt
-#smtpd_tls_cert_file = /posfix/cert.pem
-#smtpd_tls_key_file = /posfix/key.pem
-#smtp_tls_note_starttls_offer = yes
-#smtpd_tls_loglevel = 1
-#smtpd_tls_received_header = yes
+#25 MB
+message_size_limit = 26214400
 
-#smtpd_sasl_path = inet:127.0.0.1:65201
-#smtpd_sasl_type = dovecot
-#smtpd_sasl_auth_enable = yes
-#smtpd_sasl_local_domain=$myhostname
+# The pair has to exist before postfix starts. Passwords are only sent with TLS.
+smtpd_tls_cert_file = /etc/postfix/tls/cert.pem
+smtpd_tls_key_file = /etc/postfix/tls/key.pem
+smtpd_tls_security_level = may
+smtpd_tls_auth_only = yes
+smtp_tls_security_level = may
 
-#smtpd_client_restrictions=permit_mynetworks,permit_sasl_authenticated,reject
+# gostfix checks the passwords. Users sign in at the port submission only, see
+# master.cf, and send with their own addresses only: gostfix writes the owner of
+# each address to vmailbox.lmdb.
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = inet:127.0.0.1:65201
+smtpd_sasl_security_options = noanonymous
+smtpd_sender_login_maps = lmdb:/postfix/vmailbox
 
-#smtpd_sender_restrictions=reject_sender_login_mismatch,reject_unknown_sender_domain
-#smtpd_recipient_restrictions=permit_mynetworks,reject_non_fqdn_recipient,reject_unknown_recipient_domain,permit_sasl_authenticated,reject
-#smtpd_relay_restrictions = permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination
+smtpd_helo_required = yes
+disable_vrfy_command = yes
+smtpd_relay_restrictions = permit_mynetworks,reject_unauth_destination
+smtpd_recipient_restrictions = permit_mynetworks,reject_unauth_destination,reject_unlisted_recipient
 
-transport_maps = lmdb:/postfix/transport
-virtual_mailbox_maps = lmdb:/postfix/data/vmailbox
-virtual_mailbox_domains = test.semlanik.org
+# "gostfix:" is the service in master.cf, it writes mailbox files. With
+# "lmtp:inet:127.0.0.1:65202" postfix passes the mail to gostfix directly.
+virtual_transport = gostfix:
+gostfix_destination_recipient_limit = 1
+lmtp_destination_concurrency_limit = 2
+lmtp_line_length_limit = 0
+virtual_mailbox_base = /postfix
+virtual_mailbox_maps = lmdb:/postfix/vmailbox
+virtual_mailbox_domains = example.com
 
-maillog_file_prefixes=/postfix/data/log
-maillog_file=/postfix/data/log/postfix.log
+maillog_file = /dev/stdout

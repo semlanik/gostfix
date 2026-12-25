@@ -34,6 +34,8 @@ tls_cert = /run/gostfix/tls/cert.pem
 tls_key = /run/gostfix/tls/key.pem
 `
 
+// Users sign in at the port submission only, see master.cf. Its map of logins is
+// the one of the mailboxes: gostfix writes the owners of the addresses to it.
 const mainCF = `compatibility_level = 3.6
 myhostname = %[1]s
 mydomain = %[2]s
@@ -66,14 +68,14 @@ smtpd_tls_security_level = may
 smtpd_tls_auth_only = yes
 smtp_tls_security_level = may
 smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
-smtpd_sasl_auth_enable = yes
 smtpd_sasl_type = dovecot
 smtpd_sasl_path = inet:127.0.0.1:65201
 smtpd_sasl_security_options = noanonymous
+smtpd_sender_login_maps = lmdb:/postfix/vmailbox
 smtpd_helo_required = yes
 disable_vrfy_command = yes
-smtpd_relay_restrictions = permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination
-smtpd_recipient_restrictions = permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination,reject_unlisted_recipient
+smtpd_relay_restrictions = permit_mynetworks,reject_unauth_destination
+smtpd_recipient_restrictions = permit_mynetworks,reject_unauth_destination,reject_unlisted_recipient
 `
 
 func RenderMainIni(o Options) ([]byte, error) {

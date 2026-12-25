@@ -59,21 +59,22 @@ func sealedIndex() mongo.IndexModel {
 func (s *Storage) ensureUnique(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, indexTimeout)
 	defer cancel()
-	user := func() mongo.IndexModel {
-		return mongo.IndexModel{Keys: bson.M{"user": 1}, Options: options.Index().SetUnique(true)}
-	}
-	email := mongo.IndexModel{Keys: bson.M{"email": 1}, Options: options.Index().SetUnique(true).
+	unique := options.Index().SetUnique(true)
+	for _, index := range []struct {
+		collection *mongo.Collection
+		field      string
+		options    *options.IndexOptions
+	}{
+		{s.usersCollection, "user", unique},
+		{s.tokensCollection, "user", unique},
+		{s.emailsCollection, "user", unique},
 		// Without the filter only one user could have an empty list.
-		SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}})}
-	for collection, model := range map[*mongo.Collection]mongo.IndexModel{
-		s.usersCollection: user(), s.tokensCollection: user(),
+		{s.emailsCollection, "email", options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}})},
 	} {
-		if _, err := collection.Indexes().CreateOne(ctx, model); err != nil {
-			log.Printf("Unable to create an index of %s: %v", collection.Name(), err)
+		model := mongo.IndexModel{Keys: bson.M{index.field: 1}, Options: index.options}
+		if _, err := index.collection.Indexes().CreateOne(ctx, model); err != nil {
+			log.Printf("Unable to create the index %s of %s, some may belong to two users: %v", index.field, index.collection.Name(), err)
 		}
-	}
-	if _, err := s.emailsCollection.Indexes().CreateMany(ctx, []mongo.IndexModel{user(), email}); err != nil {
-		log.Printf("Unable to create the indexes of the addresses, one of them may belong to two users: %v", err)
 	}
 }
 
