@@ -9,7 +9,7 @@ import (
 
 	"gostfix/config"
 
-	"gopkg.in/go-ini/ini.v1"
+	"gopkg.in/ini.v1"
 )
 
 // checkMainIni compares the values of main.ini that the container depends on

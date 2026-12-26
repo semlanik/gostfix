@@ -34,7 +34,7 @@ import (
 
 	"gostfix/utils"
 
-	ini "gopkg.in/go-ini/ini.v1"
+	ini "gopkg.in/ini.v1"
 )
 
 const (
