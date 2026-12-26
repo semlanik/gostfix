@@ -246,14 +246,14 @@ func (s *Storage) ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.
 }
 
 func (s *Storage) readMail(ctx context.Context, user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error) {
-	objectID, err := bson.ObjectIDFromHex(id)
+	objectID, err := mailID(id)
 	if err != nil {
 		return nil, err
 	}
 	found := s.db.Collection(qualifiedMailCollection(user)).FindOne(ctx, bson.M{"_id": objectID})
 	m, err := decodeMail(found)
 	if err != nil {
-		return nil, err
+		return nil, missing(err)
 	}
 	var mark struct{ Sealed *sealedTexts }
 	if err := found.Decode(&mark); err != nil {

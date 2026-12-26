@@ -9,7 +9,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,15 +19,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"gostfix/auth"
 	"gostfix/common"
 	"gostfix/config"
 	"gostfix/db"
 	"gostfix/mailcrypt"
-
-	"github.com/gorilla/websocket"
 )
 
 type fakeWebStorage struct {
@@ -37,8 +33,10 @@ type fakeWebStorage struct {
 	emails      map[string][]string
 	mails       map[string]*common.MailMetadata
 	attachments map[string]bool
+	files       map[string]string // contents of attachments, others have "attachment-data"
 	notifier    common.Notifier
 	savedMails  []*common.Mail
+	savedIn     []string // "<address> <folder> <read>"
 	updatedMap  any
 	deletedIDs  []string
 	readMarks   map[string]bool
@@ -110,6 +108,9 @@ func (f *fakeWebStorage) ChangeUser(user, oldPassword, password, fullName string
 	if oldPassword != f.password {
 		return common.ErrWrongPassword
 	}
+	if f.actionErr != nil {
+		return f.actionErr
+	}
 	if u, ok := f.users[user]; ok && fullName != "" {
 		u.FullName = fullName
 	}
@@ -180,8 +181,8 @@ func (f *fakeWebStorage) ReadMail(user, id string, key *mailcrypt.AccountKey) (*
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	m, ok := f.mails[id]
-	if !ok {
-		return nil, errors.New("not found")
+	if !ok || m.User != user {
+		return nil, common.ErrMailNotFound
 	}
 	if f.sealed[id] && (key == nil || key != f.key) {
 		locked := &common.MailMetadata{Id: m.Id, Email: m.Email, Folder: m.Folder, Read: m.Read, Mail: &common.Mail{Header: m.Mail.Header,
@@ -204,7 +205,11 @@ func (f *fakeWebStorage) OpenAttachment(user, id string, key *mailcrypt.AccountK
 	if f.sealed[id] && (key == nil || key != f.key) {
 		return nil, common.ErrMailLocked
 	}
-	return &db.Attachment{ReadSeekCloser: fakeFile{strings.NewReader("attachment-data")}, Sealed: f.sealed[id]}, nil
+	content, ok := f.files[id]
+	if !ok {
+		content = "attachment-data"
+	}
+	return &db.Attachment{ReadSeekCloser: fakeFile{strings.NewReader(content)}, Sealed: f.sealed[id]}, nil
 }
 
 func (f *fakeWebStorage) OpenKeys(user, password string) (*mailcrypt.AccountKey, error) {
@@ -259,6 +264,7 @@ func (f *fakeWebStorage) SaveMail(email, folder string, m *common.Mail, read boo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.savedMails = append(f.savedMails, m)
+	f.savedIn = append(f.savedIn, fmt.Sprint(email, " ", folder, " ", read))
 	return nil
 }
 
@@ -272,6 +278,9 @@ func (f *fakeWebStorage) SetRead(user, id string, read bool) error {
 func (f *fakeWebStorage) UpdateMail(user, id string, mailMap any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if m, ok := f.mails[id]; !ok || m.User != user {
+		return common.ErrMailNotFound
+	}
 	f.updatedMap = mailMap
 	return nil
 }
@@ -279,6 +288,9 @@ func (f *fakeWebStorage) UpdateMail(user, id string, mailMap any) error {
 func (f *fakeWebStorage) DeleteMail(user, mailId string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if m, ok := f.mails[mailId]; !ok || m.User != user {
+		return common.ErrMailNotFound
+	}
 	f.deletedIDs = append(f.deletedIDs, mailId)
 	return nil
 }
@@ -294,6 +306,7 @@ type fakeWebAuth struct {
 	logoutOthersErr error
 	checkErr        error
 	checks          int
+	verifies        int
 	mu              sync.Mutex
 	passwords       map[string]string
 	tokens          map[string]string
@@ -340,14 +353,22 @@ func (a *fakeWebAuth) Logout(user, token string) error {
 func (a *fakeWebAuth) Verify(user, token string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return token != "" && a.tokens[user] == token
+	a.checks++
+	a.verifies++
+	return a.checkErr == nil && token != "" && a.tokens[user] == token
+}
+
+func (a *fakeWebAuth) Extend(user, token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.verifies++
 }
 
 func (a *fakeWebAuth) Check(user, token string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.checks++
-	return token != "" && a.tokens[user] == token, a.checkErr
+	return a.checkErr == nil && token != "" && a.tokens[user] == token, a.checkErr
 }
 
 func (a *fakeWebAuth) LogoutOthers(user, token string) error {
@@ -476,18 +497,6 @@ func TestWebAuthAndRegistrationFlows(t *testing.T) {
 	srvReg, _, auReg, scReg, _ := newTestServer(t, true)
 	auReg.passwords["newuser@example.com"] = "new-password"
 
-	// checkEmail available vs existing
-	rec = httptest.NewRecorder()
-	srvReg.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/checkEmail?user=newuser", nil))
-	if rec.Code != http.StatusOK {
-		t.Errorf("checkEmail available = %d, want 200", rec.Code)
-	}
-	rec = httptest.NewRecorder()
-	srvReg.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/checkEmail?user=alice", nil))
-	if rec.Code != http.StatusNotAcceptable {
-		t.Errorf("checkEmail existing = %d, want 406", rec.Code)
-	}
-
 	form := url.Values{
 		"user":     {"newuser"},
 		"password": {"new-password"},
@@ -507,217 +516,29 @@ func TestWebAuthAndRegistrationFlows(t *testing.T) {
 	_ = sc
 }
 
-func TestWebMailboxMailSettingsAdminAndAttachments(t *testing.T) {
-	srv, st, au, _, _ := newTestServer(t, false)
-	cookies := loginCookies(t, srv, "alice@example.com", "secret")
-
-	doReq := func(method, path string, form url.Values) *httptest.ResponseRecorder {
-		var body *strings.Reader
-		if form != nil {
-			body = strings.NewReader(form.Encode())
-		} else {
-			body = strings.NewReader("")
+func TestPages(t *testing.T) {
+	srv, _, au, _, _ := newTestServer(t, false)
+	cookies := loginCookies(t, srv, alice, fakePassword)
+	for _, page := range []struct {
+		path, location string
+		code           int
+	}{
+		{"/m/0", "", http.StatusOK},
+		{"/m/1", "", http.StatusOK},
+		{"/m/99", "/m/0", http.StatusSeeOther},
+		{"/m/-1", "/m/0", http.StatusSeeOther},
+		{"/m/x", "/m/0", http.StatusSeeOther},
+		{"/m", "/m/0", http.StatusSeeOther},
+		{"/settings", "", http.StatusOK},
+		{"/admin", "", http.StatusUnauthorized},
+	} {
+		rec := request(srv, http.MethodGet, page.path, nil, cookies)
+		if rec.Code != page.code || rec.Header().Get("Location") != page.location {
+			t.Errorf("%s: %d, %q", page.path, rec.Code, rec.Header().Get("Location"))
 		}
-		req := httptest.NewRequest(method, path, body)
-		if form != nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-		for _, c := range cookies {
-			req.AddCookie(c)
-		}
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		return rec
 	}
-
-	// Mailbox index
-	if rec := doReq(http.MethodGet, "/m/0", nil); rec.Code != http.StatusOK {
-		t.Errorf("GET /m/0 = %d, want 200", rec.Code)
-	}
-	// Out-of-range mailbox redirects to /m/0
-	if rec := doReq(http.MethodGet, "/m/99", nil); rec.Code != http.StatusSeeOther {
-		t.Errorf("GET /m/99 = %d, want 303", rec.Code)
-	}
-
-	// Folders JSON
-	rec := doReq(http.MethodGet, "/m/0/folders", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /m/0/folders = %d", rec.Code)
-	}
-	var foldersResp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &foldersResp); err != nil {
-		t.Fatalf("invalid folders JSON: %v", err)
-	}
-
-	// Folder stat JSON
-	rec = doReq(http.MethodGet, "/m/0/folderStat?folder=Inbox", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":2`) {
-		t.Errorf("GET /m/0/folderStat = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Status line
-	rec = doReq(http.MethodGet, "/m/0/statusLine", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Alice Smith") {
-		t.Errorf("GET /m/0/statusLine = %d", rec.Code)
-	}
-
-	// Mail list JSON
-	rec = doReq(http.MethodGet, "/m/0/mailList?folder=Inbox&page=0", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":2`) {
-		t.Errorf("GET /m/0/mailList = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Send new mail with injected MailSender
-	var sentTo []string
-	var sentRaw string
-	srv.mailSender = func(host, user, token, from string, to []string, rawMessage string) error {
-		sentTo = to
-		sentRaw = rawMessage
-		return nil
-	}
-	rec = doReq(http.MethodPost, "/m/0/sendNewMail", url.Values{
-		"to":      {" bob@example.com , carol@example.com "},
-		"subject": {"Greetings"},
-		"body":    {"Hello there"},
-	})
-	if rec.Code != http.StatusOK {
-		t.Errorf("POST /m/0/sendNewMail = %d", rec.Code)
-	}
-	if len(sentTo) != 2 || sentTo[0] != "bob@example.com" || sentTo[1] != "carol@example.com" {
-		t.Errorf("sentTo = %v, want [bob@example.com carol@example.com]", sentTo)
-	}
-	if !strings.Contains(sentRaw, "Greetings") || len(st.savedMails) != 1 {
-		t.Errorf("mail not formatted or saved properly: saved=%d", len(st.savedMails))
-	}
-
-	// Mail details (plain & HTML)
-	rec = doReq(http.MethodGet, "/mail/m1", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Line 1\nLine 2") {
-		t.Errorf("GET /mail/m1 = %d", rec.Code)
-	}
-	if !st.readMarks["m1"] {
-		t.Error("GET /mail/m1 should mark mail as read")
-	}
-	rec = doReq(http.MethodGet, "/mail/m2", nil)
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<head>") {
-		t.Errorf("GET /mail/m2 = %d, its HTML has to stay in the attribute of the frame", rec.Code)
-	}
-
-	// Mail PATCH (read & trash) and invalid empty PATCH
-	if rec := doReq(http.MethodPatch, "/mail/m1", url.Values{}); rec.Code != http.StatusBadRequest {
-		t.Errorf("empty PATCH /mail/m1 = %d, want 400", rec.Code)
-	}
-	if rec := doReq(http.MethodPatch, "/mail/m1", url.Values{"read": {"false"}, "trash": {"true"}}); rec.Code != http.StatusOK {
-		t.Errorf("PATCH /mail/m1 = %d, want 200", rec.Code)
-	}
-
-	// Mail DELETE
-	if rec := doReq(http.MethodDelete, "/mail/m1", nil); rec.Code != http.StatusOK {
-		t.Errorf("DELETE /mail/m1 = %d, want 200", rec.Code)
-	}
-	if len(st.deletedIDs) != 1 || st.deletedIDs[0] != "m1" {
-		t.Errorf("deletedIDs = %v", st.deletedIDs)
-	}
-
-	// Attachment download
-	if rec := doReq(http.MethodGet, "/attachment/att1", nil); rec.Code != http.StatusOK || rec.Body.String() != "attachment-data" {
-		t.Errorf("GET /attachment/att1 = %d %q", rec.Code, rec.Body.String())
-	}
-	if rec := doReq(http.MethodGet, "/attachment/missing", nil); rec.Code != http.StatusNotFound {
-		t.Errorf("GET /attachment/missing = %d, want 404", rec.Code)
-	}
-	if rec := doReq(http.MethodPost, "/attachment/att1", nil); rec.Code != http.StatusNotImplemented {
-		t.Errorf("POST /attachment/att1 = %d, want 501", rec.Code)
-	}
-
-	// Settings GET & PATCH
-	if rec := doReq(http.MethodGet, "/settings", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Alice Smith") {
-		t.Errorf("GET /settings = %d", rec.Code)
-	}
-	if rec := doReq(http.MethodPatch, "/settings", url.Values{"oldPassword": {"wrong"}, "fullName": {"New Name"}}); rec.Code != http.StatusUnauthorized {
-		t.Errorf("PATCH /settings wrong password = %d, want 401", rec.Code)
-	}
-	if rec := doReq(http.MethodPatch, "/settings", url.Values{"oldPassword": {"secret"}, "fullName": {"Alice Updated"}}); rec.Code != http.StatusOK {
-		t.Errorf("PATCH /settings valid = %d, want 200", rec.Code)
-	}
-	if st.users["alice@example.com"].FullName != "Alice Updated" {
-		t.Errorf("FullName not updated: %q", st.users["alice@example.com"].FullName)
-	}
-
-	// Admin zone: unauthorized first, then granted -> 501
-	if rec := doReq(http.MethodGet, "/admin", nil); rec.Code != http.StatusUnauthorized {
-		t.Errorf("non-admin GET /admin = %d, want 401", rec.Code)
-	}
-	au.privileges["alice@example.com"] = auth.AdminPrivilege
-	if rec := doReq(http.MethodGet, "/admin", nil); rec.Code != http.StatusNotImplemented {
-		t.Errorf("admin GET /admin = %d, want 501", rec.Code)
-	}
-}
-
-func TestWebNotifierWebSocket(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, false)
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-
-	// Log in via HTTP to get session cookies
-	form := url.Values{"user": {"alice@example.com"}, "password": {"secret"}}
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.PostForm(ts.URL+"/login", form)
-	if err != nil {
-		t.Fatalf("POST /login: %v", err)
-	}
-	resp.Body.Close()
-
-	headers := http.Header{}
-	for _, c := range resp.Cookies() {
-		headers.Add("Cookie", c.String())
-	}
-
-	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/m/0/notifierSubscribe"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer conn.Close()
-
-	// Wait briefly for registration
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if sockets(srv, "alice@example.com") > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// Trigger stats notification
-	st.notifier.NotifyMaiboxUpdate("alice@example.com", []*common.FolderStat{{Folder: common.Inbox, Total: 5, Unread: 2}})
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, msg, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read stats ws message: %v", err)
-	}
-	if !strings.Contains(string(msg), `"type":"stats"`) || !strings.Contains(string(msg), `"total":5`) {
-		t.Errorf("unexpected stats ws message: %s", string(msg))
-	}
-
-	// Trigger new mail notification
-	st.notifier.NotifyNewMail("alice@example.com", common.MailMetadata{
-		Id:     "m99",
-		Folder: common.Inbox,
-		Mail: &common.Mail{
-			Header: &common.MailHeader{From: "bob@example.com", Subject: "LivePush"},
-			Body:   &common.MailBody{PlainText: "body"},
-		},
-	})
-	_, msg, err = conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read mail ws message: %v", err)
-	}
-	if !strings.Contains(string(msg), `"type":"mail"`) || !strings.Contains(string(msg), "LivePush") {
-		t.Errorf("unexpected mail ws message: %s", string(msg))
+	au.privileges[alice] = auth.AdminPrivilege
+	if rec := request(srv, http.MethodGet, "/admin", nil, cookies); rec.Code != http.StatusNotImplemented {
+		t.Errorf("/admin of an administrator: %d", rec.Code)
 	}
 }

@@ -486,10 +486,26 @@ func (s *Storage) insertSealed(ctx context.Context, id bson.ObjectID, user, emai
 	return m, err
 }
 
+// mailID gives the same error for an id that can't exist as for a mail that doesn't.
+func mailID(id string) (bson.ObjectID, error) {
+	oId, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return oId, common.ErrMailNotFound
+	}
+	return oId, nil
+}
+
+func missing(err error) error {
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return common.ErrMailNotFound
+	}
+	return err
+}
+
 func (s *Storage) DeleteMail(user string, mailId string) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := bson.ObjectIDFromHex(mailId)
+	oId, err := mailID(mailId)
 	if err != nil {
 		return err
 	}
@@ -497,7 +513,7 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 	// First the mail: a conversion that runs meanwhile then removes its files.
 	result, err := decodeMail(mailsCollection.FindOneAndDelete(context.Background(), bson.M{"_id": oId}))
 	if err != nil {
-		return err
+		return missing(err)
 	}
 
 	if result.Mail != nil && result.Mail.Body != nil {
@@ -641,21 +657,27 @@ func (s *Storage) GetMail(user string, id string) (*common.MailMetadata, error) 
 func (s *Storage) SetRead(user string, id string, read bool) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := bson.ObjectIDFromHex(id)
+	oId, err := mailID(id)
 	if err != nil {
 		return err
 	}
-	_, err = mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": bson.M{"read": read}})
+	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": bson.M{"read": read}})
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount == 0 {
+		return common.ErrMailNotFound
+	}
 
 	s.notifyMailboxUpdateForMail(user, id)
 
-	return err
+	return nil
 }
 
 func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := bson.ObjectIDFromHex(id)
+	oId, err := mailID(id)
 	if err != nil {
 		return err
 	}
@@ -672,11 +694,17 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 		log.Printf("Unable to get mail info to update folder statistics %s", err)
 	}
 
-	_, err = mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": mailMap})
+	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": mailMap})
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount == 0 {
+		return common.ErrMailNotFound
+	}
 
 	s.notifyMailboxUpdateForMail(user, id, fromFolder)
 
-	return err
+	return nil
 }
 
 func (s *Storage) GetUsers() ([]string, error) {

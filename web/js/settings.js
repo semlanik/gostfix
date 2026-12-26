@@ -39,17 +39,15 @@ function showSettingsPage() {
 
 // updateUser sends one of the forms, the server keeps what isn't in it.
 function updateUser(form, done, failed) {
-    $.ajax({
-        url: '/settings',
-        type: 'PATCH',
-        data: $(form).serialize(),
-        success: function() {
-            showToast(Severity.Normal, done);
-            $(form).find('input[type=password], .password input').val('').trigger('input');
-            loadStatusLine(lastMailbox());
-        },
-        error: function(jqXHR) {
-            showToast(Severity.Warning, failed + (jqXHR.status == 401 ? ': the current password is wrong' : ''));
-        }
+    const value = function(name) { return $(form).find('[name=' + name + ']').val() || ''; };
+    api.settings.updateAccount({
+        oldPassword: value('oldPassword'), password: value('password'), fullName: value('fullName')
+    }).then(function() {
+        showToast(Severity.Normal, done);
+        $(form).find('input[type=password], .password input').val('').trigger('input');
+        loadStatusLine(lastMailbox());
+    }, function(error) {
+        const failure = api.failure(error);
+        showToast(Severity.Warning, failed + ': ' + (failure.reason == 'WRONG_PASSWORD' ? 'the current password is wrong' : failure.text));
     });
 }

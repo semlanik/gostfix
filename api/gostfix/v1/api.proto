@@ -1,0 +1,120 @@
+syntax = "proto3";
+package gostfix.v1;
+option go_package = "gostfix/api/gostfix/v1;apiv1";
+
+// GetMail may answer with more than 4 MiB. Programs have to raise their limit for received messages.
+service MailService {
+  rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
+  rpc ListFolders(ListFoldersRequest) returns (ListFoldersResponse);
+  rpc GetFolderStat(GetFolderStatRequest) returns (GetFolderStatResponse);
+  rpc ListMails(ListMailsRequest) returns (ListMailsResponse);
+  rpc GetMail(GetMailRequest) returns (GetMailResponse); // also marks it as read
+  rpc UpdateMail(UpdateMailRequest) returns (UpdateMailResponse);
+  rpc DeleteMail(DeleteMailRequest) returns (DeleteMailResponse);
+  rpc SendMail(SendMailRequest) returns (SendMailResponse);
+  rpc DownloadAttachment(DownloadAttachmentRequest) returns (stream DownloadAttachmentResponse);
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+}
+service SettingsService {
+  rpc UpdateAccount(UpdateAccountRequest) returns (UpdateAccountResponse);
+  rpc GetEncryption(GetEncryptionRequest) returns (GetEncryptionResponse);
+  rpc SetEncryption(SetEncryptionRequest) returns (SetEncryptionResponse);
+  rpc CreateRecoveryKey(CreateRecoveryKeyRequest) returns (CreateRecoveryKeyResponse);
+  rpc UnlockKeys(UnlockKeysRequest) returns (UnlockKeysResponse);
+}
+// Works without a session, but only if registration is enabled.
+service RegistrationService {
+  rpc CheckName(CheckNameRequest) returns (CheckNameResponse);
+}
+
+// A detail of errors.
+message ErrorDetail { Reason reason = 1; }
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_WRONG_PASSWORD = 1;
+  REASON_WRONG_RECOVERY_KEY = 2;
+  REASON_ENCRYPTION_FORBIDDEN = 3;
+  REASON_REGISTRATION_DISABLED = 4;
+  REASON_KEYS_LOCKED = 5;
+  REASON_MAIL_LOCKED = 6;
+  REASON_ACCOUNT_CHANGED = 7;
+  REASON_MAIL_TOO_LARGE = 8;
+}
+
+message FolderStat { string folder = 1; uint32 total = 2; uint32 unread = 3; }
+message Attachment { string id = 1; string file_name = 2; string content_type = 3; }
+message MailSummary {
+  string id = 1;
+  string folder = 2;
+  string from = 3;
+  string sender = 4; // the name in "from", or all of it
+  string to = 5;
+  string subject = 6;
+  int64 date = 7; // Unix time in seconds
+  bool read = 8;
+  bool trash = 9;
+  repeated Attachment attachments = 10;
+}
+
+message GetAccountRequest {}
+message GetAccountResponse { string full_name = 1; repeated string mailboxes = 2; uint32 max_mail_size = 3; } // bytes
+message ListFoldersRequest { string mailbox = 1; }
+message ListFoldersResponse { repeated FolderStat folders = 1; }
+message GetFolderStatRequest { string mailbox = 1; string folder = 2; }
+message GetFolderStatResponse { FolderStat stat = 1; }
+message ListMailsRequest { string mailbox = 1; string folder = 2; uint32 page = 3; } // from 0
+// A page after the last one has the mails of the last one.
+message ListMailsResponse { repeated MailSummary mails = 1; uint32 total = 2; uint32 page_size = 3; }
+message GetMailRequest { string id = 1; }
+message GetMailResponse {
+  MailSummary mail = 1;
+  string plain_text = 2;
+  string rich_text = 3; // HTML of the sender, dangerous outside of a sandbox
+  bool locked = 4;      // encrypted and the keys are locked: no texts, not marked as read
+}
+message UpdateMailRequest { string id = 1; optional bool read = 2; optional bool trash = 3; }
+message UpdateMailResponse {}
+message DeleteMailRequest { string id = 1; }
+message DeleteMailResponse {}
+message SendMailRequest {
+  string mailbox = 1; // the sender
+  repeated string to = 2;
+  repeated string cc = 3;
+  repeated string bcc = 4;
+  string subject = 5;
+  string text = 6;
+}
+message SendMailResponse {}
+message DownloadAttachmentRequest { string id = 1; }
+message DownloadAttachmentResponse { bytes data = 1; }
+message SubscribeRequest { string mailbox = 1; }
+message SubscribeResponse {
+  oneof event {
+    KeepAlive keep_alive = 1; // at once and every 30 seconds
+    MailSummary new_mail = 2;
+    FolderStats stats = 3;
+  }
+}
+message KeepAlive {}
+message FolderStats { repeated FolderStat folders = 1; }
+
+message UpdateAccountRequest { string old_password = 1; string password = 2; string full_name = 3; } // empty: unchanged
+message UpdateAccountResponse {}
+message MailboxEncryption {
+  string mailbox = 1;
+  string state = 2; // off, sealing, on, opening
+  uint32 total = 3;
+  uint32 remaining = 4;
+  uint32 failed = 5;
+  bool waiting = 6;
+}
+message GetEncryptionRequest {}
+message GetEncryptionResponse { bool allowed = 1; bool locked = 2; repeated MailboxEncryption mailboxes = 3; }
+message SetEncryptionRequest { string password = 1; string mailbox = 2; bool on = 3; }
+message SetEncryptionResponse { string recovery_key = 1; } // only when the first mailbox is encrypted
+message CreateRecoveryKeyRequest { string password = 1; }
+message CreateRecoveryKeyResponse { string recovery_key = 1; }
+message UnlockKeysRequest { string password = 1; string recovery_key = 2; }
+message UnlockKeysResponse {}
+message CheckNameRequest { string name = 1; } // without the domain
+message CheckNameResponse { bool available = 1; }

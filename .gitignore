@@ -29,5 +29,9 @@ bin/
 
 common/gostfix.pb.go
 service/service.pb.go
+api/gostfix/v1/*.pb.go
 go/
 /gostfix
+
+web/api/node_modules/
+web/api/gen/

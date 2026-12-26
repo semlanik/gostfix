@@ -10,9 +10,10 @@ RUN go mod download
 COPY . .
 # The commit, .git isn't here. gostfixwizard sets it.
 ARG GOSTFIX_REVISION=
-RUN go install google.golang.org/protobuf/cmd/protoc-gen-go \
+RUN go install tool \
     && protoc --go_out=. -Icommon common/gostfix.proto \
     && protoc --go_out=. -Iservice service/service.proto \
+    && protoc --go_out=. --go_opt=module=gostfix --go-grpc_out=. --go-grpc_opt=module=gostfix -Iapi api/gostfix/v1/api.proto \
     && mkdir -p /out \
     && go build -ldflags "-X gostfix/internal/build.revision=$GOSTFIX_REVISION" -o /out/ . ./gostfixmanage ./transport
 

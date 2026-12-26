@@ -24,38 +24,50 @@
  */
 
 
-// Tests of ../js/index.js with a small fake of jQuery: node --test index_test.js
+// Tests of ../js/index.js with small fakes of jQuery, api.js and view.js: node --test index_test.js
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const row = id => '<div id="mail' + id + '"></div>';
+// settle waits until all promises have run.
+const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+};
+const failed = {code: 'INTERNAL', reason: '', text: 'failed'};
+const mail = id => ({id: id, folder: 'Inbox'});
 
-// load runs index.js. Requests wait in page.requests until they are answered.
+// load runs index.js. Calls wait in page.requests until they are answered.
 function load(hash) {
     const elements = {};
     let rows = [];
     const inserted = [];
+    // The fake view.js returns the ids instead of elements.
+    const idsOf = content => content && content.ids || [];
     const element = function(selector) {
-        const mail = /^#mail([0-9a-f]+)$/.exec(selector);
-        const state = elements[selector] = (selector[0] != '<' && elements[selector]) || {text: '', html: '', prop: {}, css: {}, attr: {}, classes: {}, events: {}, children: []};
+        const row = /^#mail([0-9a-f]+)$/.exec(selector);
+        const isList = selector == '#mailList';
+        const state = elements[selector] = (selector[0] != '<' && elements[selector]) || {text: '', prop: {}, css: {}, attr: {}, classes: {}, events: {}, children: [], value: ''};
+        // The checkboxes are part of the rows, new ones aren't checked.
+        const uncheck = ids => ids.forEach(id => delete elements['#mailCheckbox' + id]);
         const self = {
-            length: mail && !rows.includes(mail[1]) ? 0 : 1,
-            text: value => { state.text = value; return self; },
-            html: value => {
+            length: row && !rows.includes(row[1]) ? 0 : 1,
+            text: value => {
                 if (value === undefined) {
-                    return state.html;
+                    return state.text;
                 }
-                state.html = value;
-                if (selector == '#mailList') {
-                    rows = Array.from(value.matchAll(/id="mail([0-9a-f]+)"/g), match => match[1]);
-                    // The checkboxes are part of the list, new ones aren't checked.
-                    Object.keys(elements).filter(name => name.startsWith('#mailCheckbox')).forEach(name => delete elements[name]);
+                state.text = value;
+                state.children = [];
+                if (isList) {
+                    rows = [];
                 }
                 return self;
             },
+            html: () => { throw new Error('html() with data'); },
+            empty: () => self.text(''),
             prop: (name, value) => {
                 if (value === undefined) {
                     return state.prop[name];
@@ -71,10 +83,37 @@ function load(hash) {
                 state.attr[name] = value;
                 return self;
             },
+            val: value => {
+                if (value === undefined) {
+                    return state.value;
+                }
+                state.value = value;
+                return self;
+            },
             addClass: name => { state.classes[name] = true; return self; },
             removeClass: name => { delete state.classes[name]; return self; },
-            remove: () => { rows = rows.filter(id => !mail || id != mail[1]); return self; },
-            append: child => { state.children.push(child); return self; },
+            remove: () => { rows = rows.filter(id => !row || id != row[1]); return self; },
+            append: child => {
+                state.children.push(child);
+                if (isList) {
+                    rows = rows.concat(idsOf(child));
+                    uncheck(idsOf(child));
+                }
+                return self;
+            },
+            prepend: child => {
+                if (isList) {
+                    rows = idsOf(child).concat(rows);
+                    uncheck(idsOf(child));
+                }
+                return self;
+            },
+            replaceWith: child => {
+                assert.ok(row && rows.includes(row[1]), selector + ' is replaced');
+                rows.splice(rows.indexOf(row[1]), 1, ...idsOf(child));
+                uncheck(idsOf(child));
+                return self;
+            },
             insertBefore: () => { inserted.push(state); return self; },
             each: callback => {
                 rows.forEach(id => callback.call({id: 'mailCheckbox' + id}));
@@ -85,37 +124,65 @@ function load(hash) {
         self.on = (name, callback) => { state.events[name] = callback; return self; };
         self.state = state;
         self.ready = callback => { ready = callback; return self; };
-        for (const name of ['show', 'hide', 'val']) {
+        for (const name of ['show', 'hide']) {
             self[name] = () => self;
         }
         return self;
     };
     const $ = selector => element(typeof selector == 'string' ? selector : 'object');
     let ready = null;
-    const settings = [];
-    $.ajaxSetup = value => { settings.push(value); };
     const requests = [];
     const toasts = [];
-    $.ajax = request => { requests.push(request); };
-    const location = {hash: hash || ''};
+    const subscriptions = [];
+    const downloads = [];
+    const call = name => (request, options) => new Promise((resolve, reject) => {
+        requests.push({name: name, request: {...request}, options: options, resolve: resolve, reject: reject});
+    });
+    const api = {
+        background: {background: true},
+        failure: error => error,
+        mail: {downloadAttachment: request => page.download(request)},
+        subscribe: (mailbox, handlers) => {
+            subscriptions.push({mailbox: mailbox, handlers: handlers});
+            return () => {};
+        },
+    };
+    for (const name of ['getAccount', 'listFolders', 'getFolderStat', 'listMails', 'getMail', 'updateMail', 'deleteMail', 'sendMail']) {
+        api.mail[name] = call(name);
+    }
+    const location = {hash: hash || '', pathname: '/m/0'};
     const replaced = [];
     const context = vm.createContext({
         $: $,
-        document: {},
-        window: {location: location},
+        api: api,
+        drawMailList: mails => ({ids: Array.from(mails, m => m.id)}),
+        mailRow: m => ({ids: [m.id]}),
+        drawFolders: folders => ({folders: Array.from(folders, stat => stat.folder)}),
+        drawDetails: answer => ({details: answer.mail.id}),
+        document: {
+            createElement: () => {
+                const link = {click: () => downloads.push({name: link.download, blob: link.href}), remove: () => {}};
+                return link;
+            },
+            body: {append: () => {}},
+        },
+        window: {location: location, URL: {createObjectURL: blob => blob, revokeObjectURL: () => {}}},
         history: {replaceState: (state, title, url) => { replaced.push(url); location.hash = url; }},
         console: {log: () => {}},
-        Severity: {Critical: 2},
+        Severity: {Normal: 1, Critical: 3},
         showToast: (severity, message) => { toasts.push({severity: severity, message: message}); },
-        URLSearchParams: URLSearchParams,
+        Blob: Blob,
+        TextEncoder: TextEncoder,
     });
     context.window.history = context.history;
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/index.js'), 'utf8'), context);
     context.mailbox = '0';
+    context.mailboxAddress = 'alice@example.com';
+    context.maxMailSize = 1000;
     // Not under test, they need more of a browser.
     context.setDetailsVisible = () => {};
     context.setMailNewVisible = () => {};
-    return {
+    const page = {
         js: context,
         requests: requests,
         location: location,
@@ -123,175 +190,260 @@ function load(hash) {
         rows: () => rows,
         toasts: toasts,
         inserted: inserted,
+        subscriptions: subscriptions,
+        downloads: downloads,
+        download: async function*() { throw failed; },
         ready: () => ready(),
         events: selector => Object.keys(element(selector).state.events),
         attr: (selector, name) => element(selector).attr(name),
         text: selector => elements[selector].text,
-        html: selector => element(selector).html(),
+        val: (selector, value) => element(selector).val(value),
+        children: selector => element(selector).state.children,
         addClass: (selector, name) => element(selector).addClass(name),
         hasClass: (selector, name) => element(selector).hasClass(name),
         checked: id => element('#mailCheckbox' + id).prop('checked') === true,
         pager: () => elements['#currentPageIndex'].text + '/' + elements['#totalPageCount'].text,
         // answer takes the oldest request, which has to be for this list.
-        answer: (folder, page, total, ids) => {
+        answer: async (folder, page, total, ids, options) => {
             const request = requests.shift();
             assert.ok(request, 'no request');
-            assert.strictEqual(request.url, '/m/0/mailList');
-            assert.deepStrictEqual({...request.data}, {folder: folder, page: page});
-            request.success(JSON.stringify({total: total, html: ids.map(row).join('')}));
+            assert.strictEqual(request.name, 'listMails');
+            assert.deepStrictEqual(request.request, {mailbox: 'alice@example.com', folder: folder, page: page});
+            assert.strictEqual(request.options, options);
+            request.resolve({mails: ids.map(mail), total: total, pageSize: 50});
+            await settle();
         },
         // take takes the oldest requests, which have to be for single mails.
-        take: (type, ids) => {
+        take: (name, ids, fields) => {
             const taken = requests.splice(0, ids.length);
-            assert.deepStrictEqual(taken.map(request => request.type + ' ' + request.url), ids.map(id => type + ' /mail/' + id));
+            assert.deepStrictEqual(taken.map(request => request.name), ids.map(() => name));
+            assert.deepStrictEqual(taken.map(request => request.request), ids.map(id => ({id: id, ...fields})));
             return taken;
         },
+        succeed: async (request, answer) => { request.resolve(answer || {}); await settle(); },
+        fail: async (request, failure) => { request.reject(failure || failed); await settle(); },
     };
+    return page;
 }
 
-function open(folder, page, total, ids) {
+async function open(folder, page, total, ids) {
     const loaded = load('#' + folder + page);
     loaded.js.updateMailList(folder, page);
-    loaded.answer(folder, page, total, ids);
+    await loaded.answer(folder, page, total, ids);
     return loaded;
 }
 
-// The fake has no function that jQuery 4 removed.
-test('page starts with jQuery 4', () => {
+// start runs the page until it has the account.
+async function start(pathname, mailboxes) {
     const page = load('#Inbox0');
-    page.location.pathname = '/m/2';
-    const stored = {};
-    page.js.sessionStorage = {setItem: (name, value) => { stored[name] = value; }};
-    let connected = 0;
-    page.js.connectNotifier = () => { connected++; };
-    let status = '';
-    page.js.loadStatusLine = mailbox => { status = mailbox; }; // of account.js
+    page.location.pathname = pathname;
+    page.stored = {};
+    page.js.sessionStorage = {setItem: (name, value) => { page.stored[name] = value; }};
+    page.js.loadStatusLine = async mailbox => { // of account.js
+        page.status = mailbox;
+        return mailboxes && {mailboxes: mailboxes, maxMailSize: 2000};
+    };
     page.ready();
-    assert.strictEqual(status, '2');
+    await settle();
+    return page;
+}
+
+// The fake has no function that jQuery 4 removed.
+test('page starts with jQuery 4', async () => {
+    const page = await start('/m/2', ['alice@example.com', 'b@example.com', 'c@example.com']);
+    assert.strictEqual(page.status, '2');
     assert.strictEqual(page.js.mailbox, '2');
-    assert.deepStrictEqual(stored, {mailbox: '2'});
+    assert.strictEqual(page.js.mailboxAddress, 'c@example.com');
+    assert.strictEqual(page.js.maxMailSize, 2000);
+    assert.deepStrictEqual(page.stored, {mailbox: '2'});
     assert.ok(page.events('object').includes('hashchange'));
     assert.deepStrictEqual(page.events('#mailNewButton'), ['click']);
     assert.deepStrictEqual(page.events('#toEmailField'), ['input', 'keydown']);
-    assert.strictEqual(connected, 1);
-    const urls = page.requests.map(request => request.url);
-    for (const url of ['/m/2/mailList', '/m/2/folders']) {
-        assert.ok(urls.includes(url), url + ' in ' + urls);
+    assert.deepStrictEqual(page.subscriptions.map(subscription => subscription.mailbox), ['c@example.com']);
+    assert.deepStrictEqual(page.requests.map(request => request.name).sort(), ['listFolders', 'listMails']);
+    for (const request of page.requests) {
+        assert.strictEqual(request.request.mailbox, 'c@example.com');
+        assert.strictEqual(request.options, undefined, 'the user opened the page');
     }
 });
 
-test('number of pages', () => {
+test('a mailbox that does not exist', async () => {
+    const page = await start('/m/2', ['alice@example.com']);
+    assert.strictEqual(page.location.href, '/m/0');
+    assert.strictEqual(page.requests.length + page.subscriptions.length, 0);
+
+    const first = await start('/m/0', []);
+    assert.strictEqual(first.location.href, undefined, 'it would load for ever');
+    assert.strictEqual(first.requests.length + first.subscriptions.length, 0);
+});
+
+test('the account can not be read', async () => {
+    const page = await start('/m/2', null); // account.js has shown the error
+    assert.strictEqual(page.location.href, undefined);
+    assert.strictEqual(page.text('#mailList'), 'Unable to load message list');
+    assert.strictEqual(page.requests.length + page.subscriptions.length, 0);
+});
+
+test('folders and counters', async () => {
+    const page = await start('/m/0', ['alice@example.com']);
+    const folders = page.requests.find(request => request.name == 'listFolders');
+    await page.succeed(folders, {folders: [{folder: 'Inbox', total: 3, unread: 2}, {folder: 'Trash', total: 1, unread: 0}]});
+    assert.deepStrictEqual(page.children('#folders'), [{folders: ['Inbox', 'Trash']}]);
+
+    const {stats} = page.subscriptions[0].handlers;
+    stats([{folder: 'Inbox', total: 3, unread: 1}, {folder: 'Trash', total: 1, unread: 0}]);
+    assert.strictEqual(page.text('#folderStatsInbox'), 1);
+    assert.ok(page.hasClass('#folderInbox', 'unread'));
+    assert.strictEqual(page.text('#folderStatsTrash'), '');
+    assert.ok(!page.hasClass('#folderTrash', 'unread'));
+});
+
+test('a new mail', async () => {
+    const page = await start('/m/0', ['alice@example.com']);
+    page.requests.splice(page.requests.findIndex(request => request.name == 'listFolders'), 1);
+    await page.answer('Inbox', 0, 2, ['a1', 'a2']);
+    const {handlers} = page.subscriptions[0];
+    page.js.addToSelectionList('a2');
+    handlers.mail(mail('b1'));
+    assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2']);
+    handlers.mail(mail('a2'));
+    assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2'], 'the list had it already');
+    assert.ok(page.checked('a2'), 'it is still selected');
+    handlers.mail({id: 'c1', folder: 'Spam'});
+    assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2']);
+});
+
+test('after a new connection the page loads what it missed', async () => {
+    const page = await start('/m/0', ['alice@example.com']);
+    page.requests.splice(page.requests.findIndex(request => request.name == 'listFolders'), 1);
+    await page.answer('Inbox', 0, 2, ['a1', 'a2']);
+    page.js.addToSelectionList('a2');
+    const {handlers} = page.subscriptions[0];
+    handlers.connected(false);
+    assert.strictEqual(page.requests.length, 0, 'the page is new');
+    handlers.connected(true);
+    const folders = page.requests.splice(page.requests.findIndex(request => request.name == 'listFolders'), 1)[0];
+    assert.strictEqual(folders.options, page.js.api.background);
+    await page.answer('Inbox', 0, 3, ['b1', 'a1', 'a2'], page.js.api.background);
+    assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2']);
+    assert.ok(page.checked('a2'));
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('number of pages', async () => {
     for (const [total, pages] of [[0, 1], [1, 1], [49, 1], [50, 1], [51, 2], [100, 2], [101, 3]]) {
-        assert.strictEqual(open('Inbox', 0, total, ['a1']).pager(), '1/' + pages, total + ' mails');
+        assert.strictEqual((await open('Inbox', 0, total, ['a1'])).pager(), '1/' + pages, total + ' mails');
     }
 });
 
-test('removing all mails of a page loads the next ones once', () => {
-    const page = open('Trash', 0, 120, ['a1', 'a2', 'a3']);
+test('removing all mails of a page loads the next ones once', async () => {
+    const page = await open('Trash', 0, 120, ['a1', 'a2', 'a3']);
     ['a1', 'a2', 'a3'].forEach(page.js.addToSelectionList);
     page.js.removeSelection();
-    const [first, second, third] = page.take('DELETE', ['a1', 'a2', 'a3']);
-    first.success();
-    third.success();
+    const [first, second, third] = page.take('deleteMail', ['a1', 'a2', 'a3']);
+    await page.succeed(first);
+    await page.succeed(third);
     assert.deepStrictEqual(page.rows(), ['a2']);
     assert.strictEqual(page.requests.length, 0, 'loaded too early');
-    second.success();
-    page.answer('Trash', 0, 70, ['b1', 'b2']);
+    await page.succeed(second);
+    await page.answer('Trash', 0, 70, ['b1', 'b2']);
     assert.strictEqual(page.requests.length, 0);
     assert.deepStrictEqual(page.rows(), ['b1', 'b2']);
     assert.strictEqual(page.pager(), '1/2');
     assert.ok(!page.checked('b1'));
 });
 
-test('removing one mail keeps the page and the selection', () => {
-    const page = open('Inbox', 1, 120, ['a1', 'a2', 'a3']);
+test('removing one mail keeps the page and the selection', async () => {
+    const page = await open('Inbox', 1, 120, ['a1', 'a2', 'a3']);
     page.js.addToSelectionList('a1');
     page.js.addToSelectionList('a2');
     let removed = '';
     page.js.removeMail('a3', id => { removed = id; });
-    const [request] = page.take('PATCH', ['a3']);
-    assert.deepStrictEqual({...request.data}, {trash: 'true'});
-    request.success();
+    await page.succeed(page.take('updateMail', ['a3'], {trash: true})[0]);
     assert.strictEqual(removed, 'a3');
-    page.answer('Inbox', 1, 119, ['a1', 'b1']); // a2 was removed elsewhere
+    await page.answer('Inbox', 1, 119, ['a1', 'b1']); // a2 was removed elsewhere
     assert.deepStrictEqual(Array.from(page.js.selectionList), ['a1']);
     assert.ok(page.checked('a1'));
     assert.strictEqual(page.pager(), '2/3');
     page.js.updateMailList('Inbox', 1);
-    page.answer('Inbox', 1, 119, ['a1', 'b1']);
+    await page.answer('Inbox', 1, 119, ['a1', 'b1']);
     assert.strictEqual(page.js.selectionList.length, 0, 'only a refresh keeps the selection');
     assert.ok(!page.checked('a1'));
 });
 
-test('restoring loads the list', () => {
-    const page = open('Trash', 0, 51, ['a1', 'a2']);
+test('restoring loads the list', async () => {
+    const page = await open('Trash', 0, 51, ['a1', 'a2']);
     page.js.addToSelectionList('a1');
     page.js.addToSelectionList('a2');
     page.js.restoreSelection();
-    const [first, second] = page.take('PATCH', ['a1', 'a2']);
-    first.success();
+    const [first, second] = page.take('updateMail', ['a1', 'a2'], {trash: false});
+    await page.succeed(first);
     assert.strictEqual(page.requests.length, 0, 'loaded too early');
-    second.success();
-    page.answer('Trash', 0, 49, ['b1']);
+    await page.succeed(second);
+    await page.answer('Trash', 0, 49, ['b1']);
     assert.strictEqual(page.requests.length, 0);
     assert.deepStrictEqual(page.rows(), ['b1']);
     assert.strictEqual(page.pager(), '1/1');
 });
 
-test('the last page is gone', () => {
-    const page = open('Trash', 2, 101, ['a1']);
+test('the last page is gone', async () => {
+    const page = await open('Trash', 2, 101, ['a1']);
     page.location.hash = '#Trash2/a1';
     page.js.removeMail('a1');
-    page.take('DELETE', ['a1'])[0].success();
-    page.answer('Trash', 2, 100, []);
+    await page.succeed(page.take('deleteMail', ['a1'])[0]);
+    await page.answer('Trash', 2, 100, ['b1']); // the server answers with the last page
     assert.strictEqual(page.location.hash, '#Trash1/a1');
     assert.deepStrictEqual(page.replaced, ['#Trash1/a1'], 'Back would lead to the missing page');
-    page.answer('Trash', 1, 100, ['b1']);
     assert.strictEqual(page.requests.length, 0);
+    assert.deepStrictEqual(page.rows(), ['b1']);
     assert.strictEqual(page.pager(), '2/2');
+    page.js.requestMail = () => {};
+    page.js.onHashChanged();
+    assert.strictEqual(page.requests.length, 0, 'the list is there already');
     page.js.nextPage();
     assert.strictEqual(page.location.hash, 'Trash1');
 });
 
-test('the folder is empty', () => {
-    const page = open('Trash', 0, 1, ['a1']);
+test('the folder is empty', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
     page.js.removeMail('a1');
-    page.take('DELETE', ['a1'])[0].success();
-    page.answer('Trash', 0, 0, []);
+    await page.succeed(page.take('deleteMail', ['a1'])[0]);
+    await page.answer('Trash', 0, 0, []);
     assert.strictEqual(page.requests.length, 0);
     assert.strictEqual(page.pager(), '1/1');
 });
 
-test('failed removals', () => {
-    const page = open('Trash', 0, 2, ['a1', 'a2']);
+test('failed removals', async () => {
+    const page = await open('Trash', 0, 2, ['a1', 'a2']);
     page.js.removeMail('a1');
-    page.take('DELETE', ['a1'])[0].error({}, 'error', 'failed');
+    await page.fail(page.take('deleteMail', ['a1'])[0]);
     assert.strictEqual(page.requests.length, 0, 'nothing was removed');
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to remove mail: failed'}]);
     page.js.removeMail('a1');
     page.js.removeMail('a2');
-    const [first, second] = page.take('DELETE', ['a1', 'a2']);
-    first.success();
-    second.error({}, 'error', 'failed');
-    page.answer('Trash', 0, 1, ['a2']);
+    const [first, second] = page.take('deleteMail', ['a1', 'a2']);
+    await page.succeed(first);
+    await page.fail(second);
+    await page.answer('Trash', 0, 1, ['a2']);
     assert.deepStrictEqual(page.rows(), ['a2']);
     page.js.restoreMail('a2');
-    page.take('PATCH', ['a2'])[0].error({}, 'error', 'failed');
+    await page.fail(page.take('updateMail', ['a2'], {trash: false})[0]);
     assert.strictEqual(page.requests.length, 0, 'nothing was restored');
     page.js.restoreMail('a2');
-    page.take('PATCH', ['a2'])[0].success();
-    page.answer('Trash', 0, 0, []);
+    await page.succeed(page.take('updateMail', ['a2'], {trash: false})[0]);
+    await page.answer('Trash', 0, 0, []);
 });
 
-test('going to another folder and back at once', () => {
-    const page = open('Inbox', 0, 1, ['a1']);
+test('going to another folder and back at once', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
     page.location.hash = '#Trash';
     page.js.onHashChanged();
     const late = page.requests.shift();
     page.location.hash = '#Inbox';
     page.js.onHashChanged();
-    late.success(JSON.stringify({total: 1, html: row('b1')}));
+    await page.succeed(late, {mails: [mail('b1')], total: 1, pageSize: 50});
     assert.deepStrictEqual(page.rows(), ['a1']);
-    page.answer('Inbox', 0, 1, ['a1']);
+    await page.answer('Inbox', 0, 1, ['a1']);
     assert.strictEqual(page.js.currentFolder, 'Inbox');
     page.location.hash = '#Inbox0/a1/x';
     page.js.requestMail = () => {};
@@ -299,80 +451,164 @@ test('going to another folder and back at once', () => {
     assert.strictEqual(page.requests.length, 0, 'the list is there already');
 });
 
-test('a list is loaded again after an error', () => {
-    const page = open('Inbox', 0, 1, ['a1']);
+test('a list is loaded again after an error', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
     for (const folder of ['Trash', 'Trash0', 'Inbox']) {
         page.location.hash = '#' + folder;
         page.js.onHashChanged();
-        page.requests.shift().error({}, 'error', 'failed');
+        await page.fail(page.requests.shift());
+        assert.strictEqual(page.text('#mailList'), 'Unable to load message list');
+        assert.strictEqual(page.location.hash, '#' + folder);
     }
 });
 
-test('a removal ends after the list of another folder failed', () => {
-    const page = open('Trash', 0, 1, ['a1']);
+test('a folder that does not exist opens the inbox', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.location.hash = '#Nothing';
+    page.js.onHashChanged();
+    await page.fail(page.requests.shift(), {code: 'NOT_FOUND', reason: '', text: 'There is no such folder'});
+    assert.match(page.location.hash, /^#?Inbox0$/);
+});
+
+test('a removal ends after the list of another folder failed', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
     page.js.removeMail('a1');
-    const [removal] = page.take('DELETE', ['a1']);
+    const [removal] = page.take('deleteMail', ['a1']);
     page.js.updateMailList('Inbox', 0);
-    page.requests.shift().error({}, 'error', 'failed');
-    removal.success();
+    await page.fail(page.requests.shift());
+    await page.succeed(removal);
     assert.strictEqual(page.requests.length, 0);
 });
 
-test('another folder is opened during the removal', () => {
-    const page = open('Trash', 1, 120, ['a1']);
+test('another folder is opened during the removal', async () => {
+    const page = await open('Trash', 1, 120, ['a1']);
     page.js.removeMail('a1');
-    const [removal] = page.take('DELETE', ['a1']);
+    const [removal] = page.take('deleteMail', ['a1']);
     page.js.updateMailList('Inbox', 0);
     const late = page.requests.shift();
-    removal.success();
-    page.answer('Inbox', 0, 1, ['b1']);
-    late.success(JSON.stringify({total: 500, html: row('c1')}));
+    await page.succeed(removal);
+    await page.answer('Inbox', 0, 1, ['b1']);
+    await page.succeed(late, {mails: [mail('c1')], total: 500, pageSize: 50});
     assert.deepStrictEqual(page.rows(), ['b1']);
     assert.strictEqual(page.js.currentFolder, 'Inbox');
     assert.strictEqual(page.pager(), '1/1');
-    late.error({}, 'error', 'failed');
+});
+
+test('a late error of an older list', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.updateMailList('Inbox', 0);
+    const late = page.requests.shift();
+    page.js.updateMailList('Inbox', 0);
+    await page.answer('Inbox', 0, 1, ['b1']);
+    await page.fail(late);
     assert.deepStrictEqual(page.rows(), ['b1']);
 });
 
-test('opening a mail marks it read unless it is locked', () => {
-    const page = open('Inbox', 0, 2, ['a1', 'a2']);
+test('opening a mail marks it read unless it is locked', async () => {
+    const page = await open('Inbox', 0, 2, ['a1', 'a2']);
     page.addClass('#maila1', 'unread');
     page.addClass('#maila2', 'unread');
 
     page.js.requestMail('a1');
-    const [readable] = page.take('GET', ['a1']);
-    readable.success('readable details', 'success', {getResponseHeader: () => null});
+    await page.succeed(page.take('getMail', ['a1'])[0], {mail: mail('a1'), locked: false});
     assert.ok(page.hasClass('#readListIcona1', 'icon-read'));
     assert.ok(page.hasClass('#maila1', 'read'));
     assert.ok(!page.hasClass('#maila1', 'unread'));
-    assert.strictEqual(page.html('#mailDetails'), 'readable details');
+    assert.deepStrictEqual(page.children('#mailDetails'), [{details: 'a1'}]);
     assert.strictEqual(page.js.currentMail, 'a1');
 
     page.js.requestMail('a2');
-    const [locked] = page.take('GET', ['a2']);
-    locked.success('locked details', 'success', {getResponseHeader: () => 'true'});
+    await page.succeed(page.take('getMail', ['a2'])[0], {mail: mail('a2'), locked: true});
     assert.ok(!page.hasClass('#readListIcona2', 'icon-read'));
     assert.ok(!page.hasClass('#maila2', 'read'));
     assert.ok(page.hasClass('#maila2', 'unread'));
-    assert.strictEqual(page.html('#mailDetails'), 'locked details');
+    assert.deepStrictEqual(page.children('#mailDetails'), [{details: 'a2'}]);
     assert.strictEqual(page.js.currentMail, 'a2');
+
+    page.js.requestMail('a3');
+    await page.fail(page.take('getMail', ['a3'])[0]);
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to open mail: failed'}]);
 });
 
-test('an encrypted attachment explains how to recover it', () => {
-    const page = open('Inbox', 0, 1, ['a1']);
+test('marking a mail as read', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.addClass('#maila1', 'read');
+    page.js.toggleRead('a1');
+    const [request] = page.take('updateMail', ['a1'], {read: false});
+    assert.ok(page.hasClass('#maila1', 'read'), 'not before the server has it');
+    await page.succeed(request);
+    assert.ok(page.hasClass('#maila1', 'unread'));
+    assert.ok(!page.hasClass('#maila1', 'read'));
+});
+
+test('an attachment is put together', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.download = async function*(request) {
+        assert.strictEqual(request.id, 'f1');
+        yield {data: new Uint8Array([1, 2])};
+        yield {data: new Uint8Array([3])};
+    };
+    page.js.downloadAttachment('f1', 'a b.html');
+    await settle();
+    assert.strictEqual(page.downloads.length, 1);
+    const {name, blob} = page.downloads[0];
+    assert.strictEqual(name, 'a b.html');
+    assert.strictEqual(blob.type, 'application/octet-stream');
+    assert.deepStrictEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3]);
+});
+
+test('an encrypted attachment explains how to recover it', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.download = async function*() { throw {code: 'FAILED_PRECONDITION', reason: 'MAIL_LOCKED', text: 'locked'}; };
     page.js.downloadAttachment('a1', 'file');
-    page.requests.shift().error({status: 423}, 'error', 'failed');
+    await settle();
     assert.deepStrictEqual(page.toasts, [{
-        severity: 2,
+        severity: 3,
         message: 'The attachment is encrypted. Sign in again, or enter your recovery key in the settings under Security.',
     }]);
 
+    page.download = async function*() { yield {data: new Uint8Array([1])}; throw failed; };
     page.js.downloadAttachment('a2', 'file');
-    page.requests.shift().error({status: 500}, 'error', 'failed');
-    assert.deepStrictEqual(page.toasts[1], {
-        severity: 2,
-        message: 'Unable to download attachment: failed error',
-    });
+    await settle();
+    assert.deepStrictEqual(page.toasts[1], {severity: 3, message: 'Unable to download attachment: failed'});
+    assert.strictEqual(page.downloads.length, 0, 'half a file');
+});
+
+test('sending a mail', async () => {
+    const page = load('#Inbox0');
+    page.js.sendNewMail();
+    assert.strictEqual(page.requests.length, 0, 'nobody gets it');
+    page.js.addToEmail('bob@example.net');
+    page.js.addToEmail('carol@example.net');
+    page.val('#newMailSubject', 'Hello');
+    page.val('#newMailEditor', 'Line 1\nLine 2');
+    page.js.sendNewMail();
+    const request = page.requests.shift();
+    assert.strictEqual(request.name, 'sendMail');
+    assert.deepStrictEqual(Array.from(request.request.to), ['bob@example.net', 'carol@example.net']);
+    delete request.request.to;
+    assert.deepStrictEqual(request.request, {mailbox: 'alice@example.com', subject: 'Hello', text: 'Line 1\nLine 2'});
+    await page.fail(request);
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to send email: failed'}]);
+    assert.strictEqual(page.val('#newMailEditor'), 'Line 1\nLine 2', 'the text is lost');
+    page.js.sendNewMail();
+    await page.succeed(page.requests.shift());
+    assert.strictEqual(page.toasts[1].severity, 1);
+    assert.strictEqual(page.val('#newMailEditor'), '');
+    assert.strictEqual(page.val('#newMailSubject'), '');
+});
+
+test('a mail that is too large', async () => {
+    const page = load('#Inbox0'); // up to 1000 bytes
+    page.js.addToEmail('bob@example.net');
+    page.val('#newMailEditor', 'ä'.repeat(501));
+    page.js.sendNewMail();
+    assert.strictEqual(page.requests.length, 0);
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'The mail is too large'}]);
+    page.val('#newMailEditor', 'ä'.repeat(500));
+    page.js.sendNewMail();
+    await page.fail(page.requests.shift(), {code: 'RESOURCE_EXHAUSTED', reason: 'MAIL_TOO_LARGE', text: 'no'});
+    assert.deepStrictEqual(page.toasts[1], {severity: 3, message: 'The mail is too large'});
 });
 
 test('a pasted address is only text', () => {
@@ -388,31 +624,14 @@ test('a pasted address is only text', () => {
     assert.deepStrictEqual(Array.from(page.js.toEmailList), ['bob@example.net']);
 });
 
-test('a mail of the same weekday last week has a date', () => {
-    const page = load('#Inbox0');
-    const day = 24 * 60 * 60;
-    // In the middle of a month, so that the weeks before are in the same one.
-    const now = Date.UTC(2026, 5, 16, 12) / 1000;
-    page.js.Date = class extends Date {
-        constructor(...args) { super(...(args.length ? args : [now * 1000])); }
-    };
-    const texts = [0, 7, 14].map(days => {
-        page.js.localDate('date' + days, now - days * day);
-        return page.text('#date' + days);
-    });
-    assert.match(texts[0], /:/);
-    assert.doesNotMatch(texts[1], /:/);
-    assert.doesNotMatch(texts[2], /:/);
-});
-
 test('an unknown address opens the inbox', () => {
     const page = load('#123');
     page.js.onHashChanged();
     assert.strictEqual(page.location.hash, 'Inbox');
 });
 
-test('a mail that leaves the selection is unchecked', () => {
-    const page = open('Inbox', 0, 2, ['a1', 'a2']);
+test('a mail that leaves the selection is unchecked', async () => {
+    const page = await open('Inbox', 0, 2, ['a1', 'a2']);
     page.js.addToSelectionList('a1');
     assert.ok(page.checked('a1'));
     page.js.removeFromSelectionList('a1');

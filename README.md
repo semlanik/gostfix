@@ -18,7 +18,20 @@ gostfix only works on Linux-like operating systems
 - go 1.26 or higher
 - mongo 3.6 or higher
 - protobuf 3.6.1 or higher
-- nginx 1.18.0 or higher with websockets support
+- nginx 1.18.0 or higher with HTTP/2 and gRPC, if you use it
+
+# Generated code
+
+The Go code of the `.proto` files isn't in git. The Docker image generates it on its own, for work on the source run this once, and again after
+changes. It needs `protoc`, the plugins have the versions from `go.mod`:
+
+```
+export GOBIN=$PWD/bin PATH=$PWD/bin:$PATH
+go install tool
+protoc --go_out=. -Icommon common/gostfix.proto
+protoc --go_out=. -Iservice service/service.proto
+protoc --go_out=. --go_opt=module=gostfix --go-grpc_out=. --go-grpc_opt=module=gostfix -Iapi api/gostfix/v1/api.proto
+```
 
 # Installation and setup
 
@@ -297,10 +310,11 @@ The settings offer it after the next start of gostfix. In a container the image 
 Only needed if gostfix runs without `tls_cert`.
 
 ```
-    listen 443 ssl;
+    listen 443 ssl http2;
     server_name mail.example.com;
+    client_max_body_size 40m;
 
-    # Add proxy micro-web services
+    # The pages
     location / {
         proxy_pass http://localhost:65200;
         # gostfix refuses forms that seem to come from another website
@@ -309,17 +323,25 @@ Only needed if gostfix runs without `tls_cert`.
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # Add web sockets proxy
-    location ~ ^/m/[\d]+/notifierSubscribe$ {
-        proxy_pass http://localhost:65200;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "Upgrade";
-        proxy_set_header Host $host;
+    # The API, with grpcs:// if gostfix has tls_cert
+    location /gostfix.v1. {
+        grpc_pass grpc://localhost:65200;
+        grpc_set_header Host $host;
+        grpc_set_header X-Forwarded-Proto $scheme;
+        # Live updates are open as long as the page
+        grpc_read_timeout 5m;
     }
-
 
     # SSL configuration
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/privkey.pem;
 ```
+
+Older configurations, with a block for `notifierSubscribe`, still work for the browser. Without `client_max_body_size` nginx refuses mails
+with more than 1 MiB. Other programs need the block for the API.
+
+# API
+
+The web interface talks to gostfix with gRPC-Web, other programs can use the same methods with plain gRPC on the same port. They are
+described in [api.proto](api/gostfix/v1/api.proto). A program needs the session cookie of a browser for now, there is no sign-in for
+programs yet.

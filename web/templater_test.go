@@ -25,12 +25,7 @@
 
 package web
 
-import (
-	"strings"
-	"testing"
-
-	"gostfix/common"
-)
+import "testing"
 
 func TestSenderName(t *testing.T) {
 	for from, want := range map[string]string{
@@ -45,26 +40,5 @@ func TestSenderName(t *testing.T) {
 		if got := senderName(from); got != want {
 			t.Errorf("%q: %q, want %q", from, got, want)
 		}
-	}
-	for name, want := range map[string]string{"alice": "A", "яна": "Я", "": ""} {
-		if got := initial(name); got != want {
-			t.Errorf("%q: %q, want %q", name, got, want)
-		}
-	}
-}
-
-// The list shows only the name, the address has to stay visible somewhere.
-func TestMailListPage(t *testing.T) {
-	templater, err := NewTemplater("templates", ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if page := templater.ExecuteMailList([]*common.MailMetadata{}); !strings.Contains(page, "Folder is empty") {
-		t.Errorf("empty folder:\n%s", page)
-	}
-	page := templater.ExecuteMailList([]*common.MailMetadata{{Id: "a1", Mail: &common.Mail{
-		Header: &common.MailHeader{From: "<b>Bob</b> <bob@example.net>"}, Body: &common.MailBody{}}}})
-	if strings.Contains(page, "Folder is empty") || strings.Contains(page, "<b>") || !strings.Contains(page, "bob@example.net") || !strings.Contains(page, "(no subject)") {
-		t.Errorf("one mail:\n%s", page)
 	}
 }

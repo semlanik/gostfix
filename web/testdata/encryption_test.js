@@ -1,9 +1,17 @@
-// Tests of ../js/encryption.js with a small fake of jQuery: node --test encryption_test.js
+// Tests of ../js/encryption.js with small fakes of jQuery and api.js: node --test encryption_test.js
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+
+// settle waits until all promises have run.
+const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+};
+const failure = (code, reason) => ({code: code, reason: reason || '', text: 'text'});
 
 function element() {
     const self = {
@@ -26,13 +34,23 @@ function element() {
 function load() {
     const elements = {}, requests = [], timers = [];
     const $ = selector => selector.startsWith('#') ? elements[selector] = elements[selector] || element() : element();
-    $.ajax = request => { requests.push(request); };
-    const context = vm.createContext({$: $, setTimeout: callback => timers.push(callback), clearTimeout: () => {}});
+    const api = {background: {background: true}, failure: error => error, settings: {}};
+    for (const name of ['getEncryption', 'setEncryption', 'createRecoveryKey', 'unlockKeys']) {
+        api.settings[name] = (request, options) => new Promise((resolve, reject) => {
+            requests.push({name: name, request: {...request}, options: options, resolve: resolve, reject: reject});
+        });
+    }
+    const context = vm.createContext({$: $, api: api, setTimeout: callback => timers.push(callback), clearTimeout: () => {}});
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/encryption.js'), 'utf8'), context);
     context.initEncryption();
     const page = {
         $: $, requests: requests, timers: timers,
-        answer: state => requests.at(-1).success(Object.assign({allowed: true, locked: false}, state)),
+        succeed: async (request, answer) => { request.resolve(answer); await settle(); },
+        fail: async (request, error) => { request.reject(error); await settle(); },
+        answer: async state => {
+            assert.strictEqual(requests.at(-1).name, 'getEncryption');
+            await page.succeed(requests.at(-1), Object.assign({allowed: true, locked: false}, state));
+        },
         rows: () => $('#encryptionMailboxes').children.map(row => row.children.map(child => child.content)),
         press: name => {
             const all = $('#encryptionMailboxes').children.flatMap(row => row.children);
@@ -44,9 +62,9 @@ function load() {
     return page;
 }
 
-const mailbox = fields => Object.assign({email: 'a@example.com', state: 'off', total: 340, remaining: 0, failed: 0, waiting: false}, fields);
+const mailbox = fields => Object.assign({mailbox: 'a@example.com', state: 'off', total: 340, remaining: 0, failed: 0, waiting: false}, fields);
 
-test('states and buttons', () => {
+test('states and buttons', async () => {
     for (const [fields, state, want] of [
         [{}, {}, ['Off', 'Turn on']],
         [{state: 'on'}, {}, ['On', 'Turn off']],
@@ -60,7 +78,7 @@ test('states and buttons', () => {
         [{state: 'on'}, {locked: true}, ['On', 'Turn off']],
     ]) {
         const page = load();
-        page.answer(Object.assign({mailboxes: [mailbox(fields)]}, state));
+        await page.answer(Object.assign({mailboxes: [mailbox(fields)]}, state));
         assert.deepStrictEqual(page.rows(), [['a@example.com', ...want]]);
         const running = /^(En|De)crypting/.test(want[0]);
         assert.strictEqual(page.timers.length, running ? 1 : 0, want[0]);
@@ -71,19 +89,21 @@ test('states and buttons', () => {
     }
 });
 
-test('it asks again while something is converted', () => {
+test('it asks again while something is converted', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox({state: 'sealing', remaining: 1})]});
+    await page.answer({mailboxes: [mailbox({state: 'sealing', remaining: 1})]});
+    assert.strictEqual(page.requests[0].options, undefined);
     page.timers[0]();
     assert.strictEqual(page.requests.length, 2);
-    page.answer({mailboxes: [mailbox({state: 'on'})]});
+    assert.strictEqual(page.requests[1].options.background, true, 'nobody asked for it');
+    await page.answer({mailboxes: [mailbox({state: 'on'})]});
     assert.strictEqual(page.timers.length, 1);
     assert.strictEqual(page.rows()[0][1], 'On');
 });
 
-test('turning on explains, asks and shows the recovery key once', () => {
+test('turning on explains, asks and shows the recovery key once', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox()]});
+    await page.answer({mailboxes: [mailbox()]});
     page.press('Turn on');
     assert.ok(page.$('#encryptionDialog').open);
     assert.ok(page.$('#encryptionCancel').focused);
@@ -98,9 +118,9 @@ test('turning on explains, asks and shows the recovery key once', () => {
     page.submit();
     assert.strictEqual(page.requests.length, 2, 'sent twice');
     const request = page.requests[1];
-    assert.strictEqual(request.type, 'POST');
-    assert.deepStrictEqual(Object.assign({}, request.data), {action: 'on', mailbox: 'a@example.com', password: 'secret', recoveryKey: ''});
-    request.success({recoveryKey: 'ABCD-EFGH'});
+    assert.strictEqual(request.name, 'setEncryption');
+    assert.deepStrictEqual(request.request, {password: 'secret', mailbox: 'a@example.com', on: true});
+    await page.succeed(request, {recoveryKey: 'ABCD-EFGH'});
     assert.ok(!page.$('#encryptionDialog').open);
     assert.strictEqual(page.$('#encryptionPassword').value, '');
     assert.ok(page.$('#recoveryDialog').open);
@@ -117,9 +137,9 @@ test('turning on explains, asks and shows the recovery key once', () => {
     assert.strictEqual(page.requests.length, 3, 'the state is loaded again');
 });
 
-test('cancel changes nothing', () => {
+test('cancel changes nothing', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox({state: 'on'})]});
+    await page.answer({mailboxes: [mailbox({state: 'on'})]});
     page.press('Turn off');
     assert.match(page.popup(), /readable for everybody who gets the database/);
     assert.doesNotMatch(page.popup(), /locked/);
@@ -128,81 +148,108 @@ test('cancel changes nothing', () => {
     assert.strictEqual(page.requests.length, 1);
 });
 
-test('turning off with locked keys warns', () => {
+test('turning off with locked keys warns', async () => {
     const page = load();
-    page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
+    await page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
     page.press('Turn off');
     assert.match(page.popup(), /stay unreadable until you enter your recovery key/);
 });
 
-test('errors stay in the popup', () => {
+test('errors stay in the popup', async () => {
     const page = load();
-    page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
+    await page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
     page.$('#encryptionUnlock').handlers.click();
     assert.ok(page.$('#encryptionRecoveryKeyField').shown);
     page.$('#encryptionRecoveryKey').value = 'x';
-    for (const [status, message] of [[400, /recovery key is wrong/], [401, /password is wrong/], [403, /administrator/], [409, /Reload/], [500, /try again/], [0, /doesn't answer/]]) {
+    page.$('#encryptionPassword').value = 'secret';
+    for (const [error, message] of [
+        [failure('INVALID_ARGUMENT', 'WRONG_RECOVERY_KEY'), /recovery key is wrong/],
+        [failure('PERMISSION_DENIED', 'WRONG_PASSWORD'), /password is wrong/],
+        [failure('PERMISSION_DENIED', 'ENCRYPTION_FORBIDDEN'), /administrator/],
+        [failure('FAILED_PRECONDITION', 'KEYS_LOCKED'), /Reload/],
+        [failure('FAILED_PRECONDITION', 'ACCOUNT_CHANGED'), /Reload/],
+        [failure('INTERNAL'), /try again/],
+        [failure('UNAVAILABLE'), /doesn't answer/],
+    ]) {
         page.submit();
-        assert.strictEqual(page.requests.at(-1).data.action, 'unlock');
-        page.requests.at(-1).error({status: status});
+        assert.strictEqual(page.requests.at(-1).name, 'unlockKeys');
+        assert.deepStrictEqual(page.requests.at(-1).request, {password: 'secret', recoveryKey: 'x'});
+        await page.fail(page.requests.at(-1), error);
         assert.ok(page.$('#encryptionDialog').open);
         assert.match(page.$('#encryptionError').content, message);
     }
 });
 
-test('trying again keeps the direction', () => {
-    for (const [state, action] of [['sealing', 'on'], ['opening', 'off']]) {
+test('trying again keeps the direction', async () => {
+    for (const [state, on] of [['sealing', true], ['opening', false]]) {
         const page = load();
-        page.answer({mailboxes: [mailbox({state: state, remaining: 1, failed: 1})]});
+        await page.answer({mailboxes: [mailbox({state: state, remaining: 1, failed: 1})]});
         page.press('Try again');
         page.submit();
-        assert.strictEqual(page.requests.at(-1).data.action, action);
+        assert.strictEqual(page.requests.at(-1).name, 'setEncryption');
+        assert.strictEqual(page.requests.at(-1).request.on, on);
         assert.ok(!page.$('#encryptionRecoveryKeyField').shown);
     }
 });
 
-test('a new recovery key', () => {
+test('a new recovery key', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox({state: 'on'})]});
+    await page.answer({mailboxes: [mailbox({state: 'on'})]});
     page.$('#encryptionRecovery').handlers.click();
     assert.match(page.popup(), /old recovery key/);
+    page.$('#encryptionPassword').value = 'secret';
     page.submit();
-    assert.strictEqual(page.requests.at(-1).data.action, 'recovery');
+    assert.strictEqual(page.requests.at(-1).name, 'createRecoveryKey');
+    assert.deepStrictEqual(page.requests.at(-1).request, {password: 'secret'});
+    await page.succeed(page.requests.at(-1), {recoveryKey: 'ABCD-EFGH'});
+    assert.strictEqual(page.$('#recoveryKey').content, 'ABCD-EFGH');
 });
 
-test('the state can not be read', () => {
+test('the state can not be read', async () => {
     const page = load();
-    page.requests[0].error({status: 500});
+    await page.fail(page.requests[0], failure('INTERNAL'));
     assert.match(page.$('#encryptionNote').content, /Reload the page/);
     assert.strictEqual(page.timers.length, 0);
 });
 
-test('a second mailbox has no recovery key of its own', () => {
+test('a second mailbox has no recovery key of its own', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox()]});
+    await page.answer({mailboxes: [mailbox()]});
     page.press('Turn on');
     page.submit();
-    page.requests.at(-1).error({status: 400});
+    await page.fail(page.requests.at(-1), failure('INVALID_ARGUMENT'));
     assert.match(page.$('#encryptionError').content, /can't be changed/);
     page.submit();
-    page.requests.at(-1).success({recoveryKey: ''});
+    await page.succeed(page.requests.at(-1), {recoveryKey: ''});
     assert.ok(!page.$('#recoveryDialog').open);
     assert.ok(!page.$('#encryptionDialog').open);
 });
 
-test('Escape forgets the password', () => {
+// Unlocking has no recovery key in its answer.
+test('unlocking', async () => {
     const page = load();
-    page.answer({mailboxes: [mailbox()]});
+    await page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
+    page.$('#encryptionUnlock').handlers.click();
+    page.submit();
+    await page.succeed(page.requests.at(-1), {});
+    assert.ok(!page.$('#encryptionDialog').open);
+    assert.ok(!page.$('#recoveryDialog').open);
+    assert.strictEqual(page.requests.at(-1).name, 'getEncryption');
+});
+
+test('Escape forgets the password', async () => {
+    const page = load();
+    await page.answer({mailboxes: [mailbox()]});
     page.press('Turn on');
     page.$('#encryptionPassword').value = 'secret';
     page.$('#encryptionDialog').close();
     assert.strictEqual(page.$('#encryptionPassword').value, '');
 });
 
-test('a late answer leaves the next popup alone', () => {
-    for (const answer of [r => r.success({recoveryKey: 'ABCD'}), r => r.error({status: 500})]) {
+test('a late answer leaves the next popup alone', async () => {
+    for (const answer of [r => r.resolve({recoveryKey: 'ABCD'}), r => r.reject(failure('INTERNAL'))]) {
         const page = load();
-        page.answer({mailboxes: [mailbox({state: 'on'})]});
+        await page.answer({mailboxes: [mailbox({state: 'on'})]});
         page.press('Turn off');
         page.submit();
         const late = page.requests.at(-1);
@@ -210,6 +257,7 @@ test('a late answer leaves the next popup alone', () => {
         page.$('#encryptionRecovery').handlers.click();
         page.$('#encryptionPassword').value = 'next';
         answer(late);
+        await settle();
         assert.ok(page.$('#encryptionDialog').open);
         assert.strictEqual(page.$('#encryptionPassword').value, 'next');
         assert.strictEqual(page.$('#encryptionError').content, '');

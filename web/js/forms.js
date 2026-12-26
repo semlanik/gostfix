@@ -71,26 +71,19 @@ function validateEmail(name, form) {
     var element = $(name);
     var fieldDiv = element.parent();
     fieldDiv.addClass('bad');
-    if (emailRegex.test(element.val())) {
-        clearTimeout(emailInputTimer);
-        emailInputTimer = setTimeout(function(){
-                $.ajax({
-                url: '/checkEmail',
-                data: {
-                    user: element.val()
-                },
-                success: function(result) {
-                    fieldDiv.removeClass('bad');
-                    validateForm(form);
-                },
-                error: function(jqXHR, textStatus, errorThrown) {
-                    fieldDiv.addClass('bad');
-                    validateForm(form);
-                }
-            });
-        }, 200);
+    clearTimeout(emailInputTimer);
+    validateForm(form);
+    if (!emailRegex.test(element.val())) {
         return;
-    } else {
-        validateForm(form);
     }
+    emailInputTimer = setTimeout(function() {
+        const value = element.val();
+        // The field stays bad until the server says that this name is free.
+        api.registration.checkName({name: value}).then(function(answer) {
+            if (answer.available && element.val() == value) {
+                fieldDiv.removeClass('bad');
+                validateForm(form);
+            }
+        }, function() {});
+    }, 200);
 }

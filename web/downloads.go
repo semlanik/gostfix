@@ -40,7 +40,8 @@ const (
 )
 
 type downloadLimit struct {
-	all chan struct{}
+	all  chan struct{}
+	wait time.Duration // for a slot
 
 	mu    sync.Mutex
 	users map[string]*userDownloads
@@ -52,7 +53,7 @@ type userDownloads struct {
 }
 
 func newDownloadLimit() *downloadLimit {
-	return &downloadLimit{all: make(chan struct{}, downloadsAtOnce), users: make(map[string]*userDownloads)}
+	return &downloadLimit{all: make(chan struct{}, downloadsAtOnce), wait: downloadWait, users: make(map[string]*userDownloads)}
 }
 
 // acquire waits until ctx ends for a slot. release has to be called if ok.

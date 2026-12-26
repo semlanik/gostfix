@@ -6,22 +6,16 @@ var encryptionAction = null; // what the open popup asks for
 
 const encryptionInterval = 2000;
 
-function loadEncryption() {
+function loadEncryption(options) {
     clearTimeout(encryptionTimer);
-    $.ajax({
-        url: '/settings/encryption',
-        type: 'GET',
-        dataType: 'json',
-        success: function(result) {
-            encryptionState = result;
-            showEncryption();
-            if (result.mailboxes.some(isConverting)) {
-                encryptionTimer = setTimeout(loadEncryption, encryptionInterval);
-            }
-        },
-        error: function() {
-            $('#encryptionNote').text('Unable to read the state of the encryption. Reload the page to try again.');
+    api.settings.getEncryption({}, options).then(function(answer) {
+        encryptionState = answer;
+        showEncryption();
+        if (answer.mailboxes.some(isConverting)) {
+            encryptionTimer = setTimeout(function() { loadEncryption(api.background); }, encryptionInterval);
         }
+    }, function() {
+        $('#encryptionNote').text('Unable to read the state of the encryption. Reload the page to try again.');
     });
 }
 
@@ -72,7 +66,7 @@ function showEncryption() {
     var hasKeys = false;
     encryptionState.mailboxes.forEach(function(mailbox) {
         var row = $('<div class="encryptionRow"></div>');
-        row.append($('<div class="encryptionMailbox cut"></div>').text(mailbox.email).prop('title', mailbox.email));
+        row.append($('<div class="encryptionMailbox cut"></div>').text(mailbox.mailbox).prop('title', mailbox.mailbox));
         row.append($('<div class="encryptionStatus"></div>').text(encryptionText(mailbox)));
         hasKeys = hasKeys || mailbox.state != 'off';
         if (mailbox.failed) {
@@ -96,7 +90,7 @@ function encryptionQuestion(action, mailbox) {
     switch (action) {
     case 'on':
         return {
-            title: 'Encrypt ' + mailbox.email + '?',
+            title: 'Encrypt ' + mailbox.mailbox + '?',
             button: 'Turn on',
             text: [
                 'The texts and attachments of ' + mails + ' and of all new ones will be encrypted. They can only be read with your password.',
@@ -114,12 +108,12 @@ function encryptionQuestion(action, mailbox) {
         if (encryptionState.locked) {
             text.push('Your keys are locked: the mails that are encrypted now stay unreadable until you enter your recovery key.');
         }
-        return {title: 'Turn off the encryption of ' + mailbox.email + '?', button: 'Turn off', text: text};
+        return {title: 'Turn off the encryption of ' + mailbox.mailbox + '?', button: 'Turn off', text: text};
     }
     case 'retryOn':
-        return {title: 'Try again', button: 'Try again', text: ['The mails of ' + mailbox.email + ' that are left will be encrypted.']};
+        return {title: 'Try again', button: 'Try again', text: ['The mails of ' + mailbox.mailbox + ' that are left will be encrypted.']};
     case 'retryOff':
-        return {title: 'Try again', button: 'Try again', text: ['The mails of ' + mailbox.email + ' that are left will be decrypted.']};
+        return {title: 'Try again', button: 'Try again', text: ['The mails of ' + mailbox.mailbox + ' that are left will be decrypted.']};
     case 'recovery':
         return {title: 'Make a new recovery key?', button: 'New recovery key', text: ['Your old recovery key won\'t work anymore.']};
     case 'unlock':
@@ -165,48 +159,50 @@ function confirmEncryption() {
     current.running = true;
     $('#encryptionConfirm').prop('disabled', true);
     $('#encryptionError').text('');
-    $.ajax({
-        url: '/settings/encryption',
-        type: 'POST',
-        dataType: 'json',
-        data: {
-            action: {retryOn: 'on', retryOff: 'off'}[current.action] || current.action,
-            mailbox: current.mailbox ? current.mailbox.email : '',
-            password: $('#encryptionPassword').val(),
-            recoveryKey: $('#encryptionRecoveryKey').val()
-        },
-        success: function(result) {
-            // Another popup may be open meanwhile.
-            if (encryptionAction === current) {
-                closeEncryptionDialog();
-            }
-            if (result.recoveryKey) {
-                showRecoveryKey(result.recoveryKey);
-            }
-            loadEncryption();
-        },
-        error: function(jqXHR) {
-            current.running = false;
-            if (encryptionAction !== current) {
-                return;
-            }
-            $('#encryptionConfirm').prop('disabled', false);
-            $('#encryptionError').text(encryptionError(jqXHR.status, current.action));
+    const password = $('#encryptionPassword').val();
+    encryptionRequest(current, password, $('#encryptionRecoveryKey').val()).then(function(answer) {
+        // Another popup may be open meanwhile.
+        if (encryptionAction === current) {
+            closeEncryptionDialog();
         }
+        if (answer.recoveryKey) {
+            showRecoveryKey(answer.recoveryKey);
+        }
+        loadEncryption();
+    }, function(error) {
+        current.running = false;
+        if (encryptionAction !== current) {
+            return;
+        }
+        $('#encryptionConfirm').prop('disabled', false);
+        $('#encryptionError').text(encryptionError(api.failure(error), current.action));
     });
 }
 
-function encryptionError(status, action) {
-    switch (status) {
-    case 400:
-        return action == 'unlock' ? 'The recovery key is wrong.' : 'This mailbox can\'t be changed. Reload the page.';
-    case 401:
+function encryptionRequest(current, password, recoveryKey) {
+    switch (current.action) {
+    case 'recovery':
+        return api.settings.createRecoveryKey({password: password});
+    case 'unlock':
+        return api.settings.unlockKeys({password: password, recoveryKey: recoveryKey});
+    }
+    const on = current.action == 'on' || current.action == 'retryOn';
+    return api.settings.setEncryption({password: password, mailbox: current.mailbox.mailbox, on: on});
+}
+
+function encryptionError(failure, action) {
+    switch (failure.reason) {
+    case 'WRONG_PASSWORD':
         return 'The password is wrong, or you aren\'t signed in anymore.';
-    case 403:
+    case 'ENCRYPTION_FORBIDDEN':
         return 'The administrator of this server doesn\'t allow it.';
-    case 409:
+    }
+    switch (failure.code) {
+    case 'INVALID_ARGUMENT':
+        return action == 'unlock' ? 'The recovery key is wrong.' : 'This mailbox can\'t be changed. Reload the page.';
+    case 'FAILED_PRECONDITION':
         return 'Your keys are locked or your account was changed meanwhile. Reload the page.';
-    case 0:
+    case 'UNAVAILABLE':
         return 'The server doesn\'t answer. Reload the page to see the current state.';
     }
     return 'The server couldn\'t do it. Nothing was lost, try again.';

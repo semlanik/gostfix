@@ -15,20 +15,18 @@ function lastMailbox() {
     return sessionStorage.getItem('mailbox') || '0';
 }
 
+// loadStatusLine gives the account, or null after it has shown an error.
 function loadStatusLine(mailbox) {
     if (mailbox === null) {
-        return
+        return Promise.resolve(null);
     }
 
-    $.ajax({
-        url: '/m/' + mailbox + '/statusLine',
-        type: 'POST',
-        success: function(result) {
-            $('#statusLine').html(result);
-        },
-        error: function(jqXHR, textStatus, errorThrown) {
-            showToast(Severity.Critical, 'Unable to load status line: ' + errorThrown + ' ' + textStatus);
-        }
+    return api.mail.getAccount({}).then(function(account) {
+        $('#statusLine').empty().append(drawAccount(account, account.mailboxes[mailbox] === undefined ? 0 : mailbox));
+        return account;
+    }, function(error) {
+        showToast(Severity.Critical, 'Unable to load status line: ' + api.failure(error).text);
+        return null;
     });
 }
 

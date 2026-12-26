@@ -7,9 +7,7 @@ import (
 	"mime"
 	"mime/quotedprintable"
 	"net"
-	"net/http"
 	"net/mail"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,41 +93,6 @@ func TestParseRecipients(t *testing.T) {
 		if got, err := parseRecipients(list); err == nil {
 			t.Errorf("%q: %q", list, got)
 		}
-	}
-}
-
-func TestHandleNewMail(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, false)
-	var to []string
-	var raw string
-	srv.mailSender = func(_, user, token, from string, recipients []string, message string) error {
-		if user != alice || token != "tok-"+alice || from != alice {
-			t.Errorf("sent as %q %q %q", user, token, from)
-		}
-		to, raw = recipients, message
-		return nil
-	}
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	send := func(form url.Values) int {
-		return request(srv, http.MethodPost, "/m/0/sendNewMail", form, cookies).Code
-	}
-	if code := send(url.Values{"to": {"bob@example.net"}, "cc": {"carol@example.net,bob@example.net"}, "bcc": {"dave@example.net"},
-		"subject": {"s"}, "body": {"A & B"}}); code != http.StatusOK {
-		t.Fatal(code)
-	}
-	if !slices.Equal(to, []string{"bob@example.net", "carol@example.net", "dave@example.net"}) || strings.Contains(raw, "dave") {
-		t.Errorf("sent to %q\n%s", to, raw)
-	}
-	if h := st.savedMails[0]; h.Header.Bcc != "dave@example.net" || h.Body.PlainText != "A &amp; B" {
-		t.Errorf("stored: %+v %+v", h.Header, h.Body)
-	}
-	for _, form := range []url.Values{{}, {"to": {"bob@example.net,wrong"}}, {"to": {"bob@example.net"}, "bcc": {"wrong"}}} {
-		if to = nil; send(form) != http.StatusBadRequest || to != nil {
-			t.Errorf("%v was sent to %q", form, to)
-		}
-	}
-	if len(st.savedMails) != 1 {
-		t.Errorf("%d mails are stored", len(st.savedMails))
 	}
 }
 

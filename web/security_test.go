@@ -1,19 +1,16 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
-
-	"gostfix/common"
-	"gostfix/mailcrypt"
 )
 
 func newRequest(method, path string, form url.Values, cookies []*http.Cookie) *http.Request {
@@ -80,55 +77,44 @@ func TestSessionCookieIsEncrypted(t *testing.T) {
 	}
 }
 
-func TestOtherWebsitesAreRefused(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, false)
-	srv.mailSender = func(string, string, string, string, []string, string) error { return nil }
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	form := url.Values{"to": {"bob@example.net"}, "subject": {"s"}, "body": {"b"}}
-	for name, tt := range map[string]struct {
-		header map[string]string
-		want   int
-	}{
-		"own page":        {map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
-		"no browser":      {nil, http.StatusOK},
-		"another website": {map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
-		"old browser":     {map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
-	} {
-		req := newRequest(http.MethodPost, "/m/0/sendNewMail", form, cookies)
-		for key, value := range tt.header {
-			req.Header.Set(key, value)
-		}
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		if rec.Code != tt.want {
-			t.Errorf("%s: %d, want %d", name, rec.Code, tt.want)
-		}
-	}
-	if len(st.savedMails) != 2 {
-		t.Errorf("%d mails were sent", len(st.savedMails))
-	}
-}
-
 func TestMethods(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, true)
+	srv, _, _, _, _ := newTestServer(t, true)
 	cookies := loginCookies(t, srv, alice, fakePassword)
-	for _, tt := range []struct{ method, path string }{
-		{http.MethodGet, "/m/0/sendNewMail?to=bob@example.net"},
-		{http.MethodPut, "/mail/m1"},
-		{http.MethodPost, "/mail/m1"},
-		{http.MethodPost, "/settings"},
-		{http.MethodDelete, "/settings"},
-		{http.MethodPut, "/settings/encryption"},
+	for path, methods := range map[string][]string{
+		"/m/0":      {http.MethodPost, http.MethodPut},
+		"/settings": {http.MethodPost, http.MethodPatch, http.MethodDelete},
 	} {
-		if rec := request(srv, tt.method, tt.path, nil, cookies); rec.Code != http.StatusMethodNotAllowed {
-			t.Errorf("%s %s: %d", tt.method, tt.path, rec.Code)
+		for _, method := range methods {
+			if rec := request(srv, method, path, nil, cookies); rec.Code != http.StatusMethodNotAllowed {
+				t.Errorf("%s %s: %d", method, path, rec.Code)
+			}
 		}
 	}
 	if rec := request(srv, http.MethodPut, "/register", nil, nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("PUT /register: %d", rec.Code)
 	}
-	if len(st.savedMails) != 0 {
-		t.Error("a mail was sent")
+}
+
+// Scripts of an old page may still ask for them, other programs too.
+func TestOldAddressesAreGone(t *testing.T) {
+	srv, st, _, _, _ := newTestServer(t, true)
+	sent := sender(srv, nil)
+	cookies := loginCookies(t, srv, alice, fakePassword)
+	form := url.Values{"to": {"bob@example.net"}, "read": {"true"}, "user": {"carol"}, "oldPassword": {fakePassword}, "password": {fakePassword}, "fullName": {"Eve"}, "action": {"on"}}
+	for _, old := range []struct{ method, path string }{
+		{http.MethodPost, "/m/0/folders"}, {http.MethodPost, "/m/0/folderStat"}, {http.MethodPost, "/m/0/statusLine"},
+		{http.MethodPost, "/m/0/mailList"}, {http.MethodPost, "/m/0/sendNewMail"}, {http.MethodGet, "/m/0/notifierSubscribe"},
+		{http.MethodGet, "/mail/m1"}, {http.MethodPatch, "/mail/m1"}, {http.MethodDelete, "/mail/m1"}, {http.MethodGet, "/attachment/att1"},
+		{http.MethodGet, "/settings/encryption"}, {http.MethodPost, "/settings/encryption"}, {http.MethodPatch, "/settings"},
+		{http.MethodPost, "/checkEmail"}, {http.MethodPost, "/s"}, {http.MethodGet, "/other"},
+	} {
+		rec := request(srv, old.method, old.path, form, cookies)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s: %d", old.method, old.path, rec.Code)
+		}
+	}
+	if len(*sent)+len(st.calls)+len(st.readMarks)+len(st.deletedIDs) != 0 || st.updatedMap != nil || st.frame != nil || st.users[alice].FullName != "Alice Smith" {
+		t.Error("one of them still does something")
 	}
 }
 
@@ -137,30 +123,11 @@ func TestRequestLimits(t *testing.T) {
 	if h := srv.httpServer; h.ReadHeaderTimeout <= 0 || h.ReadTimeout <= 0 || h.IdleTimeout <= 0 || h.MaxHeaderBytes <= 0 {
 		t.Errorf("%+v", h)
 	}
-	sent := 0
-	srv.mailSender = func(string, string, string, string, []string, string) error { sent++; return nil }
-	cookies := loginCookies(t, srv, alice, fakePassword)
 	big := strings.Repeat("x", maxBody)
-	for _, tt := range []struct {
-		method, path, field string
-		want                int
-	}{
-		{http.MethodPost, "/login", "user", http.StatusRequestEntityTooLarge},
-		{http.MethodPost, "/register", "user", http.StatusRequestEntityTooLarge},
-		{http.MethodPost, "/checkEmail", "user", http.StatusRequestEntityTooLarge},
-		{http.MethodPatch, "/settings", "fullName", http.StatusRequestEntityTooLarge},
-		{http.MethodPost, "/settings/encryption", "action", http.StatusRequestEntityTooLarge},
-		{http.MethodPatch, "/mail/m1", "read", http.StatusRequestEntityTooLarge},
-		{http.MethodPost, "/m/0/mailList", "folder", http.StatusRequestEntityTooLarge},
-		{http.MethodPost, "/m/0/sendNewMail", "body", http.StatusOK}, // a long mail
-	} {
-		if rec := request(srv, tt.method, tt.path, url.Values{tt.field: {big}, "to": {"bob@example.net"}}, cookies); rec.Code != tt.want {
-			t.Errorf("%s: %d, want %d", tt.path, rec.Code, tt.want)
+	for _, path := range []string{"/login", "/register"} {
+		if rec := request(srv, http.MethodPost, path, url.Values{"user": {big}}, nil); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: %d", path, rec.Code)
 		}
-	}
-	form := url.Values{"to": {"bob@example.net"}, "body": {strings.Repeat("x", maxMailBody)}}
-	if rec := request(srv, http.MethodPost, "/m/0/sendNewMail", form, cookies); rec.Code != http.StatusRequestEntityTooLarge || sent != 1 {
-		t.Errorf("a huge mail: %d, %d sent", rec.Code, sent)
 	}
 	if rec := request(srv, http.MethodPost, "/login", nil, nil); rec.Code != http.StatusOK {
 		t.Errorf("an empty form: %d", rec.Code)
@@ -177,8 +144,7 @@ func TestSecurityHeaders(t *testing.T) {
 	srv, _, _, _, _ := newTestServer(t, false)
 	cookies := loginCookies(t, srv, alice, fakePassword)
 	for path, cache := range map[string]string{
-		"/m/0": "no-store", "/m/0/mailList": "no-store", "/m/0/folders": "no-store",
-		"/attachment/att1": "no-store", "/mail/m1": "no-store", "/js/index.js": "no-cache",
+		"/m/0": "no-store", "/settings": "no-store", "/js/index.js": "no-cache",
 	} {
 		rec := request(srv, http.MethodGet, path, nil, cookies)
 		h := rec.Header()
@@ -190,18 +156,24 @@ func TestSecurityHeaders(t *testing.T) {
 			t.Errorf("%s: %v", path, h)
 		}
 	}
+	for _, code := range []int{http.StatusOK, http.StatusMethodNotAllowed} { // an answer and an error of the API
+		r := webRequest("/gostfix.v1.MailService/GetAccount", bytes.NewReader(make([]byte, 5)), cookies)
+		if code != http.StatusOK {
+			r.Method = http.MethodGet
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		if h := rec.Header(); rec.Code != code || h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("API: %d, %v", rec.Code, h)
+		}
+	}
+	if strings.Contains(contentPolicy, "ws:") {
+		t.Error("the pages may open WebSockets")
+	}
 	for _, path := range []string{"/js/", "/js", "/css/", "/assets/", "/assets"} {
 		if rec := request(srv, http.MethodGet, path, nil, cookies); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d\n%.200s", path, rec.Code, rec.Body)
 		}
-	}
-}
-
-func TestAttachmentIsNoPage(t *testing.T) {
-	srv, _, _, _, _ := newTestServer(t, false)
-	rec := request(srv, http.MethodGet, "/attachment/att1", nil, loginCookies(t, srv, alice, fakePassword))
-	if h := rec.Header(); h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Disposition") != "attachment" {
-		t.Errorf("%v", h)
 	}
 }
 
@@ -234,76 +206,6 @@ func TestRegistrationRules(t *testing.T) {
 	page := request(srv, http.MethodGet, "/register", nil, nil).Body.String()
 	if _, field, _ := strings.Cut(page, `id="passwordField"`); !strings.Contains(strings.SplitN(field, ">", 2)[0], `maxlength="72"`) {
 		t.Error("the page doesn't allow passwords of 72 bytes")
-	}
-	for user, want := range map[string]int{"../x": http.StatusNotAcceptable, "a/b": http.StatusNotAcceptable, "nobody": http.StatusOK} {
-		if rec := request(srv, http.MethodPost, "/checkEmail", url.Values{"user": {user}}, nil); rec.Code != want {
-			t.Errorf("checkEmail %s: %d", user, rec.Code)
-		}
-	}
-
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	for password, want := range map[string]int{"short": 400, strings.Repeat("x", 73): 400, "": 200, "new-password": 200} {
-		form := url.Values{"oldPassword": {fakePassword}, "password": {password}, "fullName": {"Alice"}}
-		if rec := request(srv, http.MethodPatch, "/settings", form, cookies); rec.Code != want {
-			t.Errorf("settings with %q: %d", password, rec.Code)
-		}
-	}
-}
-
-func TestCheckEmailNeedsRegistration(t *testing.T) {
-	srv, _, _, _, _ := newTestServer(t, false)
-	for _, user := range []string{"alice", "nobody"} {
-		if rec := request(srv, http.MethodPost, "/checkEmail", url.Values{"user": {user}}, nil); rec.Code != http.StatusNotImplemented {
-			t.Errorf("%s: %d", user, rec.Code)
-		}
-	}
-}
-
-func TestMailCantLeaveItsFrame(t *testing.T) {
-	const script = `<img src=x onerror="alert(1)"><script>alert(2)</script>`
-	srv, st, _, _, _ := newTestServer(t, false)
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	show := func(folder string, body *common.MailBody) string {
-		st.mails["x"] = &common.MailMetadata{Id: "x", Folder: folder, Mail: &common.Mail{Header: &common.MailHeader{Subject: script}, Body: body}}
-		page := request(srv, http.MethodGet, "/mail/x", nil, cookies).Body.String()
-		if strings.Contains(page, "<script") || strings.Contains(page, "onerror=\"") {
-			t.Errorf("the mail is part of the page:\n%s", page)
-		}
-		_, frame, ok := strings.Cut(page, "<iframe ")
-		if !ok || !strings.Contains(frame, `sandbox="allow-popups allow-popups-to-escape-sandbox"`) {
-			t.Errorf("no sandbox:\n%s", page)
-		}
-		_, document, _ := strings.Cut(frame, `srcdoc="`)
-		document, _, _ = strings.Cut(document, `"`)
-		return html.UnescapeString(document)
-	}
-	if got := show(common.Inbox, &common.MailBody{RichText: script}); got != documentStart+script {
-		t.Errorf("rich text: %q", got)
-	}
-	if got := show(common.Inbox, &common.MailBody{PlainText: script + "\n&amp;"}); strings.Contains(got, "<script") || !strings.Contains(got, "&amp;amp;") {
-		t.Errorf("plain text: %q", got)
-	}
-	if got := show(common.Sent, &common.MailBody{PlainText: "A &amp; B &lt;b&gt;"}); !strings.Contains(got, "A &amp; B &lt;b&gt;</div>") {
-		t.Errorf("a sent mail: %q", got)
-	}
-}
-
-func TestPageIsLimited(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, false)
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	for _, tt := range []struct {
-		total uint32
-		page  string
-		want  int32
-	}{
-		{0, "0", 0}, {0, "7", 0}, {50, "1", 0}, {51, "1", 50}, {51, "50000000", 50}, {51, "9223372036854775807", 50},
-		{51, "-1", 0}, {51, "x", 0}, {4294967295, "50000000", 2147483600},
-	} {
-		st.total = &tt.total
-		request(srv, http.MethodPost, "/m/0/mailList", url.Values{"folder": {common.Inbox}, "page": {tt.page}}, cookies)
-		if st.frame.Skip != tt.want {
-			t.Errorf("page %s of %d mails: skip %d, want %d", tt.page, tt.total, st.frame.Skip, tt.want)
-		}
 	}
 }
 
@@ -343,34 +245,6 @@ func TestDownloadLimit(t *testing.T) {
 	}
 }
 
-func TestSealedDownload(t *testing.T) {
-	srv, st, _, _, _ := newTestServer(t, false)
-	st.key, st.sealed["att1"] = new(mailcrypt.AccountKey), true
-	cookies := loginCookies(t, srv, alice, fakePassword)
-	req := newRequest(http.MethodGet, "/attachment/att1", nil, cookies)
-	req.Header.Set("Range", "bytes=0-3")
-	rec := httptest.NewRecorder()
-	if srv.ServeHTTP(rec, req); rec.Code != http.StatusOK || rec.Body.String() != "attachment-data" {
-		t.Errorf("a part: %d %q", rec.Code, rec.Body)
-	}
-	if len(srv.downloads.all) != 0 {
-		t.Error("the slot is kept")
-	}
-
-	for range downloadsPerUser {
-		if _, ok := srv.downloads.acquire(context.Background(), alice); !ok {
-			t.Fatal("no slot")
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, newRequest(http.MethodGet, "/attachment/att1", nil, cookies).WithContext(ctx))
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
-		t.Errorf("too many: %d %v", rec.Code, rec.Header())
-	}
-}
-
 func TestLogoutCookie(t *testing.T) {
 	srv, _, _, _, _ := newTestServer(t, false)
 	req := newRequest(http.MethodPost, "/logout", nil, loginCookies(t, srv, alice, fakePassword))
@@ -380,16 +254,5 @@ func TestLogoutCookie(t *testing.T) {
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
 		t.Errorf("%d, %+v", rec.Code, cookies)
-	}
-}
-
-// Nobody has to sign in for these, so they don't read as much as a mail may have.
-func TestBigRequestNeedsLogin(t *testing.T) {
-	srv, _, _, _, _ := newTestServer(t, true)
-	form := url.Values{"user": {alice}, "password": {strings.Repeat("x", 2*maxBody)}}
-	for _, path := range []string{"/login/sendNewMail", "/register/sendNewMail", "/checkEmail/sendNewMail"} {
-		if rec := request(srv, http.MethodPost, path, form, nil); rec.Code != http.StatusRequestEntityTooLarge {
-			t.Errorf("%s: %d", path, rec.Code)
-		}
 	}
 }

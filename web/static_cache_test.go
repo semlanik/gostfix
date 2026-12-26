@@ -29,7 +29,7 @@ func TestScriptsHaveFingerprints(t *testing.T) {
 		}{}), -1)
 	}
 	before := addresses()
-	if len(before) != 6 {
+	if len(before) != 8 {
 		t.Fatalf("addresses: %q", before)
 	}
 	for _, a := range before {

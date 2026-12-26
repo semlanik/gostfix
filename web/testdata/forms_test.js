@@ -39,3 +39,43 @@ test('every digit makes a password strong', () => {
     }
     assert.ok(!context.passwordRegex.test('password'));
 });
+
+// A name is only good if the server says so, and only for the name that is there now.
+test('a taken name and a late answer', async () => {
+    const requests = [], timers = [];
+    const field = {value: '', classes: new Set()};
+    const button = {disabled: true};
+    const div = {addClass: name => field.classes.add(name), removeClass: name => field.classes.delete(name)};
+    const input = {val: () => field.value, parent: () => div};
+    const form = {find: name => name == '.field' ? {hasClass: value => field.classes.has(value)} : {prop: (property, value) => { button[property] = value; }}};
+    const page = vm.createContext({
+        $: selector => selector == '#form' ? form : input,
+        setTimeout: callback => timers.push(callback),
+        clearTimeout: id => { timers[id - 1] = () => {}; },
+        api: {failure: error => error, registration: {checkName: request => new Promise((resolve, reject) => requests.push({...request, resolve: resolve, reject: reject}))}},
+    });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/forms.js'), 'utf8'), page);
+    const type = value => { field.value = value; page.validateEmail('#user', '#form'); timers.at(-1)(); };
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+
+    type('alice');
+    assert.strictEqual(requests[0].name, 'alice');
+    assert.ok(field.classes.has('bad') && button.disabled, 'nobody has checked it yet');
+    requests[0].resolve({available: false});
+    await settle();
+    assert.ok(field.classes.has('bad') && button.disabled);
+
+    type('carol');
+    type('alice');
+    requests[1].resolve({available: true});
+    await settle();
+    assert.ok(field.classes.has('bad') && button.disabled, 'the answer is for carol');
+    requests[2].reject({code: 'UNAVAILABLE'});
+    await settle();
+    assert.ok(field.classes.has('bad') && button.disabled);
+
+    type('dave');
+    requests[3].resolve({available: true});
+    await settle();
+    assert.ok(!field.classes.has('bad') && !button.disabled);
+});

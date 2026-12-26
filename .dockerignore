@@ -6,3 +6,5 @@ docs
 go
 /gostfix
 **/*.pb.go
+web/api/node_modules
+web/api/gen

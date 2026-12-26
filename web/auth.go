@@ -140,20 +140,6 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (s *Server) handleCheckEmail(w http.ResponseWriter, r *http.Request) {
-	// Only the page for the registration needs it, others would find out who has a
-	// mailbox here.
-	if !s.activeConfig().RegistrationEnabled {
-		s.error(http.StatusNotImplemented, "Registration is disabled on this server", w)
-		return
-	}
-	if ok, _ := s.checkEmail(r.FormValue("user")); ok {
-		_, _ = w.Write([]byte{0})
-		return
-	}
-	s.error(http.StatusNotAcceptable, "Email exists", w)
-}
-
 // checkEmail tells whether somebody may register the name.
 func (s *Server) checkEmail(user string) (bool, string) {
 	email := user + "@" + s.activeConfig().MyDomain

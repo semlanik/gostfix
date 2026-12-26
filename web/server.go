@@ -26,7 +26,6 @@
 package web
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -35,7 +34,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 	"sync"
@@ -50,6 +48,7 @@ import (
 	"gostfix/service"
 
 	"github.com/gorilla/sessions"
+	"google.golang.org/grpc"
 )
 
 // thisBuild is only shown to users who are signed in: the commit tells strangers
@@ -92,6 +91,7 @@ type WebAuthenticator interface {
 	Logout(user, token string) error
 	// Verify is for requests of the user: it extends the session.
 	Verify(user, token string) bool
+	Extend(user, token string)
 	// Check doesn't extend it. An error says nothing about the session.
 	Check(user, token string) (bool, error)
 	// LogoutOthers ends all sessions but the one of the token.
@@ -130,6 +130,7 @@ type Server struct {
 	certificate *certLoader
 	origins     *http.CrossOriginProtection
 	downloads   *downloadLimit
+	grpc        *grpc.Server
 
 	mu      sync.Mutex
 	lastErr string
@@ -211,7 +212,7 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 		downloads:     newDownloadLimit(),
 	}
 
-	s.notifier.server = s
+	s.grpc = s.newGRPCServer()
 	if s.storage != nil {
 		s.storage.RegisterNotifier(s.notifier)
 	}
@@ -230,6 +231,11 @@ func NewServerWithDeps(deps ServerDeps) (*Server, error) {
 			MinVersion:     tls.VersionTLS12,
 			GetCertificate: s.certificate.getCertificate,
 		}
+	} else {
+		// A web server in front passes gRPC on with unencrypted HTTP/2.
+		s.httpServer.Protocols = new(http.Protocols)
+		s.httpServer.Protocols.SetHTTP1(true)
+		s.httpServer.Protocols.SetUnencryptedHTTP2(true)
 	}
 
 	return s, nil
@@ -265,7 +271,7 @@ func (files staticFiles) Open(name string) (http.File, error) {
 // scripts, and mails have remote pictures and inline styles.
 const contentPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
 	"style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
-	"img-src 'self' data: https: http:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; " +
+	"img-src 'self' data: https: http:; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
 	"form-action 'self'; frame-ancestors 'none'"
 
 func setSecurityHeaders(h http.Header) {
@@ -279,7 +285,7 @@ func setSecurityHeaders(h http.Header) {
 // Limits of what a browser sends.
 const (
 	maxBody     = 1 << 20
-	maxMailBody = 32 << 20
+	maxMailBody = 32 << 20 // of the API
 )
 
 // parseForm answers the request itself if it returns false. The handlers can use
@@ -309,13 +315,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.error(http.StatusForbidden, "The request comes from another website", w)
 		return
 	}
-	urlParts := strings.Split(r.URL.Path, "/")[1:]
-	limit := int64(maxBody)
-	// Only where a login is necessary before the body is read.
-	if len(urlParts) == 3 && urlParts[0] == "m" && urlParts[2] == "sendNewMail" {
-		limit = maxMailBody
+	if strings.HasPrefix(r.URL.Path, apiPrefix) {
+		s.serveAPI(w, r)
+		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	urlParts := strings.Split(r.URL.Path, "/")[1:]
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 
 	if len(urlParts) == 0 || urlParts[0] == "" {
 		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
@@ -343,10 +348,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.parseForm(w, r) {
 			s.handleRegister(w, r)
 		}
-	case "checkEmail":
-		if s.parseForm(w, r) {
-			s.handleCheckEmail(w, r)
-		}
 	default:
 		s.handleSecure(w, r, urlParts)
 	}
@@ -364,92 +365,19 @@ func (s *Server) handleSecure(w http.ResponseWriter, r *http.Request, urlParts [
 		return
 	}
 	s.keys.touch(user, token)
-	if !s.parseForm(w, r) {
-		return
-	}
 
-	switch urlParts[0] {
-	case "m":
-		s.handleMailboxRequest(w, r, user, token, urlParts)
-	case "attachment":
-		if len(urlParts) == 2 {
-			s.handleAttachment(w, r, user, urlParts[1])
-		} else {
-			s.error(http.StatusBadRequest, "Invalid attachments request", w)
-		}
-	case "mail":
-		if len(urlParts) == 2 {
-			s.handleMailRequest(w, r, user, urlParts[1])
-		} else {
-			s.error(http.StatusBadRequest, "Invalid mail request", w)
-		}
-	case "settings":
-		if len(urlParts) == 2 && urlParts[1] == "encryption" {
-			s.handleEncryption(w, r, user, token)
-		} else {
-			s.handleSettings(w, r, user, token)
-		}
-	case "admin", "s":
+	switch strings.TrimSuffix(r.URL.Path, "/") {
+	case "/settings":
+		s.handleSettings(w, r, user)
+	case "/admin":
 		s.handleSecureZone(w, r, user)
 	default:
-		http.Redirect(w, r, "/m/0", http.StatusSeeOther)
-	}
-}
-
-func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, user, attachment string) {
-	if user == "" {
-		log.Printf("User could not be empty. Invalid usage of handleAttachment")
-		s.error(http.StatusUnauthorized, "Unauthorized", w)
-		return
-	}
-
-	if r.Method != http.MethodGet {
-		s.error(http.StatusNotImplemented, "You only may download attachments", w)
-		return
-	}
-
-	file, err := s.storage.OpenAttachment(user, attachment, s.keys.get(user))
-	switch {
-	case errors.Is(err, common.ErrMailLocked):
-		s.error(http.StatusLocked, "The attachment is encrypted", w)
-		return
-	case errors.Is(err, os.ErrNotExist):
-		s.error(http.StatusNotFound, "Attachment not found", w)
-		return
-	case err != nil:
-		log.Printf("Unable to read the attachment %s: %v", attachment, err)
-		s.error(http.StatusInternalServerError, "Unable to read attachment", w)
-		return
-	}
-	defer file.Close()
-	if file.Sealed {
-		ctx, cancel := context.WithTimeout(r.Context(), downloadWait)
-		defer cancel()
-		release, ok := s.downloads.acquire(ctx, user)
-		if !ok {
-			w.Header().Set("Retry-After", "5")
-			s.error(http.StatusServiceUnavailable, "Too many downloads, try again later", w)
-			return
+		if urlParts[0] == "m" {
+			s.handleMailboxRequest(w, r, user, urlParts)
+		} else {
+			s.error(http.StatusNotFound, "There is no such page", w)
 		}
-		defer release()
-		// The slot may not be kept by somebody who doesn't read. Other requests of
-		// the connection have no limit.
-		control := http.NewResponseController(w)
-		_ = control.SetWriteDeadline(time.Now().Add(downloadTimeout))
-		defer func() { _ = control.SetWriteDeadline(time.Time{}) }()
-		// Each part would decrypt the whole file again.
-		r.Header.Del("Range")
 	}
-	if err := file.Load(); err != nil {
-		log.Printf("Unable to read the attachment %s: %v", attachment, err)
-		s.error(http.StatusInternalServerError, "Unable to read attachment", w)
-		return
-	}
-	// Never shown as a page: a script in it would have the session of the user.
-	// The script of the page gives the file its name.
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment")
-	http.ServeContent(w, r, "", file.Modified, file)
 }
 
 func (s *Server) extractAuth(w http.ResponseWriter, r *http.Request) (user, token string) {

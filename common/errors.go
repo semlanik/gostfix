@@ -41,6 +41,7 @@ var (
 	ErrWrongPassword       = errors.New("wrong password")
 	ErrWrongRecoveryKey    = errors.New("wrong recovery key")
 	ErrUnknownMailbox      = errors.New("the mailbox doesn't belong to the user")
+	ErrMailNotFound        = errors.New("the user has no such mail")
 	// ErrUserChanged is returned if somebody else changed the user meanwhile.
 	ErrUserChanged = errors.New("the user was changed meanwhile, try again")
 )

@@ -187,6 +187,12 @@ func (a *Authenticator) Verify(user, token string) bool {
 	if !valid {
 		return false
 	}
+	a.Extend(user, token)
+	return true
+}
+
+// Extend lets a session that Check found valid last longer.
+func (a *Authenticator) Extend(user, token string) {
 	if a.sessionExpire > 0 {
 		_, err := a.tokensCollection.UpdateOne(context.Background(),
 			bson.M{"user": user, "token.token": token},
@@ -195,7 +201,6 @@ func (a *Authenticator) Verify(user, token string) bool {
 			log.Printf("Unable to update token expiration time for user %s", user)
 		}
 	}
-	return true
 }
 
 // Check tells whether the session is valid and the user still exists. It doesn't

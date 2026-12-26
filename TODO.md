@@ -155,11 +155,11 @@
   - The keys of encrypted mailboxes are opened with the password, so a sign-in with only a passkey can't open these mails.
   - WebAuthn needs HTTPS and is bound to the host name of the web interface.
 
-- [ ] **Migrate the communication between web UI and backend to HTTP/2 and gRPC.**
+- [x] **Migrate the communication between web UI and backend to HTTP/2 and gRPC.** The pages call the API in
+  `api/gostfix/v1/api.proto` with gRPC-Web, other programs can call it with plain gRPC on the same port. nginx passes both on.
 
-  To consider:
-  - Browsers can't use plain gRPC, it needs gRPC-Web or a similar protocol.
-  - The nginx configuration that the wizard prints uses HTTP/1.1 to gostfix.
+- [ ] **Sign-in for programs.** The API only knows the session cookie of a browser. A separate Android app needs a way to sign in, and
+  users a way to see and end the sessions of their programs.
 
 ## Spam
 

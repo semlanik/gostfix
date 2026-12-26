@@ -410,7 +410,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 
 		// SetRead
 		mt.AddMockResponses(
-			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(bson.E{Key: "n", Value: 1}),
 			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
@@ -432,7 +432,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 				{Key: "folder", Value: common.Inbox},
 			}),
 			// UpdateOne
-			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(bson.E{Key: "n", Value: 1}),
 			// notifyMailboxUpdateForMail -> GetMail (now trash=true)
 			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "_id", Value: oid},

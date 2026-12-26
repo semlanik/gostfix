@@ -8,8 +8,8 @@ import (
 )
 
 func TestSettingsPages(t *testing.T) {
-	_, _, do, login := lockedServer(t)
-	page := do(http.MethodGet, "/settings", login(), nil).Body.String()
+	srv, _, _, _, _ := newTestServer(t, false)
+	page := request(srv, http.MethodGet, "/settings", nil, loginCookies(t, srv, alice, fakePassword)).Body.String()
 	parts := strings.Split(page, `class="settingsPage"`)
 	want := []struct{ id, content, notContent string }{
 		{"user", `name="fullName"`, `name="password"`},

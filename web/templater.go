@@ -40,35 +40,27 @@ import (
 )
 
 const (
-	IndexTemplateName      = "index.html"
-	MailListTemplateName   = "maillist.html"
-	DetailsTemplateName    = "details.html"
-	ErrorTemplateName      = "error.html"
-	LoginTemplateName      = "login.html"
-	StatusLineTemplateName = "statusline.html"
-	FoldersTemplateName    = "folders.html"
-	MailNewTemplateName    = "mailnew.html"
-	MailTemplateName       = "mailTemplate.eml"
-	SignupTemplateName     = "signup.html"
-	RegisterTemplateName   = "register.html"
-	SettingsTemplateName   = "settings.html"
-	AdminTemplateName      = "admin.html"
-	CommonTemplateName     = "common.html"
+	IndexTemplateName    = "index.html"
+	ErrorTemplateName    = "error.html"
+	LoginTemplateName    = "login.html"
+	MailNewTemplateName  = "mailnew.html"
+	MailTemplateName     = "mailTemplate.eml"
+	SignupTemplateName   = "signup.html"
+	RegisterTemplateName = "register.html"
+	SettingsTemplateName = "settings.html"
+	AdminTemplateName    = "admin.html"
+	CommonTemplateName   = "common.html"
 )
 
 type Templater struct {
-	indexTemplate      *template.Template
-	mailListTemplate   *template.Template
-	detailsTemplate    *template.Template
-	errorTemplate      *template.Template
-	loginTemplate      *template.Template
-	signupTemplate     *template.Template
-	registerTemplate   *template.Template
-	statusLineTemplate *template.Template
-	foldersTemplate    *template.Template
-	mailNewTemplate    *template.Template
-	mailTemplate       *texttemplate.Template // not HTML
-	settingsTemplate   *template.Template
+	indexTemplate    *template.Template
+	errorTemplate    *template.Template
+	loginTemplate    *template.Template
+	signupTemplate   *template.Template
+	registerTemplate *template.Template
+	mailNewTemplate  *template.Template
+	mailTemplate     *texttemplate.Template // not HTML
+	settingsTemplate *template.Template
 }
 
 // staticAddress finds the scripts and styles of a page.
@@ -85,27 +77,11 @@ func NewTemplater(templatesPath, staticDir string) (*Templater, error) {
 	if err != nil {
 		return nil, err
 	}
-	maillist, err := load(MailListTemplateName)
-	if err != nil {
-		return nil, err
-	}
-	details, err := load(DetailsTemplateName)
-	if err != nil {
-		return nil, err
-	}
 	errorTmpl, err := load(ErrorTemplateName)
 	if err != nil {
 		return nil, err
 	}
 	login, err := load(LoginTemplateName)
-	if err != nil {
-		return nil, err
-	}
-	statusLine, err := load(StatusLineTemplateName)
-	if err != nil {
-		return nil, err
-	}
-	folders, err := load(FoldersTemplateName)
 	if err != nil {
 		return nil, err
 	}
@@ -131,18 +107,14 @@ func NewTemplater(templatesPath, staticDir string) (*Templater, error) {
 	}
 
 	return &Templater{
-		indexTemplate:      index,
-		mailListTemplate:   maillist,
-		detailsTemplate:    details,
-		errorTemplate:      errorTmpl,
-		loginTemplate:      login,
-		statusLineTemplate: statusLine,
-		foldersTemplate:    folders,
-		mailNewTemplate:    mailNew,
-		mailTemplate:       mailTmpl,
-		signupTemplate:     signup,
-		registerTemplate:   register,
-		settingsTemplate:   settings,
+		indexTemplate:    index,
+		errorTemplate:    errorTmpl,
+		loginTemplate:    login,
+		mailNewTemplate:  mailNew,
+		mailTemplate:     mailTmpl,
+		signupTemplate:   signup,
+		registerTemplate: register,
+		settingsTemplate: settings,
 	}, nil
 }
 
@@ -167,10 +139,8 @@ func parseTemplate(path, staticDir string) (*template.Template, error) {
 		}
 		return fmt.Appendf(nil, `"%s?v=%.6x"`, address, sha256.Sum256(file))
 	})
-	return template.New(filepath.Base(path)).Funcs(templateFuncs).Parse(string(content))
+	return template.New(filepath.Base(path)).Parse(string(content))
 }
-
-var templateFuncs = template.FuncMap{"sender": senderName, "initial": initial}
 
 // senderName returns the name without the address, if there is one.
 func senderName(from string) string {
@@ -180,24 +150,8 @@ func senderName(from string) string {
 	return from
 }
 
-// initial is the letter that stands for a user.
-func initial(name string) string {
-	for _, letter := range name {
-		return strings.ToUpper(string(letter))
-	}
-	return ""
-}
-
 func (t *Templater) ExecuteIndex(data any) string {
 	return executeTemplateCommon(t.indexTemplate, data)
-}
-
-func (t *Templater) ExecuteMailList(data any) string {
-	return executeTemplateCommon(t.mailListTemplate, data)
-}
-
-func (t *Templater) ExecuteDetails(data any) string {
-	return executeTemplateCommon(t.detailsTemplate, data)
 }
 
 func (t *Templater) ExecuteError(data any) string {
@@ -214,14 +168,6 @@ func (t *Templater) ExecuteSignup(data any) string {
 
 func (t *Templater) ExecuteRegister(data any) string {
 	return executeTemplateCommon(t.registerTemplate, data)
-}
-
-func (t *Templater) ExecuteStatusLine(data any) string {
-	return executeTemplateCommon(t.statusLineTemplate, data)
-}
-
-func (t *Templater) ExecuteFolders(data any) string {
-	return executeTemplateCommon(t.foldersTemplate, data)
 }
 
 func (t *Templater) ExecuteNewMail(data any) string {

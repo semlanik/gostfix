@@ -31,6 +31,14 @@ import (
 	"testing"
 )
 
+// TestViewJS runs the tests of js/view.js.
+func TestViewJS(t *testing.T) {
+	runNodeTest(t, "js/view.js", "testdata/view_test.js")
+}
+
+// TestAPIJS runs the tests of js/api.js, which is made from api/index.js.
+func TestAPIJS(t *testing.T) { runNodeTest(t, "js/api.js", "testdata/api_test.js") }
+
 // TestIndexJS runs the tests of js/index.js.
 func TestIndexJS(t *testing.T) { runNodeTest(t, "js/index.js", "testdata/index_test.js") }
 

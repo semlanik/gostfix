@@ -25,6 +25,9 @@ func TestScriptsWorkWithJQuery(t *testing.T) {
 			versions++
 			continue
 		}
+		if path == filepath.Join("js", "api.js") {
+			continue // made from libraries that don't use jQuery
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
