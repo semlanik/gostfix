@@ -359,3 +359,14 @@ func TestCopyScriptKeepsModeOfLinkedDirectory(t *testing.T) {
 		t.Errorf("key = %q", data)
 	}
 }
+
+// One version of Alpine for everything: an update of the Dockerfile must not leave the other one behind.
+func TestCopyImageIsThatOfTheDockerfile(t *testing.T) {
+	data, err := os.ReadFile("../docker/gostfix.Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "\nFROM "+copyImage+"\n") {
+		t.Errorf("the Dockerfile doesn't use %s", copyImage)
+	}
+}

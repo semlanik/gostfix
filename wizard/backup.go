@@ -15,7 +15,7 @@ import (
 )
 
 // copyImage copies the data if the gostfix image doesn't exist.
-const copyImage = "alpine:3.23"
+const copyImage = "alpine:3.25"
 
 const backupTime = "2006-01-02-150405"
 

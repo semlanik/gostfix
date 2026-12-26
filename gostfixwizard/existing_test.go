@@ -174,7 +174,7 @@ func TestExistingRestoreWithoutImage(t *testing.T) {
 	docker.hook = func(command string) {
 		if strings.Contains(command, "/source") {
 			copied = true
-			if !strings.Contains(command, " alpine:3.23 ") || strings.Contains(command, "gostfix:local") {
+			if !strings.Contains(command, " "+wizard.CopyImage("")+" ") || strings.Contains(command, "gostfix:local") {
 				t.Errorf("the backup needs an image that can be downloaded: %q", command)
 			}
 			if _, err := os.Stat(compose); err == nil {

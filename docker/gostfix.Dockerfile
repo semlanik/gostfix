@@ -1,5 +1,5 @@
 # gostfix and postfix in one container. Built and configured by gostfixwizard.
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 
 RUN apk add --no-cache build-base protobuf-dev
 
@@ -16,7 +16,7 @@ RUN go install google.golang.org/protobuf/cmd/protoc-gen-go \
     && mkdir -p /out \
     && go build -ldflags "-X gostfix/internal/build.revision=$GOSTFIX_REVISION" -o /out/ . ./gostfixmanage ./transport
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache postfix su-exec tzdata \
     && addgroup -g 1500 gostfix \
