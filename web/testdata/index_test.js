@@ -351,11 +351,11 @@ test('a pasted address is only text', () => {
     const address = `<img src=x onerror="alert(1)">'); alert(2); ('`;
     page.js.addToEmail(address);
     page.js.addToEmail('bob@example.net');
-    assert.deepStrictEqual(page.inserted.map(chip => chip.text), [address, 'bob@example.net']);
+    assert.deepStrictEqual(page.inserted.map(chip => chip.children[0].state.text), [address, 'bob@example.net']);
     assert.ok(page.inserted[0].classes.invalid && page.inserted[1].classes.valid);
     assert.strictEqual(page.inserted[0].attr.id, 'toEmail0');
     // The button removes its own address.
-    page.inserted[0].children[0].state.events.click();
+    page.inserted[0].children[1].state.events.click();
     assert.deepStrictEqual(Array.from(page.js.toEmailList), ['bob@example.net']);
 });
 

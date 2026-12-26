@@ -9,7 +9,7 @@
 {{if .EmailsIndexes}}
 <div id="emailSelector" class="dropdown-content card">
     {{range .EmailsIndexes}}
-    <a href="/m/{{.Index}}">{{.Email}}</a>
+    <a class="cut" href="/m/{{.Index}}">{{.Email}}</a>
     {{end}}
 </div>
 {{end}}

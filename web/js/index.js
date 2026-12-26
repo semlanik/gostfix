@@ -110,7 +110,7 @@ function addToEmail(toEmail) {
     const id = 'toEmail' + toEmailIndex;
     const remove = $('<button type="button" class="iconBtn" title="Remove" aria-label="Remove"><span class="icon icon-close"></span></button>');
     remove.on('click', function() { removeToEmail(id, toEmail); });
-    $('<div class="chip"></div>').addClass(style).attr('id', id).text(toEmail).append(remove).insertBefore('#toEmailField');
+    $('<div class="chip"></div>').addClass(style).attr('id', id).append($('<span class="cut"></span>').text(toEmail)).append(remove).insertBefore('#toEmailField');
     toEmailIndex++;
     toEmailList.push(toEmail);
     checkSendDisabled();

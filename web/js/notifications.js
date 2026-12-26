@@ -32,9 +32,7 @@ function showToast(severity, text) {
 
 
     toast.removeClass('hidden');
-    toast.addClass('visible');
     setTimeout(function() {
-        toast.removeClass('visible');
         toast.addClass('hidden');
     }, 2000);
 }

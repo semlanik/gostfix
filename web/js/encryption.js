@@ -72,7 +72,7 @@ function showEncryption() {
     var hasKeys = false;
     encryptionState.mailboxes.forEach(function(mailbox) {
         var row = $('<div class="encryptionRow"></div>');
-        row.append($('<div class="encryptionMailbox cut"></div>').text(mailbox.email));
+        row.append($('<div class="encryptionMailbox cut"></div>').text(mailbox.email).prop('title', mailbox.email));
         row.append($('<div class="encryptionStatus"></div>').text(encryptionText(mailbox)));
         hasKeys = hasKeys || mailbox.state != 'off';
         if (mailbox.failed) {
@@ -143,6 +143,8 @@ function openEncryptionDialog(action, mailbox) {
     $('#encryptionDialog')[0].showModal();
     // Enter must not confirm by accident.
     $('#encryptionCancel').trigger('focus');
+    // On a low screen the focus scrolls down, but the warning has to be read first.
+    $('#encryptionDialog')[0].scrollTop = 0;
 }
 
 function closeEncryptionDialog() {

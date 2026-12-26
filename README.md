@@ -283,6 +283,7 @@ first part of `web/css/gostfix.css`. For an own theme add one block there with t
     --name: 'Ocean';
     --color-action: #1565a8;
     --color-action-hover: #0f4c80;
+    --color-hover: #edf5fc;
     --color-selected: #d6e8f7;
 }
 ```

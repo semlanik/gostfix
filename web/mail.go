@@ -98,7 +98,7 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 
 // documentStart is for the frame that shows a mail. Links open in a new tab.
 const documentStart = `<!DOCTYPE html><meta charset="utf-8"><base target="_blank">` +
-	`<style>body{margin:0;font-family:sans-serif;overflow-wrap:anywhere}</style>`
+	`<style>body{margin:12px;font-family:sans-serif;overflow-wrap:anywhere}</style>`
 
 // mailDocument returns a page with the text of a mail. It may have scripts, only
 // the sandbox of the frame in details.html makes it harmless.

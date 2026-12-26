@@ -8,7 +8,7 @@ import (
 // Colors of the web interface, see web/css/gostfix.css.
 const (
 	webPrimary     = "#41cd52"
-	webPrimaryDark = "#23873a"
+	webPrimaryDark = "#1e7a33"
 	webSecondary   = "#dcf5e0"
 )
 

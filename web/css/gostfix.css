@@ -9,6 +9,7 @@
  *         --name: 'Ocean';
  *         --color-action: #1565a8;
  *         --color-action-hover: #0f4c80;
+ *         --color-hover: #edf5fc;
  *         --color-selected: #d6e8f7;
  *         --radius: 2px;
  *     }
@@ -24,17 +25,18 @@
     color-scheme: light;
 
     /* colors */
-    --color-action: #23873a;        /* buttons, icons, links */
-    --color-action-hover: #1b6c2e;
+    --color-action: #1e7a33;        /* buttons, icons, links */
+    --color-action-hover: #175f28;
     --color-on-action: #ffffff;
     --color-page: #f4f7f5;
     --color-surface: #ffffff;       /* cards, popups */
     --color-hover: #eefaf0;
     --color-selected: #dcf5e0;
     --color-line: #d5e3d8;
+    --color-field: #7d9385;         /* borders of fields */
     --color-text: #1c241e;
     --color-text-soft: #5d6b61;
-    --color-warning: #f0ad4e;
+    --color-warning: #c97a00;
     --color-on-warning: #000000;
     --color-error: #c62d2a;
     --color-on-error: #ffffff;
@@ -92,8 +94,10 @@
     --color-hover: #243029;
     --color-selected: #2b3d31;
     --color-line: #35433a;
+    --color-field: #6f8376;
     --color-text: #e6eee8;
     --color-text-soft: #9fb0a4;
+    --color-warning: #f0ad4e;
     --color-error: #ff7b72;
     --color-on-error: #0f1a12;
     --shadow-popup: 0 6px 24px rgba(0, 0, 0, .6);
@@ -120,6 +124,7 @@ body {
 }
 
 button, input, textarea {
+    margin: 0;
     color: inherit;
     font: inherit;
 }
@@ -137,6 +142,22 @@ a {
 :focus-visible {
     outline: 2px solid var(--color-action);
     outline-offset: 1px;
+}
+
+/* Over the border, so that both are one line */
+.btn.second:focus-visible, .chip:focus-visible {
+    border-color: var(--color-action);
+    outline-offset: -1px;
+}
+
+/* The panel would cut it off */
+.folder:focus-visible {
+    outline-offset: -2px;
+}
+
+/* No room for a gap inside of a field or a chip */
+.field .iconBtn:focus-visible, .chip .iconBtn:focus-visible {
+    outline-offset: -2px;
 }
 
 /* ==== 3. CONTROLS ==== */
@@ -190,7 +211,8 @@ a {
     transition: background-color .2s;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
+    border-color: var(--color-action-hover);
     background: var(--color-action-hover);
 }
 
@@ -199,7 +221,7 @@ a {
     color: var(--color-action);
 }
 
-.btn.second:hover {
+.btn.second:hover:not(:disabled) {
     background: var(--color-hover);
 }
 
@@ -215,6 +237,7 @@ a {
     width: var(--icon-size);
     height: var(--icon-size);
     background: currentColor;
+    -webkit-mask: var(--icon) center / contain no-repeat;
     mask: var(--icon) center / contain no-repeat;
 }
 
@@ -252,6 +275,14 @@ a {
     background: var(--color-selected);
 }
 
+.mail:has(input:checked) .iconBtn:hover {
+    background: var(--color-surface);
+}
+
+.btn:active:not(:disabled), button.chip:active {
+    filter: brightness(.9);
+}
+
 input[type=checkbox], input[type=radio] {
     flex: none;
     width: 18px;
@@ -277,14 +308,16 @@ input[type=checkbox], input[type=radio] {
     width: 100%;
     min-height: var(--control-height);
     padding: 0 calc(var(--space) * 1.5);
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-field);
     border-radius: var(--radius);
     background: var(--color-surface);
+    appearance: none;
 }
 
-.field input:focus, .input:focus, .input:focus-within {
+.field input:focus, .input:focus-within {
     border-color: var(--color-action);
-    outline: 1px solid var(--color-action);
+    outline: 2px solid var(--color-action);
+    outline-offset: -1px; /* over the border, so that both are one line */
 }
 
 /* The placeholder is a space, so an empty field isn't marked. */
@@ -296,8 +329,16 @@ input[type=checkbox], input[type=radio] {
     border-color: var(--color-error);
 }
 
+.field.weak input:focus {
+    outline-color: var(--color-warning);
+}
+
+.field.bad input:not(:placeholder-shown):focus {
+    outline-color: var(--color-error);
+}
+
 .field.password input {
-    padding-right: 40px;
+    padding-right: var(--control-height);
 }
 
 .field .iconBtn {
@@ -314,11 +355,12 @@ input[type=checkbox], input[type=radio] {
     max-width: 100%;
     height: 28px;
     padding: 0 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 14px;
-    background: none;
+    border: 1px solid var(--color-field);
+    border-radius: calc(var(--radius) * 1.4);
+    background: var(--color-surface);
     color: var(--color-text-soft);
     font-size: var(--text-small);
+    font-weight: normal;
 }
 
 .chip .icon {
@@ -330,6 +372,7 @@ input[type=checkbox], input[type=radio] {
     width: 20px;
     height: 20px;
     margin-right: -6px;
+    color: inherit;
 }
 
 button.chip {
@@ -348,6 +391,7 @@ button.chip:hover {
 
 dialog {
     width: min(550px, 92vw);
+    overflow-wrap: anywhere;
     padding: calc(var(--space) * 3);
     border: var(--border);
     border-radius: var(--radius);
@@ -370,12 +414,14 @@ dialog::backdrop {
     position: fixed;
     z-index: 3;
     top: calc(var(--space) * 2);
-    left: 50%;
+    right: 0;
+    left: 0;
+    width: fit-content;
     max-width: 92vw;
+    margin: 0 auto;
     padding: var(--space) calc(var(--space) * 3);
     border-radius: var(--radius);
     box-shadow: var(--shadow-popup);
-    transform: translateX(-50%);
     transition: visibility .3s, opacity .3s;
 }
 
@@ -410,6 +456,7 @@ dialog::backdrop {
         "foot    foot" auto / var(--sidebar-width) minmax(0, 1fr);
     gap: calc(var(--space) * 2);
     height: 100vh;
+    height: 100dvh; /* without the bars of a phone */
     padding: calc(var(--space) * 2);
 }
 
@@ -425,6 +472,7 @@ dialog::backdrop {
     grid-template: "content" 1fr "foot" auto / minmax(0, 1fr);
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
 }
 
 #statusLine {
@@ -432,7 +480,7 @@ dialog::backdrop {
     grid-area: account;
     justify-self: start;
     max-width: 100%;
-    min-height: 58px; /* it is loaded after the page */
+    min-height: 63px; /* it is loaded after the page */
 }
 
 .account {
@@ -463,7 +511,16 @@ dialog::backdrop {
 }
 
 .mailbox.dropbtn {
+    border-radius: var(--radius);
     cursor: pointer;
+}
+
+.mailbox .icon {
+    color: var(--color-action);
+}
+
+.mailbox.dropbtn:hover {
+    background: var(--color-hover);
 }
 
 .dropdown-content {
@@ -476,6 +533,7 @@ dialog::backdrop {
     margin-top: 4px;
     padding: 4px;
     box-shadow: var(--shadow-popup);
+    max-width: calc(100vw - var(--space) * 4);
 }
 
 .dropdown-content a {
@@ -492,17 +550,18 @@ dialog::backdrop {
 
 #mailNewButton {
     grid-area: new;
-    height: 48px;
+    height: calc(var(--control-height) + var(--space));
 }
 
 #multiActions {
     grid-area: toolbar;
-    height: 48px;
+    height: calc(var(--control-height) + var(--space));
     padding: 0 var(--space) 0 calc(var(--space) * 2);
 }
 
 #multiActionsControls {
     display: none;
+    gap: var(--space);
 }
 
 .side {
@@ -519,13 +578,14 @@ dialog::backdrop {
     align-items: center;
     justify-content: space-between;
     gap: var(--space);
-    height: 36px;
+    height: calc(var(--control-height) - 4px);
     padding: 0 calc(var(--space) * 1.5);
     border: 0;
     border-radius: var(--radius);
     background: none;
     text-align: left;
     cursor: pointer;
+    white-space: nowrap;
 }
 
 .folder:hover {
@@ -552,6 +612,11 @@ dialog::backdrop {
     font-size: var(--text-small);
 }
 
+.foot .cut {
+    margin: -3px;
+    padding: 3px; /* for the focus of the link */
+}
+
 .foot img {
     height: 24px;
 }
@@ -571,7 +636,7 @@ dialog::backdrop {
 
 .mail {
     display: grid;
-    grid-template-columns: 18px 260px minmax(0, 1fr) 96px;
+    grid-template-columns: 18px clamp(120px, 24%, 260px) minmax(0, 1fr) 96px;
     grid-template-rows: var(--row-height);
     align-items: center;
     column-gap: calc(var(--space) * 2);
@@ -605,6 +670,7 @@ dialog::backdrop {
 .mail .subject {
     padding: 0;
     border: 0;
+    border-radius: 4px;
     background: none;
     text-align: left;
     cursor: pointer;
@@ -626,13 +692,25 @@ dialog::backdrop {
     transform: translateY(-50%);
 }
 
-.mail:hover .actions, .actions:focus-within {
+.actions:focus-within {
     opacity: 1;
     pointer-events: auto;
 }
 
-.mail:hover .date, .actions:focus-within ~ .date {
+.actions:focus-within ~ .date {
     opacity: 0;
+}
+
+/* A touch would leave them over the date. */
+@media (hover: hover) {
+    .mail:hover .actions {
+        opacity: 1;
+        pointer-events: auto;
+    }
+
+    .mail:hover .date {
+        opacity: 0;
+    }
 }
 
 /* Only the trash can restore mails. */
@@ -664,7 +742,7 @@ dialog::backdrop {
     display: flex;
     flex-direction: column;
     gap: calc(var(--space) * 1.5);
-    height: 100%;
+    min-height: 100%;
     padding: calc(var(--space) * 2);
 }
 
@@ -673,7 +751,6 @@ dialog::backdrop {
     flex: 1;
     width: 100%;
     min-height: 200px;
-    padding: calc(var(--space) * 1.5);
     border: 1px solid var(--color-line);
     border-radius: var(--radius);
     background: var(--color-mail);
@@ -704,11 +781,17 @@ dialog::backdrop {
 
 #toEmailField {
     flex: 1;
-    min-width: 160px;
+    min-width: 80px;
     padding: 0;
     border: 0;
     outline: 0;
     background: none;
+}
+
+/* Next to the first line, there may be many recipients */
+.line label {
+    align-self: start;
+    line-height: var(--control-height);
 }
 
 /* ==== 6. FORMS ==== */
@@ -720,6 +803,10 @@ dialog::backdrop {
 
 .section h1 {
     margin-bottom: calc(var(--space) * 2);
+}
+
+.section > :last-child {
+    margin-bottom: 0;
 }
 
 .section + .section {
@@ -747,7 +834,11 @@ dialog::backdrop {
 
 .middle > .icon {
     --icon-size: 72px;
-    color: var(--color-action);
+    color: var(--color-error);
+}
+
+#themes {
+    align-items: start;
 }
 
 /* The themes to choose from, each one is shown in its own colors */
@@ -795,14 +886,24 @@ dialog::backdrop {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space);
+    min-height: calc(var(--control-height) + var(--space) * 2);
     padding: var(--space) 0;
 }
 
-.encryptionMailbox, .encryptionStatus {
-    flex: 1 1 160px;
+.encryptionRow + .encryptionRow {
+    border-top: 1px solid var(--color-line);
+}
+
+.encryptionMailbox {
+    flex: 0 1 200px;
+}
+
+#encryptionMailboxes {
+    margin-bottom: var(--space);
 }
 
 .encryptionStatus {
+    flex: 1 1 120px;
     color: var(--color-text-soft);
     font-size: var(--text-small);
 }
@@ -818,6 +919,11 @@ dialog::backdrop {
     user-select: all;
 }
 
+/* Pressed, after all hover rules */
+.iconBtn:active, .folder:active, .btn.second:active:not(:disabled), .mailbox.dropbtn:active, .dropdown-content a:active {
+    background: var(--color-selected);
+}
+
 /* ==== 7. NARROW SCREENS ==== */
 
 @media (max-width: 760px) {
@@ -829,6 +935,34 @@ dialog::backdrop {
             "toolbar" auto
             "content" minmax(300px, 1fr)
             "foot" auto / minmax(0, 1fr);
+        height: auto;
+        min-height: 100vh;
+        min-height: 100dvh;
+    }
+
+    #statusLine {
+        justify-self: stretch;
+    }
+
+    .mailbox {
+        flex: 1;
+    }
+
+    .mailbox .icon {
+        margin-left: auto;
+    }
+
+    #multiActions {
+        gap: 4px;
+    }
+
+    #multiActionsControls {
+        gap: 0;
+    }
+
+    .view h1.cut {
+        overflow-wrap: anywhere;
+        white-space: normal;
     }
 
     .page.settings {

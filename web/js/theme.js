@@ -6,7 +6,11 @@ const themes = findThemes();
 function findThemes() {
     var found = {};
     for (const sheet of document.styleSheets) {
-        for (const rule of sheet.cssRules) {
+        let rules = [];
+        try {
+            rules = sheet.cssRules;
+        } catch (e) {} // of an extension from elsewhere
+        for (const rule of rules) {
             const theme = /^\[data-theme="?([\w-]+)"?\]$/.exec(rule.selectorText);
             const name = theme && rule.style.getPropertyValue('--name').trim().replace(/^['"]|['"]$/g, '');
             if (name) {
