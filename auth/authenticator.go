@@ -36,9 +36,9 @@ import (
 	"gostfix/utils"
 
 	"github.com/google/uuid"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -54,12 +54,13 @@ const (
 	SendMailPrivilege
 )
 
+func clientOptions(cfg config.DatabaseConfig) *options.ClientOptions {
+	return options.Client().SetTimeout(time.Minute).ApplyURI(cfg.GetURI())
+}
+
 // NewAuthenticator connects to MongoDB using cfg and creates an Authenticator.
 func NewAuthenticator(cfg config.DatabaseConfig, sessionExpire ...time.Duration) (*Authenticator, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	client, err := mongo.Connect(ctx, options.Client().SetTimeout(time.Minute).ApplyURI(cfg.GetURI()))
+	client, err := mongo.Connect(clientOptions(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +124,7 @@ func (a *Authenticator) addToken(user, token string) error {
 				},
 			},
 		},
-		options.Update().SetUpsert(true))
+		options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		return err
 	}

@@ -59,9 +59,8 @@
   - Exit codes that a script can tell apart: done, nothing to do, refused, failed and went back.
   - The file could have the same format as the answers of an interrupted installation (see above).
 
-- [ ] **Update the Go driver of MongoDB to 2.x.** MongoDB doesn't list the driver 1.17 as tested with MongoDB 9.0, which new
-  installations use. Login, delivery, reading, attachments and deleting were tested with both. Version 2 changes the API that
-  the whole package `db` uses.
+- [x] **Update the Go driver of MongoDB to 2.x.** MongoDB doesn't list the driver 1.17 as tested with MongoDB 9.0, which new
+  installations use. The stored data stays the same, so an older gostfix still reads it.
 
 ## Mail storage
 

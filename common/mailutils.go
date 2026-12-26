@@ -33,7 +33,7 @@ func NewMail() *Mail {
 }
 
 type MailMetadata struct {
-	Id     string `bson:"_id"`
+	Id     string // in the database it's an ObjectID, see decodeMail
 	Email  string
 	User   string
 	Mail   *Mail

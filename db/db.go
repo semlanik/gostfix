@@ -44,10 +44,9 @@ import (
 	"gostfix/utils"
 	"gostfix/vmailbox"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 )
@@ -123,12 +122,13 @@ const operationTimeout = time.Minute
 // wholeMailboxTimeout is for operations that look at all mails of a mailbox.
 const wholeMailboxTimeout = 10 * time.Minute
 
+func clientOptions(cfg config.DatabaseConfig) *options.ClientOptions {
+	return options.Client().SetTimeout(operationTimeout).ApplyURI(cfg.GetURI())
+}
+
 // Connect returns the database of gostfix without reading or changing it.
 func Connect(cfg config.DatabaseConfig) (*mongo.Database, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	client, err := mongo.Connect(ctx, options.Client().SetTimeout(operationTimeout).ApplyURI(cfg.GetURI()))
+	client, err := mongo.Connect(clientOptions(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +334,7 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 	_, err = s.emailsCollection.UpdateOne(context.Background(),
 		bson.M{"user": user},
 		bson.M{"$addToSet": bson.M{"email": email}},
-		options.Update().SetUpsert(upsert))
+		options.UpdateOne().SetUpsert(upsert))
 	if mongo.IsDuplicateKeyError(err) {
 		return ErrEmailExists
 	}
@@ -407,13 +407,13 @@ func (s *Storage) RemoveEmail(user string, email string) error {
 }
 
 func (s *Storage) SaveMail(email, folder string, m *common.Mail, read bool) error {
-	return s.insertMail(context.Background(), primitive.NewObjectID(), email, folder, m, read, nil)
+	return s.insertMail(context.Background(), bson.NewObjectID(), email, folder, m, read, nil)
 }
 
 // insertMail stores the mail and notifies the listeners. The texts are encrypted
 // if the mailbox is. usable may refuse the key that the mailbox has now.
-func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, folder string, m *common.Mail, read bool,
-	usable func(*mailcrypt.MailboxKey) bool, opts ...*options.CollectionOptions) error {
+func (s *Storage) insertMail(ctx context.Context, id bson.ObjectID, email, folder string, m *common.Mail, read bool,
+	usable func(*mailcrypt.MailboxKey) bool, opts ...options.Lister[options.CollectionOptions]) error {
 	user, err := s.userOf(ctx, email)
 	if err != nil {
 		return err
@@ -449,8 +449,8 @@ func (s *Storage) insertMail(ctx context.Context, id primitive.ObjectID, email, 
 }
 
 // insertSealed needs s.sealing. It returns the mail as everybody may see it.
-func (s *Storage) insertSealed(ctx context.Context, id primitive.ObjectID, user, email, folder string, m *common.Mail, read bool,
-	usable func(*mailcrypt.MailboxKey) bool, opts ...*options.CollectionOptions) (*common.Mail, error) {
+func (s *Storage) insertSealed(ctx context.Context, id bson.ObjectID, user, email, folder string, m *common.Mail, read bool,
+	usable func(*mailcrypt.MailboxKey) bool, opts ...options.Lister[options.CollectionOptions]) (*common.Mail, error) {
 	key, err := s.currentKey(ctx, user, email)
 	if err != nil {
 		return nil, err
@@ -467,7 +467,7 @@ func (s *Storage) insertSealed(ctx context.Context, id primitive.ObjectID, user,
 	}
 
 	_, err = s.db.Collection(qualifiedMailCollection(user), opts...).InsertOne(ctx, &struct {
-		ID     primitive.ObjectID `bson:"_id"`
+		ID     bson.ObjectID `bson:"_id"`
 		Email  string
 		Mail   *common.Mail
 		Folder string
@@ -489,14 +489,14 @@ func (s *Storage) insertSealed(ctx context.Context, id primitive.ObjectID, user,
 func (s *Storage) DeleteMail(user string, mailId string) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := primitive.ObjectIDFromHex(mailId)
+	oId, err := bson.ObjectIDFromHex(mailId)
 	if err != nil {
 		return err
 	}
 
 	// First the mail: a conversion that runs meanwhile then removes its files.
-	var result common.MailMetadata
-	if err := mailsCollection.FindOneAndDelete(context.Background(), bson.M{"_id": oId}).Decode(&result); err != nil {
+	result, err := decodeMail(mailsCollection.FindOneAndDelete(context.Background(), bson.M{"_id": oId}))
+	if err != nil {
 		return err
 	}
 
@@ -525,6 +525,25 @@ func folderFilter(email, folder string) bson.M {
 	}
 	// Mails of old databases have no trash.
 	return bson.M{"email": email, "folder": folder, "trash": bson.M{"$ne": true}}
+}
+
+// decodeMail reads a mail from the result of any query. The driver refuses to read
+// an ObjectID into the string of common.MailMetadata, and its option for that
+// doesn't work with Aggregate.
+func decodeMail(from interface{ Decode(any) error }) (*common.MailMetadata, error) {
+	m := struct {
+		ID     bson.ObjectID `bson:"_id"`
+		Email  string
+		User   string
+		Mail   *common.Mail
+		Read   bool
+		Folder string
+		Trash  bool
+	}{Mail: common.NewMail()}
+	if err := from.Decode(&m); err != nil {
+		return nil, err
+	}
+	return &common.MailMetadata{Id: m.ID.Hex(), Email: m.Email, User: m.User, Mail: m.Mail, Read: m.Read, Folder: m.Folder, Trash: m.Trash}, nil
 }
 
 func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error) {
@@ -556,8 +575,8 @@ func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) (
 
 	var headers []*common.MailMetadata
 	for cur.Next(context.Background()) {
-		result := &common.MailMetadata{Mail: common.NewMail()}
-		if err := cur.Decode(result); err != nil {
+		result, err := decodeMail(cur)
+		if err != nil {
 			log.Printf("Unable to read database mail record: %s", err)
 			continue
 		}
@@ -611,25 +630,18 @@ func (s *Storage) emailStats(ctx context.Context, user, email, folder string) (*
 func (s *Storage) GetMail(user string, id string) (*common.MailMetadata, error) {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := primitive.ObjectIDFromHex(id)
+	oId, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return nil, err
 	}
 
-	metadata := &common.MailMetadata{
-		Mail: common.NewMail(),
-	}
-
-	if err := mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}).Decode(metadata); err != nil {
-		return nil, err
-	}
-	return metadata, nil
+	return decodeMail(mailsCollection.FindOne(context.Background(), bson.M{"_id": oId}))
 }
 
 func (s *Storage) SetRead(user string, id string, read bool) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := primitive.ObjectIDFromHex(id)
+	oId, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return err
 	}
@@ -643,7 +655,7 @@ func (s *Storage) SetRead(user string, id string, read bool) error {
 func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
-	oId, err := primitive.ObjectIDFromHex(id)
+	oId, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return err
 	}

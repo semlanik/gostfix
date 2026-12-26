@@ -20,9 +20,9 @@ import (
 
 	"gostfix/internal/build"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Data is everything that has a format. Database and files can get separated,
@@ -240,7 +240,7 @@ func (p databasePlace) read(ctx context.Context) (marker, error) {
 
 func (p databasePlace) write(ctx context.Context, m marker) error {
 	_, err := p.db.Collection(metaCollection).UpdateOne(ctx, bson.D{{Key: "_id", Value: formatID}},
-		bson.D{{Key: "$set", Value: m}}, options.Update().SetUpsert(true))
+		bson.D{{Key: "$set", Value: m}}, options.UpdateOne().SetUpsert(true))
 	return err
 }
 

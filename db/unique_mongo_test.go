@@ -15,7 +15,7 @@ import (
 	"gostfix/config"
 	"gostfix/vmailbox"
 
-	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // Two users add the same address at the same moment, only one gets it, and the
@@ -151,13 +151,10 @@ func TestRecoveryKeyOfParallelSwitch(t *testing.T) {
 }
 
 func TestConnectHasTimeout(t *testing.T) {
-	database, err := Connect(config.DatabaseConfig{Type: "mongodb", Internal: config.DatabaseServerConfig{Host: "127.0.0.1", Port: 1}}) // connects later
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Client().Disconnect(context.Background())
-	if timeout := database.Client().Timeout(); timeout == nil || *timeout != operationTimeout {
-		t.Errorf("timeout = %v", timeout)
+	// The client itself doesn't tell its timeout.
+	o := clientOptions(config.DatabaseConfig{Type: "mongodb", Internal: config.DatabaseServerConfig{Host: "127.0.0.1", Port: 1}})
+	if o.Timeout == nil || *o.Timeout != operationTimeout {
+		t.Errorf("timeout = %v", o.Timeout)
 	}
 }
 

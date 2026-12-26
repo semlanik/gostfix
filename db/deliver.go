@@ -32,11 +32,10 @@ import (
 	"gostfix/common"
 	"gostfix/mailcrypt"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
-	"go.mongodb.org/mongo-driver/mongo/writeconcern"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 )
 
 // ErrMailExists is returned by DeliverMail if the mail was stored before.
@@ -48,7 +47,7 @@ var ErrMailExists = common.ErrMailExists
 // key is what the attachments are encrypted with, see DeliveryKey. If the mailbox
 // has another one now, nothing is stored and it returns common.ErrKeyChanged.
 func (s *Storage) DeliverMail(ctx context.Context, email, id string, m *common.Mail, key *mailcrypt.MailboxKey) error {
-	objectID, err := primitive.ObjectIDFromHex(id)
+	objectID, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return err
 	}
@@ -73,7 +72,7 @@ func sameKey(key *mailcrypt.MailboxKey) func(*mailcrypt.MailboxKey) bool {
 // HasMail tells whether a mail with this id is stored in a mailbox of the owner
 // of email.
 func (s *Storage) HasMail(ctx context.Context, email, id string) (bool, error) {
-	objectID, err := primitive.ObjectIDFromHex(id)
+	objectID, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return false, err
 	}

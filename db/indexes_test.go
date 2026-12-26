@@ -8,11 +8,11 @@ import (
 	"testing"
 
 	"gostfix/common"
+	"gostfix/internal/mongotest"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/event"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func indexKeys() string {
@@ -32,7 +32,7 @@ func indexKeys() string {
 var wantKeys = indexKeys()
 
 // createIndexes drains events so a failed command cannot hide later attempts.
-func createIndexes(mt *mtest.T) map[string]string {
+func createIndexes(mt *mongotest.T) map[string]string {
 	indexes := make(map[string]string)
 	for event := mt.GetStartedEvent(); event != nil; event = mt.GetStartedEvent() {
 		if event.CommandName != "createIndexes" {
@@ -45,17 +45,17 @@ func createIndexes(mt *mtest.T) map[string]string {
 }
 
 func TestEnsureIndexes(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("all users", func(mt *mtest.T) {
+	mt.Run("all users", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+			mongotest.CursorResponse("gostfix.users",
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 				bson.D{{Key: "user", Value: "bob@example.com"}},
 			),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		mt.ClearEvents()
 		if err := s.EnsureIndexes(context.Background()); err != nil {
@@ -77,15 +77,15 @@ func TestEnsureIndexes(t *testing.T) {
 		}
 	})
 
-	mt.Run("continues after an error", func(mt *mtest.T) {
+	mt.Run("continues after an error", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+			mongotest.CursorResponse("gostfix.users",
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 				bson.D{{Key: "user", Value: "bob@example.com"}},
 			),
-			mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "no"}),
-			mtest.CreateSuccessResponse(),
+			mongotest.CommandErrorResponse(mongotest.CommandError{Code: 1, Message: "no"}),
+			mongotest.SuccessResponse(),
 		)
 		mt.ClearEvents()
 		err := s.EnsureIndexes(context.Background())
@@ -109,9 +109,9 @@ func TestEnsureIndexes(t *testing.T) {
 		}
 	})
 
-	mt.Run("users can't be read", func(mt *mtest.T) {
+	mt.Run("users can't be read", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
-		mt.AddMockResponses(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "no"}))
+		mt.AddMockResponses(mongotest.CommandErrorResponse(mongotest.CommandError{Code: 1, Message: "no"}))
 		mt.ClearEvents()
 		if err := s.EnsureIndexes(context.Background()); err == nil {
 			mt.Error("EnsureIndexes returned nil when users could not be read")
@@ -128,15 +128,15 @@ func TestEnsureIndexes(t *testing.T) {
 			cancel()
 		}
 	}})
-	mt.RunOpts("stops if cancelled", mtest.NewOptions().ClientOptions(stop), func(mt *mtest.T) {
+	mt.RunOpts("stops if cancelled", stop, func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+			mongotest.CursorResponse("gostfix.users",
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 				bson.D{{Key: "user", Value: "bob@example.com"}},
 			),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		mt.ClearEvents()
 		if err := s.EnsureIndexes(ctx); !errors.Is(err, context.Canceled) {
@@ -150,19 +150,19 @@ func TestEnsureIndexes(t *testing.T) {
 }
 
 func TestAddUserCreatesIndex(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("creates index", func(mt *mtest.T) {
+	mt.Run("creates index", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(), // tokens
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(), // tokens
+			mongotest.CursorResponse("gostfix.users",
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 			),
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.CursorResponse("gostfix.allEmails"),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		mt.ClearEvents()
 		if err := s.AddUser("alice@example.com", "secret", "Alice"); err != nil {
@@ -176,17 +176,17 @@ func TestAddUserCreatesIndex(t *testing.T) {
 		}
 	})
 
-	mt.Run("index error is ignored", func(mt *mtest.T) {
+	mt.Run("index error is ignored", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(), // tokens
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(), // tokens
+			mongotest.CursorResponse("gostfix.users",
 				bson.D{{Key: "user", Value: "alice@example.com"}},
 			),
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "no"}),
+			mongotest.CursorResponse("gostfix.allEmails"),
+			mongotest.SuccessResponse(),
+			mongotest.CommandErrorResponse(mongotest.CommandError{Code: 1, Message: "no"}),
 		)
 		mt.ClearEvents()
 		if err := s.AddUser("alice@example.com", "secret", "Alice"); err != nil {
@@ -201,12 +201,12 @@ func TestAddUserCreatesIndex(t *testing.T) {
 }
 
 func TestGetMailListWithoutTexts(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("omits bodies", func(mt *mtest.T) {
+	mt.Run("omits bodies", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		// Without the texts nothing may be left of the body.
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix."+qualifiedMailCollection("alice@example.com"), mtest.FirstBatch,
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix."+qualifiedMailCollection("alice@example.com"),
 			bson.D{{Key: "mail", Value: bson.D{{Key: "header", Value: bson.D{{Key: "subject", Value: "Hi"}}}}}}))
 		mt.ClearEvents()
 		list, err := s.GetMailList("alice@example.com", "alice@example.com", common.Inbox, &common.Frame{Skip: 50, Limit: 50})
@@ -279,9 +279,9 @@ func TestGetMailListWithoutTexts(t *testing.T) {
 
 // Most mails have no attachment, they don't belong into its index.
 func TestAttachmentIndex(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	mt.Run("sparse", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateSuccessResponse())
+	mt := mongotest.New(t)
+	mt.Run("sparse", func(mt *mongotest.T) {
+		mt.AddMockResponses(mongotest.SuccessResponse())
 		mt.ClearEvents()
 		if err := NewStorageForTesting(mt.DB).ensureMailIndexes(context.Background(), "mb"); err != nil {
 			mt.Fatal(err)

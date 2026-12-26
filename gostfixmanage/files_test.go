@@ -22,8 +22,8 @@ import (
 	"gostfix/db"
 	"gostfix/vmailbox"
 
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestNewAddresses(t *testing.T) {
@@ -87,7 +87,7 @@ func TestStorageWithOptions(t *testing.T) {
 		t.Skip("GOSTFIX_TEST_MONGODB isn't set")
 	}
 	ctx := context.Background()
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {
 		t.Fatal(err)
 	}

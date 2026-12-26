@@ -19,9 +19,8 @@ import (
 	"gostfix/delivery"
 	"gostfix/mailcrypt"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -128,7 +127,7 @@ func (c *cryptTest) waitFor(email, state string) {
 }
 
 type storedDoc struct {
-	ID     primitive.ObjectID `bson:"_id"`
+	ID     bson.ObjectID `bson:"_id"`
 	Mail   *common.Mail
 	Sealed *sealedTexts
 }
@@ -374,8 +373,6 @@ func TestInterruptedConversion(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				opening := user["keys"].(bson.M)["mailboxes"].(bson.A)[0].(bson.M)
-				state := opening["state"]
 				if _, err := users.UpdateOne(context.Background(), bson.M{"user": cryptUser}, bson.M{"$set": bson.M{"keys.mailboxes.0.state": common.EncryptionOpening}}); err != nil {
 					t.Fatal(err)
 				}
@@ -389,7 +386,6 @@ func TestInterruptedConversion(t *testing.T) {
 				if _, err := users.ReplaceOne(context.Background(), bson.M{"user": cryptUser}, user); err != nil {
 					t.Fatal(err)
 				}
-				opening["state"] = state
 
 				// The first mail is in the middle, the second one in the old form.
 				oldDoc, newDoc, oldFiles, newFiles := readableDoc, sealedDoc, readableFiles, sealedFiles

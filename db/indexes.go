@@ -15,9 +15,9 @@ import (
 	"log"
 	"time"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // indexTimeout is for a database that is slow and large.
@@ -63,7 +63,7 @@ func (s *Storage) ensureUnique(ctx context.Context) {
 	for _, index := range []struct {
 		collection *mongo.Collection
 		field      string
-		options    *options.IndexOptions
+		options    *options.IndexOptionsBuilder
 	}{
 		{s.usersCollection, "user", unique},
 		{s.tokensCollection, "user", unique},

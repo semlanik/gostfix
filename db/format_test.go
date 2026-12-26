@@ -20,11 +20,10 @@ import (
 	"testing"
 
 	"gostfix/internal/build"
+	"gostfix/internal/mongotest"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 // fakePlace records every write in a log that all places share.
@@ -356,51 +355,51 @@ func TestFilePlace(t *testing.T) {
 
 func TestDatabasePlace(t *testing.T) {
 	ctx := context.Background()
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 	found := func(document bson.D) bson.D {
-		return mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, document)
+		return mongotest.CursorResponse("gostfix.meta", document)
 	}
-	none := mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch)
+	none := mongotest.CursorResponse("gostfix.meta")
 
-	mt.Run("marker", func(mt *mtest.T) {
+	mt.Run("marker", func(mt *mongotest.T) {
 		mt.AddMockResponses(found(bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: 2}, {Key: "migrating", Value: 3}}))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err != nil || m != (marker{2, 3}) {
 			mt.Errorf("marker = %v, %v", m, err)
 		}
 	})
-	mt.Run("marker without migration", func(mt *mtest.T) {
+	mt.Run("marker without migration", func(mt *mongotest.T) {
 		mt.AddMockResponses(found(bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: 2}}))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err != nil || m != (marker{2, 0}) {
 			mt.Errorf("marker = %v, %v", m, err)
 		}
 	})
-	mt.Run("broken marker", func(mt *mtest.T) {
+	mt.Run("broken marker", func(mt *mongotest.T) {
 		mt.AddMockResponses(found(bson.D{{Key: "_id", Value: "format"}}))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err == nil {
 			mt.Errorf("marker = %v", m)
 		}
 	})
-	mt.Run("data without marker", func(mt *mtest.T) {
-		mt.AddMockResponses(none, mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch,
+	mt.Run("data without marker", func(mt *mongotest.T) {
+		mt.AddMockResponses(none, mongotest.CursorResponse("gostfix.$cmd.listCollections",
 			bson.D{{Key: "name", Value: "users"}, {Key: "type", Value: "collection"}}))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err != nil || m != (marker{1, 0}) {
 			mt.Errorf("marker = %v, %v", m, err)
 		}
 	})
-	mt.Run("empty database", func(mt *mtest.T) {
-		mt.AddMockResponses(none, mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch))
+	mt.Run("empty database", func(mt *mongotest.T) {
+		mt.AddMockResponses(none, mongotest.CursorResponse("gostfix.$cmd.listCollections"))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err != nil || m != (marker{}) {
 			mt.Errorf("marker = %v, %v", m, err)
 		}
 	})
-	mt.Run("unreachable", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 13, Name: "Unauthorized", Message: "no"}))
+	mt.Run("unreachable", func(mt *mongotest.T) {
+		mt.AddMockResponses(mongotest.CommandErrorResponse(mongotest.CommandError{Code: 13, Name: "Unauthorized", Message: "no"}))
 		if m, err := (databasePlace{mt.DB}).read(ctx); err == nil {
 			mt.Errorf("marker = %v", m)
 		}
 	})
-	mt.Run("write", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}))
+	mt.Run("write", func(mt *mongotest.T) {
+		mt.AddMockResponses(mongotest.SuccessResponse(bson.E{Key: "n", Value: 1}))
 		if err := (databasePlace{mt.DB}).write(ctx, marker{2, 3}); err != nil {
 			mt.Fatal(err)
 		}
@@ -415,8 +414,8 @@ func TestDatabasePlace(t *testing.T) {
 			}
 		}
 	})
-	mt.Run("failed write", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 13, Name: "Unauthorized", Message: "no"}))
+	mt.Run("failed write", func(mt *mongotest.T) {
+		mt.AddMockResponses(mongotest.CommandErrorResponse(mongotest.CommandError{Code: 13, Name: "Unauthorized", Message: "no"}))
 		if err := (databasePlace{mt.DB}).write(ctx, marker{2, 0}); err == nil {
 			mt.Error("no error")
 		}
@@ -424,8 +423,8 @@ func TestDatabasePlace(t *testing.T) {
 }
 
 func TestDataPlaces(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	mt.Run("places", func(mt *mtest.T) {
+	mt := mongotest.New(t)
+	mt.Run("places", func(mt *mongotest.T) {
 		all := Data{DB: mt.DB, MailDir: "/postfix", Attachments: "/postfix/attachments"}.places()
 		if len(all) != 2 || all[0] != (databasePlace{mt.DB}) || all[1] != (filePlace{"/postfix", "/postfix/attachments"}) {
 			mt.Errorf("places = %v", all)
@@ -438,7 +437,7 @@ func TestDataPlaces(t *testing.T) {
 
 // The constructor must not touch data that it can't use.
 func TestNewStorageRefusesFormat(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 	for _, tt := range []struct {
 		name string
 		m    marker
@@ -448,8 +447,8 @@ func TestNewStorageRefusesFormat(t *testing.T) {
 		{"migrating", marker{build.DataFormat, build.DataFormat}, ErrMigrating},
 		{"migrating to a newer one", marker{build.DataFormat, build.DataFormat + 1}, ErrNewerFormat},
 	} {
-		mt.Run(tt.name, func(mt *mtest.T) {
-			mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch,
+		mt.Run(tt.name, func(mt *mongotest.T) {
+			mt.AddMockResponses(mongotest.CursorResponse("gostfix.meta",
 				bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: tt.m.Format}, {Key: "migrating", Value: tt.m.Migrating}}))
 			if _, err := NewStorageFromDatabase(mt.DB); !errors.Is(err, tt.want) {
 				mt.Errorf("error = %v, want %v", err, tt.want)
@@ -466,7 +465,7 @@ func TestNewStorageRefusesFormat(t *testing.T) {
 }
 
 func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 	for _, tt := range []struct {
 		name string
 		m    marker
@@ -475,14 +474,14 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 		{"newer", marker{build.DataFormat + 1, 0}, ErrNewerFormat},
 		{"migrating", marker{build.DataFormat, build.DataFormat}, ErrMigrating},
 	} {
-		mt.Run(tt.name, func(mt *mtest.T) {
+		mt.Run(tt.name, func(mt *mongotest.T) {
 			dir := mt.TempDir()
 			attachments := filepath.Join(dir, "attachments")
 			content := fmt.Sprintf(`{"format": %d, "migrating": %d}`, tt.m.Format, tt.m.Migrating)
 			if err := os.WriteFile(filepath.Join(dir, "gostfix-format.json"), []byte(content), 0600); err != nil {
 				mt.Fatal(err)
 			}
-			mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch,
+			mt.AddMockResponses(mongotest.CursorResponse("gostfix.meta",
 				bson.D{{Key: "_id", Value: "format"}, {Key: "format", Value: build.DataFormat}}))
 			if _, err := NewStorageFromDatabase(mt.DB, WithVMailboxBase(dir), WithAttachmentsPath(attachments)); !errors.Is(err, tt.want) {
 				mt.Errorf("error = %v, want %v", err, tt.want)
@@ -507,7 +506,7 @@ func TestMigrationsAreTested(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	database := mongoStorage(t, []storedMail{{ID: primitive.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail()}}, func(bson.Raw) {}).db
+	database := mongoStorage(t, []storedMail{{ID: bson.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail()}}, func(bson.Raw) {}).db
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, mongoTestUser), []byte("mail"), 0600); err != nil {
 		t.Fatal(err)

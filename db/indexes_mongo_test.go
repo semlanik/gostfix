@@ -14,11 +14,10 @@ import (
 
 	"gostfix/common"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/event"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const (
@@ -29,7 +28,7 @@ const (
 
 // storedMail is a mail as gostfix stores it. Old ones have no trash.
 type storedMail struct {
-	ID     primitive.ObjectID `bson:"_id"`
+	ID     bson.ObjectID `bson:"_id"`
 	Email  string
 	Mail   *common.Mail
 	Folder string
@@ -60,7 +59,7 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 	for i, date := range random.Perm(count) {
 		start := random.IntN(textSize)
 		mails[i] = storedMail{
-			ID:     primitive.NewObjectID(),
+			ID:     bson.NewObjectID(),
 			Email:  []string{mongoTestUser, mongoTestUser, mongoTestUser, "alice2@example.com"}[random.IntN(4)],
 			Folder: common.Inbox,
 			Read:   random.IntN(3) == 0,
@@ -98,13 +97,13 @@ func mongoStorage(t *testing.T, mails []storedMail, sent func(bson.Raw)) *Storag
 		t.Skipf("%s isn't set", mongoTestURI)
 	}
 	ctx := context.Background()
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri).SetMonitor(&event.CommandMonitor{
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetMonitor(&event.CommandMonitor{
 		Started: func(_ context.Context, e *event.CommandStartedEvent) { sent(e.Command) },
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := client.Database("gostfix_test_" + primitive.NewObjectID().Hex())
+	database := client.Database("gostfix_test_" + bson.NewObjectID().Hex())
 	t.Cleanup(func() {
 		if err := database.Drop(ctx); err != nil {
 			t.Errorf("the test database is left: %v", err)
@@ -153,6 +152,12 @@ func checkMailbox(t *testing.T, s *Storage, mails []storedMail) {
 			for skip := 0; skip <= len(want); skip += 50 {
 				list, err := s.GetMailList(mongoTestUser, email, folder.Name, &common.Frame{Skip: int32(skip), Limit: 50})
 				page := want[skip:min(skip+50, len(want))]
+				if len(page) > 0 {
+					id := page[0].ID.Hex()
+					if m, err := s.GetMail(mongoTestUser, id); err != nil || m.Id != id {
+						t.Fatalf("%s %s: mail %s is %v, %v", email, folder.Name, id, m, err)
+					}
+				}
 				if err != nil || len(list) != len(page) {
 					t.Fatalf("%s %s from %d: %d mails, %v, want %d", email, folder.Name, skip, len(list), err, len(page))
 				}

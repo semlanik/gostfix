@@ -18,11 +18,10 @@ import (
 
 	"gostfix/common"
 	"gostfix/internal/build"
+	"gostfix/internal/mongotest"
 	"gostfix/vmailbox"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type recordingNotifier struct {
@@ -54,20 +53,20 @@ func TestQualifiedMailCollection(t *testing.T) {
 }
 
 func TestStorage_NewStorageFromDatabase(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("creates allEmails view when absent", func(mt *mtest.T) {
+	mt.Run("creates allEmails view when absent", func(mt *mongotest.T) {
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: build.DataFormat}}),
-			mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.meta", bson.D{{Key: "format", Value: build.DataFormat}}),
+			mongotest.CursorResponse("gostfix.$cmd.listCollections", bson.D{
 				{Key: "name", Value: "users"},
 				{Key: "type", Value: "collection"},
 			}),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		s, err := NewStorageFromDatabase(mt.DB)
 		if err != nil {
@@ -78,17 +77,17 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 		}
 	})
 
-	mt.Run("skips view creation when allEmails exists", func(mt *mtest.T) {
+	mt.Run("skips view creation when allEmails exists", func(mt *mongotest.T) {
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.meta", mtest.FirstBatch, bson.D{{Key: "format", Value: build.DataFormat}}),
-			mtest.CreateCursorResponse(0, "gostfix.$cmd.listCollections", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.meta", bson.D{{Key: "format", Value: build.DataFormat}}),
+			mongotest.CursorResponse("gostfix.$cmd.listCollections", bson.D{
 				{Key: "name", Value: "allEmails"},
 				{Key: "type", Value: "view"},
 			}),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		if _, err := NewStorageFromDatabase(mt.DB); err != nil {
 			mt.Fatalf("NewStorageFromDatabase: %v", err)
@@ -97,9 +96,9 @@ func TestStorage_NewStorageFromDatabase(t *testing.T) {
 }
 
 func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("AddUser and LMDB sync", func(mt *mtest.T) {
+	mt.Run("AddUser and LMDB sync", func(mt *mongotest.T) {
 		vm := vmailbox.NewVMailboxLMDB()
 		if err := vm.Open(filepath.Join(mt.TempDir(), "vmailbox.lmdb")); err != nil {
 			mt.Fatalf("open lmdb: %v", err)
@@ -110,17 +109,17 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 
 		mt.AddMockResponses(
 			// InsertOne user
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// tokens of an earlier user
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// addEmail: FindOne user
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// addEmail: GetAllEmails
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
+			mongotest.CursorResponse("gostfix.allEmails"),
 			// addEmail: UpdateOne emailsCollection
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// index of the mails
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 
 		if err := s.AddUser("alice@example.com", "secret", "Alice"); err != nil {
@@ -136,41 +135,41 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		}
 	})
 
-	mt.Run("RemoveUser removes emails and user record", func(mt *mtest.T) {
+	mt.Run("RemoveUser removes emails and user record", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		mt.AddMockResponses(
 			// GetEmails
-			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.emails", bson.D{
 				{Key: "email", Value: bson.A{"alice@example.com"}},
 			}),
 			// RemoveEmails -> cleanupAttachments
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch),
+			mongotest.CursorResponse("gostfix.mb"),
 			// RemoveEmails -> FindOne ownership
-			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.emails", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// RemoveEmails -> DeleteMany mails
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// RemoveEmails -> no keys to remove
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// RemoveEmails -> UpdateOne pull email
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// DeleteOne emailsCollection
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// DeleteOne usersCollection
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// DeleteOne tokensCollection
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		if err := s.RemoveUser("alice@example.com"); err != nil {
 			mt.Fatalf("RemoveUser failed: %v", err)
 		}
 	})
 
-	mt.Run("AddEmail rejects duplicate and invalid format", func(mt *mtest.T) {
+	mt.Run("AddEmail rejects duplicate and invalid format", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.allEmails", bson.D{
 				{Key: "emails", Value: bson.A{"alice@example.com"}},
 			}),
 		)
@@ -179,41 +178,41 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		}
 
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.allEmails"),
 		)
 		if err := s.AddEmail("alice@example.com", "not-an-email"); err == nil {
 			mt.Error("AddEmail should reject invalid email format")
 		}
 	})
 
-	mt.Run("AddUser reports an existing user", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateWriteErrorsResponse(mtest.WriteError{Code: 11000, Message: "duplicate key"}))
+	mt.Run("AddUser reports an existing user", func(mt *mongotest.T) {
+		mt.AddMockResponses(mongotest.WriteErrorsResponse(mongotest.WriteError{Code: 11000, Message: "duplicate key"}))
 		if err := NewStorageForTesting(mt.DB).AddUser("alice@example.com", "secret123", ""); !errors.Is(err, ErrUserExists) {
 			mt.Errorf("AddUser = %v, want ErrUserExists", err)
 		}
 	})
 
-	mt.Run("AddEmail is refused in single mailbox mode", func(mt *mtest.T) {
+	mt.Run("AddEmail is refused in single mailbox mode", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB, WithSingleMailbox(true))
 		if err := s.AddEmail("alice@example.com", "info@example.com"); !errors.Is(err, ErrSingleMailbox) {
 			mt.Errorf("AddEmail = %v, want ErrSingleMailbox", err)
 		}
 
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(), // tokens
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
-			mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(), // index of the mails
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(), // tokens
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.allEmails"),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(), // index of the mails
 		)
 		if err := s.AddUser("alice@example.com", "secret123", ""); err != nil {
 			mt.Errorf("AddUser must still create the main email: %v", err)
 		}
 	})
 
-	mt.Run("RemoveEmail blocks main email and removes alias", func(mt *mtest.T) {
+	mt.Run("RemoveEmail blocks main email and removes alias", func(mt *mongotest.T) {
 		vm := vmailbox.NewVMailboxLMDB()
 		if err := vm.Open(filepath.Join(mt.TempDir(), "vmailbox.lmdb")); err != nil {
 			mt.Fatalf("open lmdb: %v", err)
@@ -235,17 +234,17 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 
 		mt.AddMockResponses(
 			// cleanupAttachments aggregate
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "id", Value: "att-123"},
 			}),
 			// FindOne email ownership
-			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.emails", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// DeleteMany mails
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// no keys to remove
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// UpdateOne pull email
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 
 		if err := s.RemoveEmail("alice@example.com", "alias@example.com"); err != nil {
@@ -260,7 +259,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		}
 	})
 
-	mt.Run("UpdateUser, GetUsers, GetUserInfo, GetEmails, CheckEmailExists, ReadEmailMaps", func(mt *mtest.T) {
+	mt.Run("UpdateUser, GetUsers, GetUserInfo, GetEmails, CheckEmailExists, ReadEmailMaps", func(mt *mongotest.T) {
 		vm := vmailbox.NewVMailboxLMDB()
 		if err := vm.Open(filepath.Join(mt.TempDir(), "vmailbox.lmdb")); err != nil {
 			mt.Fatalf("open lmdb: %v", err)
@@ -271,15 +270,15 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		s := NewStorageForTesting(mt.DB, WithVMailbox(vm), WithVMailboxBase("/spool"))
 
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
-			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
-			mtest.CreateSuccessResponse(), // tokens
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.SuccessResponse(bson.E{Key: "n", Value: 1}),
+			mongotest.SuccessResponse(), // tokens
 		)
 		if err := s.UpdateUser("alice@example.com", "newpass", "Alice Smith"); err != nil {
 			mt.Fatalf("UpdateUser: %v", err)
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users",
 			bson.D{{Key: "user", Value: "alice@example.com"}},
 			bson.D{{Key: "user", Value: "bob@example.com"}},
 		))
@@ -288,7 +287,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Fatalf("GetUsers = (%v, %v)", users, err)
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch,
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users",
 			bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "fullname", Value: "Alice Smith"}},
 		))
 		info, err := s.GetUserInfo("alice@example.com")
@@ -296,7 +295,7 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Fatalf("GetUserInfo = (%+v, %v)", info, err)
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch,
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.emails",
 			bson.D{{Key: "email", Value: bson.A{"alice@example.com", "alias@example.com"}}},
 		))
 		emails, err := s.GetEmails("alice@example.com")
@@ -304,12 +303,12 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mt.Fatalf("GetEmails = (%v, %v)", emails, err)
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.allEmails", mtest.FirstBatch, bson.D{{Key: "emails", Value: bson.A{"alice@example.com"}}}))
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.allEmails", bson.D{{Key: "emails", Value: bson.A{"alice@example.com"}}}))
 		if !s.CheckEmailExists("alice@example.com") {
 			mt.Error("CheckEmailExists should be true")
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch,
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.emails",
 			bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "email", Value: bson.A{"alice@example.com", "../info@example.com"}}},
 			bson.D{{Key: "user", Value: "bob@example.com"}, {Key: "email", Value: bson.A{"bob@example.com"}}},
 		))
@@ -333,24 +332,24 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 }
 
 func TestStorage_MailOperationsAndNotifications(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("SaveMail notifies listeners", func(mt *mtest.T) {
+	mt.Run("SaveMail notifies listeners", func(mt *mongotest.T) {
 		s := NewStorageForTesting(mt.DB)
 		rec := &recordingNotifier{}
 		s.RegisterNotifier(rec)
 
 		mt.AddMockResponses(
 			// FindOne email -> user
-			mtest.CreateCursorResponse(0, "gostfix.emails", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.emails", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// no keys: the mailbox isn't encrypted
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: "alice@example.com"}}),
+			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// InsertOne mail
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// GetEmailStats total
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(3)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "total", Value: int32(3)}}),
 			// GetEmailStats unread
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(2)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "unread", Value: int32(2)}}),
 		)
 
 		mail := &common.Mail{
@@ -368,16 +367,16 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 		}
 	})
 
-	mt.Run("GetMailList, GetMail, SetRead, UpdateMail, DeleteMail, CheckAttachment", func(mt *mtest.T) {
+	mt.Run("GetMailList, GetMail, SetRead, UpdateMail, DeleteMail, CheckAttachment", func(mt *mongotest.T) {
 		attDir := mt.TempDir()
 		attPath := filepath.Join(attDir, "del-att")
 		_ = os.WriteFile(attPath, []byte("x"), 0644)
 
 		s := NewStorageForTesting(mt.DB, WithAttachmentsPath(attDir))
-		oid := primitive.NewObjectID()
+		oid := bson.NewObjectID()
 
 		// GetMailList (Inbox & Trash)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.mb", bson.D{
 			{Key: "_id", Value: oid},
 			{Key: "email", Value: "alice@example.com"},
 			{Key: "folder", Value: common.Inbox},
@@ -388,7 +387,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 			mt.Fatalf("GetMailList = (%v, %v)", list, err)
 		}
 
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch))
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.mb"))
 		if _, err := s.GetMailList("alice@example.com", "alice@example.com", common.Trash, nil); err != nil {
 			mt.Fatalf("GetMailList Trash: %v", err)
 		}
@@ -399,7 +398,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 		}
 
 		// GetMail valid
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.mb", bson.D{
 			{Key: "_id", Value: oid},
 			{Key: "email", Value: "alice@example.com"},
 			{Key: "folder", Value: common.Inbox},
@@ -411,14 +410,14 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 
 		// SetRead
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+			mongotest.SuccessResponse(),
+			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
 				{Key: "folder", Value: common.Inbox},
 			}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(1)}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "total", Value: int32(1)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "unread", Value: int32(0)}}),
 		)
 		if err := s.SetRead("alice@example.com", oid.Hex(), true); err != nil {
 			mt.Fatalf("SetRead: %v", err)
@@ -427,25 +426,25 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 		// UpdateMail (move to trash)
 		mt.AddMockResponses(
 			// initial GetMail
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
 				{Key: "folder", Value: common.Inbox},
 			}),
 			// UpdateOne
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
 			// notifyMailboxUpdateForMail -> GetMail (now trash=true)
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.mb", bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
 				{Key: "folder", Value: common.Inbox},
 				{Key: "trash", Value: true},
 			}),
 			// stats for Inbox (2 aggregates) + Trash (2 aggregates)
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(0)}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(0)}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(1)}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "total", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "unread", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "total", Value: int32(1)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "unread", Value: int32(0)}}),
 		)
 		if err := s.UpdateMail("alice@example.com", oid.Hex(), bson.M{"trash": true}); err != nil {
 			mt.Fatalf("UpdateMail: %v", err)
@@ -453,7 +452,7 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 
 		// DeleteMail removes attachment from disk
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(bson.E{Key: "value", Value: bson.D{
+			mongotest.SuccessResponse(bson.E{Key: "value", Value: bson.D{
 				{Key: "_id", Value: oid},
 				{Key: "email", Value: "alice@example.com"},
 				{Key: "mail", Value: bson.D{
@@ -464,8 +463,8 @@ func TestStorage_MailOperationsAndNotifications(t *testing.T) {
 					}},
 				}},
 			}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "total", Value: int32(0)}}),
-			mtest.CreateCursorResponse(0, "gostfix.mb", mtest.FirstBatch, bson.D{{Key: "unread", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "total", Value: int32(0)}}),
+			mongotest.CursorResponse("gostfix.mb", bson.D{{Key: "unread", Value: int32(0)}}),
 		)
 		if err := s.DeleteMail("alice@example.com", oid.Hex()); err != nil {
 			mt.Fatalf("DeleteMail: %v", err)

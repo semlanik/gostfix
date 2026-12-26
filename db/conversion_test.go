@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"gostfix/common"
+	"gostfix/internal/mongotest"
 	"gostfix/mailcrypt"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // The settings page stops to ask when it sees a failure or missing keys.
@@ -53,15 +52,15 @@ func TestConversionStatus(t *testing.T) {
 // Another process may change the account while a mailbox is removed.
 func TestRemoveKeyAgain(t *testing.T) {
 	const user, email = "alice@example.com", "a@example.com"
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 	account := func(revision string) bson.D {
-		return mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: user}, {Key: "password", Value: "hash"},
+		return mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: user}, {Key: "password", Value: "hash"},
 			{Key: "keys", Value: accountKeys{Revision: revision, Mailboxes: []mailboxKey{{Email: email, State: common.EncryptionOn}}}}})
 	}
 	updated := func(n int) bson.D {
-		return mtest.CreateSuccessResponse(bson.E{Key: "n", Value: n}, bson.E{Key: "nModified", Value: n})
+		return mongotest.SuccessResponse(bson.E{Key: "n", Value: n}, bson.E{Key: "nModified", Value: n})
 	}
-	mt.Run("changed once", func(mt *mtest.T) {
+	mt.Run("changed once", func(mt *mongotest.T) {
 		mt.AddMockResponses(account("one"), updated(0), account("two"), updated(1))
 		if err := NewStorageForTesting(mt.DB).removeKey(context.Background(), user, email); err != nil {
 			mt.Fatal(err)
@@ -74,7 +73,7 @@ func TestRemoveKeyAgain(t *testing.T) {
 			mt.Errorf("the last update is based on %s", got)
 		}
 	})
-	mt.Run("changed always", func(mt *mtest.T) {
+	mt.Run("changed always", func(mt *mongotest.T) {
 		for range 10 {
 			mt.AddMockResponses(account("one"), updated(0))
 		}
@@ -97,7 +96,7 @@ func TestConversionQueries(t *testing.T) {
 	for _, sealed := range []bool{false, true} {
 		documents := make([]any, count)
 		for i := range documents {
-			id := primitive.ObjectID{11: byte(i), 10: byte(i >> 8)}
+			id := bson.ObjectID{11: byte(i), 10: byte(i >> 8)}
 			document := bson.M{"email": mongoTestUser, "mail": bson.M{"body": bson.M{}}}
 			if sealed {
 				id[0] = 1
@@ -128,7 +127,7 @@ func TestConversionQueries(t *testing.T) {
 		if n, ok := result.Lookup("executionStats", "totalKeysExamined").AsInt64OK(); !ok || n > 5 {
 			t.Errorf("%s: %d keys are read for one mail", name, n)
 		}
-		seen := map[primitive.ObjectID]bool{}
+		seen := map[bson.ObjectID]bool{}
 		failed, err := c.each(ctx, filter, nil, func(_ context.Context, m *convertedMail) error {
 			if seen[m.ID] {
 				t.Fatalf("%s: %s comes again", name, m.ID.Hex())
@@ -153,7 +152,7 @@ func TestEachStopsWithoutDatabase(t *testing.T) {
 		}
 	}
 	keys := accountKeys{Mailboxes: []mailboxKey{{MailboxKey: mailcrypt.MailboxKey{ID: "key"}, Email: mongoTestUser, State: common.EncryptionSealing}}}
-	if _, err := s.usersCollection.UpdateOne(ctx, bson.M{"user": mongoTestUser}, bson.M{"$set": bson.M{"keys": keys}}, options.Update().SetUpsert(true)); err != nil {
+	if _, err := s.usersCollection.UpdateOne(ctx, bson.M{"user": mongoTestUser}, bson.M{"$set": bson.M{"keys": keys}}, options.UpdateOne().SetUpsert(true)); err != nil {
 		t.Fatal(err)
 	}
 	conversion := conversion{s: s, user: mongoTestUser, mailbox: keys.Mailboxes[0], mails: mails}
@@ -180,11 +179,11 @@ func (c *lineCounter) Write(p []byte) (int, error) {
 // After an error of the database it goes on by itself, and the settings page shows
 // a conversion that runs instead of mails that can't be changed.
 func TestConversionAfterDatabaseError(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	mt.Run("retry", func(mt *mtest.T) {
+	mt := mongotest.New(t)
+	mt.Run("retry", func(mt *mongotest.T) {
 		const user = "alice@example.com"
-		down := mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "down"})
-		found := mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{{Key: "user", Value: user}, {Key: "keys", Value: bson.D{
+		down := mongotest.CommandErrorResponse(mongotest.CommandError{Code: 1, Message: "down"})
+		found := mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: user}, {Key: "keys", Value: bson.D{
 			{Key: "mailboxes", Value: bson.A{bson.D{{Key: "email", Value: user}, {Key: "state", Value: common.EncryptionSealing}}}},
 		}}})
 		// The search and the account fail once, then the mails of the mailbox do.

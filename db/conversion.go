@@ -15,12 +15,11 @@ import (
 	"gostfix/mailcrypt"
 	"gostfix/utils"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
-	"go.mongodb.org/mongo-driver/mongo/writeconcern"
-	"go.mongodb.org/mongo-driver/x/mongo/driver/topology"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
 // conversions are the users whose existing mails have to be encrypted or
@@ -296,7 +295,7 @@ type conversion struct {
 }
 
 type convertedMail struct {
-	ID     primitive.ObjectID `bson:"_id"`
+	ID     bson.ObjectID `bson:"_id"`
 	Mail   *common.Mail
 	Sealed *sealedTexts
 }

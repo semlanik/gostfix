@@ -12,22 +12,23 @@ import (
 	"testing"
 	"time"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"gostfix/internal/mongotest"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"golang.org/x/crypto/bcrypt"
 )
 
 func TestAuthenticator_CheckUser(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatalf("bcrypt: %v", err)
 	}
 
-	mt.Run("valid password", func(mt *mtest.T) {
+	mt.Run("valid password", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users", bson.D{
 			{Key: "user", Value: "alice@example.com"},
 			{Key: "password", Value: string(hash)},
 		}))
@@ -36,9 +37,9 @@ func TestAuthenticator_CheckUser(t *testing.T) {
 		}
 	})
 
-	mt.Run("wrong password", func(mt *mtest.T) {
+	mt.Run("wrong password", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users", bson.D{
 			{Key: "user", Value: "alice@example.com"},
 			{Key: "password", Value: string(hash)},
 		}))
@@ -47,9 +48,9 @@ func TestAuthenticator_CheckUser(t *testing.T) {
 		}
 	})
 
-	mt.Run("user not found", func(mt *mtest.T) {
+	mt.Run("user not found", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch))
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users"))
 		if err := a.CheckUser("missing@example.com", "secret123"); err == nil {
 			mt.Fatal("CheckUser should fail for missing user")
 		}
@@ -57,29 +58,29 @@ func TestAuthenticator_CheckUser(t *testing.T) {
 }
 
 func TestAuthenticator_LoginLogout(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatalf("bcrypt: %v", err)
 	}
 
-	mt.Run("invalid email rejected without db", func(mt *mtest.T) {
+	mt.Run("invalid email rejected without db", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
 		if tok, ok := a.Login("not-an-email", "secret123"); ok || tok != "" {
 			mt.Fatalf("Login with invalid email = (%q, %v), want (\"\", false)", tok, ok)
 		}
 	})
 
-	mt.Run("valid login creates token and cleans up", func(mt *mtest.T) {
+	mt.Run("valid login creates token and cleans up", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
 		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{
+			mongotest.CursorResponse("gostfix.users", bson.D{
 				{Key: "user", Value: "alice@example.com"},
 				{Key: "password", Value: string(hash)},
 			}),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 
 		tok, ok := a.Login("alice@example.com", "secret123")
@@ -88,11 +89,11 @@ func TestAuthenticator_LoginLogout(t *testing.T) {
 		}
 	})
 
-	mt.Run("logout cleans up and pulls token", func(mt *mtest.T) {
+	mt.Run("logout cleans up and pulls token", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
 		mt.AddMockResponses(
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
+			mongotest.SuccessResponse(),
+			mongotest.SuccessResponse(),
 		)
 		if err := a.Logout("alice@example.com", "tok-1"); err != nil {
 			mt.Fatalf("Logout failed: %v", err)
@@ -101,9 +102,9 @@ func TestAuthenticator_LoginLogout(t *testing.T) {
 }
 
 func TestAuthenticator_Verify(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("invalid email or empty token", func(mt *mtest.T) {
+	mt.Run("invalid email or empty token", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
 		if a.Verify("bad-email", "tok") {
 			mt.Error("Verify should fail for invalid email")
@@ -115,11 +116,11 @@ func TestAuthenticator_Verify(t *testing.T) {
 }
 
 func TestAuthenticator_CheckPrivileges(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt := mongotest.New(t)
 
-	mt.Run("admin privilege granted", func(mt *mtest.T) {
+	mt.Run("admin privilege granted", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users", bson.D{
 			{Key: "privileges", Value: AdminPrivilege | SendMailPrivilege},
 		}))
 		ok, err := a.CheckPrivileges("admin@example.com", AdminPrivilege)
@@ -128,9 +129,9 @@ func TestAuthenticator_CheckPrivileges(t *testing.T) {
 		}
 	})
 
-	mt.Run("admin privilege denied", func(mt *mtest.T) {
+	mt.Run("admin privilege denied", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch, bson.D{
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users", bson.D{
 			{Key: "privileges", Value: SendMailPrivilege},
 		}))
 		ok, err := a.CheckPrivileges("user@example.com", AdminPrivilege)
@@ -139,9 +140,9 @@ func TestAuthenticator_CheckPrivileges(t *testing.T) {
 		}
 	})
 
-	mt.Run("unknown user returns error", func(mt *mtest.T) {
+	mt.Run("unknown user returns error", func(mt *mongotest.T) {
 		a := NewAuthenticatorFromDatabase(mt.DB, time.Hour)
-		mt.AddMockResponses(mtest.CreateCursorResponse(0, "gostfix.users", mtest.FirstBatch))
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.users"))
 		ok, err := a.CheckPrivileges("ghost@example.com", AdminPrivilege)
 		if err == nil || ok {
 			mt.Fatalf("CheckPrivileges = (%v, %v), want (false, err)", ok, err)

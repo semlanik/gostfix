@@ -14,11 +14,10 @@ import (
 	"gostfix/common"
 	"gostfix/mailcrypt"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
-	"go.mongodb.org/mongo-driver/mongo/writeconcern"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 )
@@ -110,10 +109,7 @@ func (s *Storage) saveAccount(ctx context.Context, a *account, keys *accountKeys
 		update["$set"] = fields
 	}
 	// A key that is lost in a power failure takes the mails with it.
-	users, err := s.usersCollection.Clone(options.Collection().SetWriteConcern(writeconcern.Journaled()))
-	if err != nil {
-		return err
-	}
+	users := s.usersCollection.Clone(options.Collection().SetWriteConcern(writeconcern.Journaled()))
 	result, err := users.UpdateOne(ctx, filter, update)
 	if err != nil {
 		return err
@@ -191,7 +187,7 @@ func (s *Storage) userOf(ctx context.Context, email string) (string, error) {
 	return result.User, err
 }
 
-func sealTexts(key mailcrypt.MailboxKey, id primitive.ObjectID, body *common.MailBody) (*sealedTexts, error) {
+func sealTexts(key mailcrypt.MailboxKey, id bson.ObjectID, body *common.MailBody) (*sealedTexts, error) {
 	plain, err := bson.Marshal(mailTexts{body.GetPlainText(), body.GetRichText()})
 	if err != nil {
 		return nil, err
@@ -200,7 +196,7 @@ func sealTexts(key mailcrypt.MailboxKey, id primitive.ObjectID, body *common.Mai
 	return &sealedTexts{Key: key.ID, Texts: sealed}, err
 }
 
-func openTexts(key *mailcrypt.PrivateKey, id primitive.ObjectID, sealed *sealedTexts) (texts mailTexts, err error) {
+func openTexts(key *mailcrypt.PrivateKey, id bson.ObjectID, sealed *sealedTexts) (texts mailTexts, err error) {
 	plain, err := key.Open(mailcrypt.TextsOf(id.Hex()), sealed.Texts)
 	if err != nil {
 		return texts, err
@@ -250,13 +246,13 @@ func (s *Storage) ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.
 }
 
 func (s *Storage) readMail(ctx context.Context, user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error) {
-	objectID, err := primitive.ObjectIDFromHex(id)
+	objectID, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return nil, err
 	}
 	found := s.db.Collection(qualifiedMailCollection(user)).FindOne(ctx, bson.M{"_id": objectID})
-	m := &common.MailMetadata{Mail: common.NewMail()}
-	if err := found.Decode(m); err != nil {
+	m, err := decodeMail(found)
+	if err != nil {
 		return nil, err
 	}
 	var mark struct{ Sealed *sealedTexts }

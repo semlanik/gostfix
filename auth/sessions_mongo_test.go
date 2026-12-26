@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 
 	"gostfix/config"
@@ -29,7 +29,7 @@ func newSessions(t *testing.T, expire time.Duration) *Authenticator {
 		t.Skip("GOSTFIX_TEST_MONGODB isn't set")
 	}
 	ctx := context.Background()
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +201,9 @@ func TestCheckWithoutDatabase(t *testing.T) {
 }
 
 func TestNewAuthenticatorHasTimeout(t *testing.T) {
-	a, err := NewAuthenticator(config.DatabaseConfig{Type: "mongodb", Internal: config.DatabaseServerConfig{Host: "127.0.0.1", Port: 1}}) // connects later
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.db.Client().Disconnect(context.Background())
-	if timeout := a.db.Client().Timeout(); timeout == nil || *timeout != time.Minute {
-		t.Errorf("timeout = %v", timeout)
+	// The client itself doesn't tell its timeout.
+	o := clientOptions(config.DatabaseConfig{Type: "mongodb", Internal: config.DatabaseServerConfig{Host: "127.0.0.1", Port: 1}})
+	if o.Timeout == nil || *o.Timeout != time.Minute {
+		t.Errorf("timeout = %v", o.Timeout)
 	}
 }
