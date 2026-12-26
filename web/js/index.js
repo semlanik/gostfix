@@ -47,7 +47,7 @@ $(document).ready(function(){
         type: 'POST'
     });
 
-    urlPaths = $(location).attr('pathname').split('/');
+    urlPaths = window.location.pathname.split('/');
     if (urlPaths != null && urlPaths.length >= 2 && urlPaths[1] == 'm') {
         mailbox = urlPaths[2];
         sessionStorage.setItem('mailbox', mailbox); // for the settings
@@ -55,16 +55,16 @@ $(document).ready(function(){
         mailbox = null;
     }
 
-    $(window).bind('hashchange', onHashChanged);
+    $(window).on('hashchange', onHashChanged);
     onHashChanged();
     loadFolders();
     loadStatusLine(mailbox);
 
-    $('#mailNewButton').click(mailNew);
+    $('#mailNewButton').on('click', mailNew);
     connectNotifier();
 
     $('#toEmailField').on('input', toEmailFieldChanged);
-    $('#toEmailField').keydown(function(e){
+    $('#toEmailField').on('keydown', function(e){
         var actualText = $('#toEmailField').val();
         const selectionPosition = e.target.selectionStart;
         switch(e.keyCode) {
@@ -232,7 +232,7 @@ function loadFolders() {
     $.ajax({
         url: '/m/' + mailbox + '/folders',
         success: function(result) {
-            var folderList = jQuery.parseJSON(result);
+            var folderList = JSON.parse(result);
             $('#folders').html(folderList.html);
             for(var i = 0; i < folderList.folders.length; i++) {
                 var folder = folderList.folders[i].name;
@@ -258,7 +258,7 @@ function folderStat(folder) {
             folder: folder
         },
         success: function(result) {
-            var stat = jQuery.parseJSON(result);
+            var stat = JSON.parse(result);
             updateFolderStat(stat)
         },
         error: function(jqXHR, textStatus, errorThrown) {
@@ -470,7 +470,7 @@ function updateMailList(folder, page, keepSelection) {
             if (listRequest !== request) {
                 return;
             }
-            var data = jQuery.parseJSON(result);
+            var data = JSON.parse(result);
             pageMax = Math.max(0, Math.ceil(data.total/50) - 1);
             if (page > pageMax) {
                 // Keeps an opened mail in the address, and Back doesn't lead to the missing page

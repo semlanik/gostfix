@@ -2,7 +2,7 @@ function updateServiceStats() {
     $.ajax({
         url: '/s',
         success: function(result) {
-            var data = jQuery.parseJSON(result);
+            var data = JSON.parse(result);
             pageMax = Math.floor(data.total/50);
 
             if ($('#mailList')) {

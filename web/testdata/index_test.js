@@ -84,12 +84,16 @@ function load(hash) {
         };
         self.on = (name, callback) => { state.events[name] = callback; return self; };
         self.state = state;
-        for (const name of ['show', 'hide', 'val', 'click', 'bind', 'ready']) {
+        self.ready = callback => { ready = callback; return self; };
+        for (const name of ['show', 'hide', 'val']) {
             self[name] = () => self;
         }
         return self;
     };
     const $ = selector => element(typeof selector == 'string' ? selector : 'object');
+    let ready = null;
+    const settings = [];
+    $.ajaxSetup = value => { settings.push(value); };
     const requests = [];
     const toasts = [];
     $.ajax = request => { requests.push(request); };
@@ -97,7 +101,6 @@ function load(hash) {
     const replaced = [];
     const context = vm.createContext({
         $: $,
-        jQuery: {parseJSON: JSON.parse},
         document: {},
         window: {location: location},
         history: {replaceState: (state, title, url) => { replaced.push(url); location.hash = url; }},
@@ -120,6 +123,8 @@ function load(hash) {
         rows: () => rows,
         toasts: toasts,
         inserted: inserted,
+        ready: () => ready(),
+        events: selector => Object.keys(element(selector).state.events),
         attr: (selector, name) => element(selector).attr(name),
         text: selector => elements[selector].text,
         html: selector => element(selector).html(),
@@ -150,6 +155,30 @@ function open(folder, page, total, ids) {
     loaded.answer(folder, page, total, ids);
     return loaded;
 }
+
+// The fake has no function that jQuery 4 removed.
+test('page starts with jQuery 4', () => {
+    const page = load('#Inbox0');
+    page.location.pathname = '/m/2';
+    const stored = {};
+    page.js.sessionStorage = {setItem: (name, value) => { stored[name] = value; }};
+    let connected = 0;
+    page.js.connectNotifier = () => { connected++; };
+    let status = '';
+    page.js.loadStatusLine = mailbox => { status = mailbox; }; // of account.js
+    page.ready();
+    assert.strictEqual(status, '2');
+    assert.strictEqual(page.js.mailbox, '2');
+    assert.deepStrictEqual(stored, {mailbox: '2'});
+    assert.ok(page.events('object').includes('hashchange'));
+    assert.deepStrictEqual(page.events('#mailNewButton'), ['click']);
+    assert.deepStrictEqual(page.events('#toEmailField'), ['input', 'keydown']);
+    assert.strictEqual(connected, 1);
+    const urls = page.requests.map(request => request.url);
+    for (const url of ['/m/2/mailList', '/m/2/folders']) {
+        assert.ok(urls.includes(url), url + ' in ' + urls);
+    }
+});
 
 test('number of pages', () => {
     for (const [total, pages] of [[0, 1], [1, 1], [49, 1], [50, 1], [51, 2], [100, 2], [101, 3]]) {

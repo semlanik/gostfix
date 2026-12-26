@@ -1,6 +1,6 @@
 // The box with the name, the mailboxes, settings and logout on top of a page.
 
-$(window).click(function(e) {
+$(window).on('click', function(e) {
     if ($(e.target).closest('.dropbtn').length == 0) {
         $('.dropdown-content').hide();
     }
