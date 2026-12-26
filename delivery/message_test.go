@@ -218,6 +218,27 @@ func TestParseMessageBrokenBody(t *testing.T) {
 	}
 }
 
+// Outlook writes such parts. The source of the message was shown as its text once.
+func TestParseMessageBoundaryOfPart(t *testing.T) {
+	raw := messageTestLines(
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="outer"`,
+		"",
+		"--outer",
+		`Content-Type: text/html; boundary="inner"; charset="UTF-8"; type="multipart/alternative"`,
+		"",
+		"<p>An HTML section</p>",
+		"--outer--",
+		"")
+	m, err := parseMessage(raw, messageTestEnvelope(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := m.Mail.Body; body.PlainText != "An HTML section" || !strings.Contains(body.RichText, "<p>An HTML section</p>") {
+		t.Errorf("text %q, HTML %q", body.PlainText, body.RichText)
+	}
+}
+
 func TestParseMessageAttachments(t *testing.T) {
 	env := messageTestEnvelope()
 	dir := t.TempDir()
