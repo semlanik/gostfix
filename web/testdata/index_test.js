@@ -364,7 +364,7 @@ test('an encrypted attachment explains how to recover it', () => {
     page.requests.shift().error({status: 423}, 'error', 'failed');
     assert.deepStrictEqual(page.toasts, [{
         severity: 2,
-        message: 'The attachment is encrypted. Sign in again, or open the settings and enter your recovery key.',
+        message: 'The attachment is encrypted. Sign in again, or enter your recovery key in the settings under Security.',
     }]);
 
     page.js.downloadAttachment('a2', 'file');

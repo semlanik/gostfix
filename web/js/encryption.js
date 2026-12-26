@@ -1,4 +1,4 @@
-// The section "Encryption" of the settings: one row for each mailbox, and popups
+// "Encryption" in the settings under Security: one row for each mailbox, and popups
 // that explain the consequences before anything is changed.
 var encryptionState = null; // the last answer of the server
 var encryptionTimer = null;

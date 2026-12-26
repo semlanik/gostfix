@@ -6,32 +6,15 @@
         <script src="/js/notifications.js"></script>
         <script src="/js/account.js"></script>
         <script src="/js/encryption.js"></script>
+        <script src="/js/settings.js"></script>
         <script>
             $(document).ready(function() {
                 loadStatusLine(lastMailbox())
                 initControls()
                 initThemes()
-
-                addValidation('#fullNameField', null, validateFullName)
-                addValidation('#passwordField', null, validatePassword)
+                initSettings()
                 initEncryption()
             })
-
-            function update() {
-                var formValue = $('#updateForm').serialize()
-                $.ajax({
-                    url: "/settings",
-                    type: "PATCH",
-                    data: formValue,
-                    success: function(result) {
-                        showToast(Severity.Normal, "User information updated successfully")
-                        loadStatusLine(lastMailbox())
-                    },
-                    error: function(jqXHR, textStatus, errorThrown) {
-                        showToast(Severity.Warning, "Unable to update user information: " + errorThrown + " " + textStatus)
-                    }
-                })
-            }
         </script>
     </head>
     <body>
@@ -64,42 +47,60 @@
         </dialog>
         <div class="page settings">
             <div id="statusLine"></div>
-            <nav class="side">
+            <nav id="settingsMenu" class="side" aria-label="Settings">
                 <button type="button" class="folder" onclick="window.history.back();">Back</button>
-                <button type="button" class="folder current">User settings</button>
+                <button type="button" class="folder" data-page="user">User settings</button>
+                <button type="button" class="folder" data-page="security">Security</button>
+                <button type="button" class="folder" data-page="appearance">Appearance</button>
             </nav>
             <main class="content card">
-                <section class="section">
-                    <h1>User settings</h1>
-                    <form id="updateForm" onsubmit="update(); return false;" novalidate>
-                        <div class="field bad">
-                            <label for="fullNameField">Full name</label>
-                            <input id="fullNameField" name="fullName" type="text" required maxlength="128" autocomplete="off" placeholder=" " value="{{.FullName}}">
-                        </div>
-                        <div class="field password bad">
-                            <label for="passwordField">New password</label>
-                            <input id="passwordField" name="password" type="password" maxlength="72" autocomplete="off" placeholder=" ">
-                            <button type="button" class="iconBtn" title="Show the password" aria-label="Show the password"><span class="icon icon-eye"></span></button>
-                        </div>
-                        <div class="field">
-                            <label for="oldPasswordField">Current password</label>
-                            <input id="oldPasswordField" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
-                        </div>
-                        <button id="updateButton" type="submit" class="btn">Update</button>
-                    </form>
-                </section>
-                <section class="section">
-                    <h1>Theme</h1>
-                    <div id="themes" class="row wrap" role="radiogroup" aria-label="Theme"></div>
-                    <p class="soft">For this browser only.</p>
-                </section>
-                <section id="encryption" class="section">
-                    <h1>Encryption</h1>
-                    <p id="encryptionNote"></p>
-                    <div id="encryptionMailboxes"></div>
-                    <button id="encryptionUnlock" type="button" class="btn" style="display: none;">Enter recovery key</button>
-                    <button id="encryptionRecovery" type="button" class="btn second" style="display: none;">New recovery key</button>
-                </section>
+                <div id="user" class="settingsPage" hidden>
+                    <section class="section">
+                        <h1>User settings</h1>
+                        <form id="userForm" novalidate>
+                            <div class="field bad">
+                                <label for="fullNameField">Full name</label>
+                                <input id="fullNameField" name="fullName" type="text" required maxlength="128" autocomplete="off" placeholder=" " value="{{.FullName}}">
+                            </div>
+                            <div class="field">
+                                <label for="userOldPassword">Current password</label>
+                                <input id="userOldPassword" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
+                            </div>
+                            <button type="submit" class="btn">Update</button>
+                        </form>
+                    </section>
+                </div>
+                <div id="security" class="settingsPage" hidden>
+                    <section class="section">
+                        <h1>Password</h1>
+                        <form id="passwordForm" novalidate>
+                            <div class="field password bad">
+                                <label for="passwordField">New password</label>
+                                <input id="passwordField" name="password" type="password" required maxlength="72" autocomplete="off" placeholder=" ">
+                                <button type="button" class="iconBtn" title="Show the password" aria-label="Show the password"><span class="icon icon-eye"></span></button>
+                            </div>
+                            <div class="field">
+                                <label for="passwordOldPassword">Current password</label>
+                                <input id="passwordOldPassword" name="oldPassword" type="password" required maxlength="72" autocomplete="off">
+                            </div>
+                            <button type="submit" class="btn">Change password</button>
+                        </form>
+                    </section>
+                    <section id="encryption" class="section">
+                        <h1>Encryption</h1>
+                        <p id="encryptionNote"></p>
+                        <div id="encryptionMailboxes"></div>
+                        <button id="encryptionUnlock" type="button" class="btn" style="display: none;">Enter recovery key</button>
+                        <button id="encryptionRecovery" type="button" class="btn second" style="display: none;">New recovery key</button>
+                    </section>
+                </div>
+                <div id="appearance" class="settingsPage" hidden>
+                    <section class="section">
+                        <h1>Theme</h1>
+                        <div id="themes" class="row wrap" role="radiogroup" aria-label="Theme"></div>
+                        <p class="soft">For this browser only.</p>
+                    </section>
+                </div>
             </main>
             {{template "foot" .}}
         </div>

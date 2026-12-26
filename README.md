@@ -245,9 +245,9 @@ lmtp_destination_concurrency_limit = 2
 
 ## Encrypted mailboxes
 
-Users can encrypt each of their mailboxes in the settings of the web interface. It is off until they turn it on. Whoever gets the
-database, the attachments or a backup then can't read the texts and attachments of these mails without the password of the user.
-Existing mails are encrypted in the background, and decrypted again if the user turns it off.
+Users can encrypt each of their mailboxes in the settings of the web interface, under Security. It is off until they turn it on.
+Whoever gets the database, the attachments or a backup then can't read the texts and attachments of these mails without the password
+of the user. Existing mails are encrypted in the background, and decrypted again if the user turns it off.
 
 - **Without the password and the recovery key these mails are lost**, the administrator can't help. The recovery key is shown once,
   when the first mailbox is encrypted. A new one can be made in the settings.
@@ -267,16 +267,18 @@ old one. `-lock-mails` sets it anyway:
 docker compose run --rm gostfix manage user add bob@example.com -update-existing -lock-mails
 ```
 
-The user signs in with the new password and enters the recovery key in the settings, until then the encrypted mails stay locked. If
-the recovery key is lost too, the encryption can still be turned off for new mail, the old texts and attachments stay unreadable.
+The user signs in with the new password and enters the recovery key in the settings under Security, until then the encrypted mails
+stay locked. If the recovery key is lost too, the encryption can still be turned off for new mail, the old texts and attachments
+stay unreadable.
 
 An older gostfix refuses the data of this version, also if nobody encrypts a mailbox. The update itself changes no mails.
 Without gostfixwizard, stop gostfix and run `gostfixmanage migrate` once after the update.
 
 ## Own theme
 
-The web interface has a light and a dark theme, everybody chooses in the settings. All colors, shapes, sizes and icons are in the
-first part of `web/css/gostfix.css`. For an own theme add one block there with the values that differ from the light one:
+The web interface has a light and a dark theme, everybody chooses in the settings under Appearance. All colors, shapes, sizes and
+icons are in the first part of `web/css/gostfix.css`. For an own theme add one block there with the values that differ from the
+light one:
 
 ```css
 [data-theme=ocean] {

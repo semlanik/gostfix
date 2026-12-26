@@ -69,7 +69,7 @@ func (s *Server) handleMailDetails(w http.ResponseWriter, user, mailId string) {
 
 	document := mailDocument(mail)
 	if locked {
-		document = textDocument("This mail is encrypted. Sign in again, or open the settings and enter your recovery key.")
+		document = textDocument("This mail is encrypted. Sign in again, or enter your recovery key in the settings under Security.")
 		w.Header().Set("X-Mail-Locked", "true")
 	} else {
 		_ = s.storage.SetRead(user, mailId, true)

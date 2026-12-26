@@ -406,7 +406,7 @@ function downloadAttachment(attachmentId, filename) {
         },
         error: function(jqXHR, textStatus, errorThrown) {
             if (jqXHR.status == 423) {
-                showToast(Severity.Critical, 'The attachment is encrypted. Sign in again, or open the settings and enter your recovery key.');
+                showToast(Severity.Critical, 'The attachment is encrypted. Sign in again, or enter your recovery key in the settings under Security.');
                 return;
             }
             showToast(Severity.Critical, 'Unable to download attachment: ' + errorThrown + ' ' + textStatus);

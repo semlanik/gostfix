@@ -971,6 +971,7 @@ dialog::backdrop {
 
     .side {
         flex-direction: row;
+        flex-wrap: wrap;
     }
 
     .mail {
