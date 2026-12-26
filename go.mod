@@ -17,7 +17,7 @@ require (
 	github.com/jhillyerd/enmime/v2 v2.5.0
 	github.com/pkg/profile v1.7.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
-	go.yaml.in/yaml/v3 v3.0.6
+	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0

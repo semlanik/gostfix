@@ -6,7 +6,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // SetMongoTag changes the image tag of the MongoDB container in compose.yaml and
