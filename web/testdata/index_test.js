@@ -541,6 +541,29 @@ test('marking a mail as read', async () => {
     assert.ok(!page.hasClass('#maila1', 'read'));
 });
 
+test('marking a mail as read fails', async () => {
+    const page = await open('Inbox', 0, 3, ['a1', 'a2', 'a3']);
+    page.addClass('#maila1', 'unread');
+    page.addClass('#maila2', 'unread');
+    page.addClass('#maila3', 'unread');
+    page.js.setRead('a1', true);
+    await page.fail(page.take('updateMail', ['a1'], {read: true})[0]);
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to change the read state: failed'}]);
+    assert.ok(page.hasClass('#maila1', 'unread'));
+    assert.ok(!page.hasClass('#maila1', 'read'));
+
+    page.js.addToSelectionList('a2');
+    page.js.addToSelectionList('a3');
+    page.js.toggleSelectionRead();
+    const requests = page.take('updateMail', ['a2', 'a3'], {read: true});
+    await page.fail(requests[0]);
+    await page.succeed(requests[1]);
+    assert.strictEqual(page.toasts.length, 2);
+    assert.ok(page.hasClass('#maila2', 'unread'));
+    assert.ok(page.hasClass('#maila3', 'read'));
+    assert.ok(!page.hasClass('#maila3', 'unread'));
+});
+
 test('an attachment is put together', async () => {
     const page = await open('Inbox', 0, 1, ['a1']);
     page.download = async function*(request) {

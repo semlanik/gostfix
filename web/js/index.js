@@ -294,7 +294,9 @@ function setRead(mailId, read) {
         $('#mail'+mailId).removeClass(read ? 'unread' : 'read');
         $('#mail'+mailId).addClass(read ? 'read' : 'unread');
         checkMailUnread();
-    }, function() {});
+    }, function(error) {
+        showToast(Severity.Critical, 'Unable to change the read state: ' + api.failure(error).text);
+    });
 }
 
 function toggleRead(mailId) {

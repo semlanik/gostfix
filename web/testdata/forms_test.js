@@ -42,7 +42,7 @@ test('every digit makes a password strong', () => {
 
 // A name is only good if the server says so, and only for the name that is there now.
 test('a taken name and a late answer', async () => {
-    const requests = [], timers = [];
+    const requests = [], timers = [], toasts = [];
     const field = {value: '', classes: new Set()};
     const button = {disabled: true};
     const div = {addClass: name => field.classes.add(name), removeClass: name => field.classes.delete(name)};
@@ -52,6 +52,8 @@ test('a taken name and a late answer', async () => {
         $: selector => selector == '#form' ? form : input,
         setTimeout: callback => timers.push(callback),
         clearTimeout: id => { timers[id - 1] = () => {}; },
+        Severity: {Critical: 3},
+        showToast: (severity, message) => toasts.push({severity: severity, message: message}),
         api: {failure: error => error, registration: {checkName: request => new Promise((resolve, reject) => requests.push({...request, resolve: resolve, reject: reject}))}},
     });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/forms.js'), 'utf8'), page);
@@ -70,12 +72,36 @@ test('a taken name and a late answer', async () => {
     requests[1].resolve({available: true});
     await settle();
     assert.ok(field.classes.has('bad') && button.disabled, 'the answer is for carol');
-    requests[2].reject({code: 'UNAVAILABLE'});
+    requests[2].reject({code: 'UNAVAILABLE', text: 'no answer'});
     await settle();
     assert.ok(field.classes.has('bad') && button.disabled);
+    assert.deepStrictEqual(toasts, [{severity: 3, message: 'Unable to check the name: no answer'}]);
+
+    type('erin');
+    type('frank');
+    requests[3].reject({code: 'UNAVAILABLE', text: 'too late'});
+    await settle();
+    assert.strictEqual(toasts.length, 1);
 
     type('dave');
-    requests[3].resolve({available: true});
+    requests[5].resolve({available: true});
     await settle();
     assert.ok(!field.classes.has('bad') && !button.disabled);
+
+    type('gina');
+    type('gina');
+    requests[7].resolve({available: true});
+    await settle();
+    requests[6].reject({code: 'UNAVAILABLE', text: 'too late'});
+    await settle();
+    assert.strictEqual(toasts.length, 1);
+    assert.ok(!field.classes.has('bad'));
+
+    type('alice');
+    type('alice');
+    requests[9].resolve({available: false});
+    await settle();
+    requests[8].reject({code: 'UNAVAILABLE', text: 'too late'});
+    await settle();
+    assert.strictEqual(toasts.length, 1, 'the newer answer counts');
 });

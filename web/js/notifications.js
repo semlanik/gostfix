@@ -4,10 +4,12 @@ const Severity = {
     Critical: 3,
 }
 
+var toastTimer = null;
+
 function showToast(severity, text) {
     var toast = $('#toast');
     if (!toast.length) {
-        $('body').append('<div id="toast" class="toast hidden"></div>');
+        $('body').append('<div id="toast" class="toast hidden" role="alert"></div>');
         toast = $('#toast');
     }
 
@@ -32,7 +34,9 @@ function showToast(severity, text) {
 
 
     toast.removeClass('hidden');
-    setTimeout(function() {
+    clearTimeout(toastTimer);
+    // Else the timer of the toast before hides this one too early.
+    toastTimer = setTimeout(function() {
         toast.addClass('hidden');
-    }, 2000);
+    }, severity === Severity.Normal ? 2000 : 5000);
 }

@@ -129,9 +129,8 @@
 
 - [x] **Show "Folder is empty" in empty folders.**
 
-- [ ] **Error toasts for failures, like an unsuccessful login.**
-  - A failed login only shows the login page again, without a reason.
-  - Changing the read state of a mail fails silently (`setRead` in `web/js/index.js`).
+- [x] **Error toasts for failures, like an unsuccessful login.** A failed login, a failed change of the read state and a failed check of
+  the name in the registration show a toast. Errors stay for 5 seconds, and a second toast isn't hidden by the timer of the first.
 
 - [ ] **Search in all mails, and a filter for the current folder.**
 

@@ -115,10 +115,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Otherwise make sure user logged out and show login page
 	s.logout(w, r)
+	// Not why: the page must not tell who has an account.
 	fmt.Fprint(w, s.templater.ExecuteLogin(&struct {
 		Version string
 		Signup  template.HTML
-	}{build.Version, signupTemplate}))
+		Failed  bool
+	}{build.Version, signupTemplate, r.Method == http.MethodPost}))
 }
 
 // unlockKeys never prevents a login: without the keys only encrypted mails stay

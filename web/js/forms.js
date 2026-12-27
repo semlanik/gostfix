@@ -67,9 +67,11 @@ function validateField(element, form) {
 //Email validation
 const emailRegex = /^[a-zA-Z]+[\w\d\._-]*$/;
 var emailInputTimer = null;
+var emailRequest = 0; // the newest check of a name, answers of older ones are ignored
 function validateEmail(name, form) {
     var element = $(name);
     var fieldDiv = element.parent();
+    const request = ++emailRequest;
     fieldDiv.addClass('bad');
     clearTimeout(emailInputTimer);
     validateForm(form);
@@ -77,13 +79,16 @@ function validateEmail(name, form) {
         return;
     }
     emailInputTimer = setTimeout(function() {
-        const value = element.val();
         // The field stays bad until the server says that this name is free.
-        api.registration.checkName({name: value}).then(function(answer) {
-            if (answer.available && element.val() == value) {
+        api.registration.checkName({name: element.val()}).then(function(answer) {
+            if (answer.available && request == emailRequest) {
                 fieldDiv.removeClass('bad');
                 validateForm(form);
             }
-        }, function() {});
+        }, function(error) {
+            if (request == emailRequest) {
+                showToast(Severity.Critical, 'Unable to check the name: ' + api.failure(error).text);
+            }
+        });
     }, 200);
 }

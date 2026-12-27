@@ -53,6 +53,11 @@ func TestFormsJS(t *testing.T) { runNodeTest(t, "js/forms.js", "testdata/forms_t
 // TestThemeJS runs the tests of js/theme.js.
 func TestThemeJS(t *testing.T) { runNodeTest(t, "js/theme.js", "testdata/theme_test.js") }
 
+// TestNotificationsJS runs the tests of js/notifications.js.
+func TestNotificationsJS(t *testing.T) {
+	runNodeTest(t, "js/notifications.js", "testdata/notifications_test.js")
+}
+
 func runNodeTest(t *testing.T, script, tests string) {
 	node, err := exec.LookPath("node")
 	if err != nil {
