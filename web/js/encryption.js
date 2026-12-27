@@ -3,6 +3,7 @@
 var encryptionState = null; // the last answer of the server
 var encryptionTimer = null;
 var encryptionAction = null; // what the open popup asks for
+var recoveryDone = ''; // the toast after the popup with the recovery key, which would hide it
 
 const encryptionInterval = 2000;
 
@@ -165,8 +166,11 @@ function confirmEncryption() {
         if (encryptionAction === current) {
             closeEncryptionDialog();
         }
+        const done = current.action == 'on' ? 'Encryption turned on for ' + current.mailbox.mailbox : '';
         if (answer.recoveryKey) {
-            showRecoveryKey(answer.recoveryKey);
+            showRecoveryKey(answer.recoveryKey, done);
+        } else if (done) {
+            showToast(Severity.Normal, done);
         }
         loadEncryption();
     }, function(error) {
@@ -208,7 +212,8 @@ function encryptionError(failure, action) {
     return 'The server couldn\'t do it. Nothing was lost, try again.';
 }
 
-function showRecoveryKey(key) {
+function showRecoveryKey(key, done) {
+    recoveryDone = done;
     $('#recoveryKey').text(key);
     $('#recoveryDialog')[0].showModal();
 }
@@ -233,6 +238,10 @@ function initEncryption() {
     $('#recoveryStored').on('click', function() {
         $('#recoveryKey').text('');
         $('#recoveryDialog')[0].close();
+        if (recoveryDone) {
+            showToast(Severity.Normal, recoveryDone);
+            recoveryDone = '';
+        }
     });
     loadEncryption();
 }

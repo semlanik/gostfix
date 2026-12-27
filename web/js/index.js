@@ -32,7 +32,7 @@ var maxMailSize = 0; // bytes
 var pageMax = 10;
 var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
 var pendingMoves = 0; // requests that remove or restore a mail
-var mailsMoved = false;
+var moves = newMoves(); // what the requests of pendingMoves did
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 const emailEndRegex = /[;,\s]/;
 
@@ -306,17 +306,17 @@ function toggleRead(mailId) {
 
 function removeMail(mailId, callback) {
     pendingMoves++;
-    const request = currentFolder == 'Trash' ? api.mail.deleteMail({id: mailId}) : api.mail.updateMail({id: mailId, trash: true});
+    const kind = currentFolder == 'Trash' ? 'deleted' : 'trashed'; // the folder may change before the answer
+    const request = kind == 'deleted' ? api.mail.deleteMail({id: mailId}) : api.mail.updateMail({id: mailId, trash: true});
     request.then(function() {
         removeFromSelectionList(mailId);
         $('#mail'+mailId).remove();
         if (callback) {
             callback(mailId);
         }
-        moveFinished(true);
+        moveFinished(kind);
     }, function(error) {
-        showToast(Severity.Critical, 'Unable to remove mail: ' + api.failure(error).text);
-        moveFinished(false);
+        moveFinished(kind, api.failure(error).text);
     });
 }
 
@@ -330,26 +330,68 @@ function restoreMail(mailId, callback) {
         if (callback) {
             callback();
         }
-        moveFinished(true);
+        moveFinished('restored');
     }, function(error) {
-        showToast(Severity.Critical, 'Unable to restore mail: ' + api.failure(error).text);
-        moveFinished(false);
+        moveFinished('restored', api.failure(error).text);
     });
 }
 
-// Many mails can be moved at once, the list is loaded when the last request is finished.
-function moveFinished(success) {
-    if (success) {
-        mailsMoved = true;
+function newMoves() {
+    return {deleted: {done: 0, failed: 0}, trashed: {done: 0, failed: 0}, restored: {done: 0, failed: 0}, error: ''};
+}
+
+// Many mails can be moved at once: the list is loaded and the toast is shown when the
+// last request is finished. error is the reason, undefined after a success.
+function moveFinished(kind, error) {
+    if (error === undefined) {
+        moves[kind].done++;
+    } else {
+        moves[kind].failed++;
+        moves.error = error;
     }
     pendingMoves--;
-    if (pendingMoves > 0 || !mailsMoved) {
+    if (pendingMoves > 0) {
         return;
     }
-    mailsMoved = false;
-    if (listRequest !== null) {
+    const finished = moves;
+    moves = newMoves();
+    showMoves(finished);
+    if (finished.deleted.done + finished.trashed.done + finished.restored.done > 0 && listRequest !== null) {
         updateMailList(listRequest.folder, listRequest.page, true);
     }
+}
+
+function mailCount(number) {
+    return number + (number == 1 ? ' mail' : ' mails');
+}
+
+// One toast for everything: a second one would hide the failures.
+function showMoves(finished) {
+    const done = [], failed = [];
+    const addDone = function(number, text) {
+        if (number > 0) {
+            done.push(mailCount(number) + text);
+        }
+    };
+    const addFailed = function(number, action) {
+        if (number > 0) {
+            failed.push('Unable to ' + action + ' ' + (number == 1 ? 'mail' : mailCount(number)));
+        }
+    };
+    addDone(finished.deleted.done, ' deleted');
+    addDone(finished.trashed.done, ' moved to trash');
+    addDone(finished.restored.done, ' restored');
+    addFailed(finished.deleted.failed + finished.trashed.failed, 'remove');
+    addFailed(finished.restored.failed, 'restore');
+
+    const texts = [];
+    if (done.length > 0) {
+        texts.push(done.join(', '));
+    }
+    if (failed.length > 0) {
+        texts.push(failed.join(', ') + ': ' + finished.error);
+    }
+    showToast(failed.length > 0 ? Severity.Critical : Severity.Normal, texts.join('. '));
 }
 
 async function downloadAttachment(attachmentId, filename) {

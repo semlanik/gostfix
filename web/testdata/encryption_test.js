@@ -32,7 +32,7 @@ function element() {
 }
 
 function load() {
-    const elements = {}, requests = [], timers = [];
+    const elements = {}, requests = [], timers = [], toasts = [];
     const $ = selector => selector.startsWith('#') ? elements[selector] = elements[selector] || element() : element();
     const api = {background: {background: true}, failure: error => error, settings: {}};
     for (const name of ['getEncryption', 'setEncryption', 'createRecoveryKey', 'unlockKeys']) {
@@ -40,11 +40,11 @@ function load() {
             requests.push({name: name, request: {...request}, options: options, resolve: resolve, reject: reject});
         });
     }
-    const context = vm.createContext({$: $, api: api, setTimeout: callback => timers.push(callback), clearTimeout: () => {}});
+    const context = vm.createContext({$: $, api: api, Severity: {Normal: 1, Critical: 3}, showToast: (severity, message) => toasts.push({severity: severity, message: message}), setTimeout: callback => timers.push(callback), clearTimeout: () => {}});
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/encryption.js'), 'utf8'), context);
     context.initEncryption();
     const page = {
-        $: $, requests: requests, timers: timers,
+        $: $, requests: requests, timers: timers, toasts: toasts,
         succeed: async (request, answer) => { request.resolve(answer); await settle(); },
         fail: async (request, error) => { request.reject(error); await settle(); },
         answer: async state => {
@@ -131,10 +131,14 @@ test('turning on explains, asks and shows the recovery key once', async () => {
     page.$('#recoveryDialog').close();
     assert.ok(page.$('#recoveryDialog').open, 'the second Escape closes the recovery key');
     assert.strictEqual(page.$('#recoveryKey').content, 'ABCD-EFGH');
+    assert.deepStrictEqual(page.toasts, [], 'the popup would hide it');
     page.$('#recoveryStored').handlers.click();
     assert.ok(!page.$('#recoveryDialog').open);
     assert.strictEqual(page.$('#recoveryKey').content, '');
     assert.strictEqual(page.requests.length, 3, 'the state is loaded again');
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: 'Encryption turned on for a@example.com'}]);
+    page.$('#recoveryStored').handlers.click();
+    assert.strictEqual(page.toasts.length, 1);
 });
 
 test('cancel changes nothing', async () => {
@@ -153,6 +157,9 @@ test('turning off with locked keys warns', async () => {
     await page.answer({locked: true, mailboxes: [mailbox({state: 'on'})]});
     page.press('Turn off');
     assert.match(page.popup(), /stay unreadable until you enter your recovery key/);
+    page.submit();
+    await page.succeed(page.requests.at(-1), {recoveryKey: ''});
+    assert.deepStrictEqual(page.toasts, []);
 });
 
 test('errors stay in the popup', async () => {
@@ -189,6 +196,8 @@ test('trying again keeps the direction', async () => {
         assert.strictEqual(page.requests.at(-1).name, 'setEncryption');
         assert.strictEqual(page.requests.at(-1).request.on, on);
         assert.ok(!page.$('#encryptionRecoveryKeyField').shown);
+        await page.succeed(page.requests.at(-1), {recoveryKey: ''});
+        assert.deepStrictEqual(page.toasts, []);
     }
 });
 
@@ -203,6 +212,8 @@ test('a new recovery key', async () => {
     assert.deepStrictEqual(page.requests.at(-1).request, {password: 'secret'});
     await page.succeed(page.requests.at(-1), {recoveryKey: 'ABCD-EFGH'});
     assert.strictEqual(page.$('#recoveryKey').content, 'ABCD-EFGH');
+    page.$('#recoveryStored').handlers.click();
+    assert.deepStrictEqual(page.toasts, []);
 });
 
 test('the state can not be read', async () => {
@@ -219,10 +230,12 @@ test('a second mailbox has no recovery key of its own', async () => {
     page.submit();
     await page.fail(page.requests.at(-1), failure('INVALID_ARGUMENT'));
     assert.match(page.$('#encryptionError').content, /can't be changed/);
+    assert.deepStrictEqual(page.toasts, []);
     page.submit();
     await page.succeed(page.requests.at(-1), {recoveryKey: ''});
     assert.ok(!page.$('#recoveryDialog').open);
     assert.ok(!page.$('#encryptionDialog').open);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: 'Encryption turned on for a@example.com'}]);
 });
 
 // Unlocking has no recovery key in its answer.
@@ -235,6 +248,7 @@ test('unlocking', async () => {
     assert.ok(!page.$('#encryptionDialog').open);
     assert.ok(!page.$('#recoveryDialog').open);
     assert.strictEqual(page.requests.at(-1).name, 'getEncryption');
+    assert.deepStrictEqual(page.toasts, []);
 });
 
 test('Escape forgets the password', async () => {

@@ -425,6 +425,7 @@ test('failed removals', async () => {
     await page.succeed(first);
     await page.fail(second);
     await page.answer('Trash', 0, 1, ['a2']);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 3, message: '1 mail deleted. Unable to remove mail: failed'});
     assert.deepStrictEqual(page.rows(), ['a2']);
     page.js.restoreMail('a2');
     await page.fail(page.take('updateMail', ['a2'], {trash: false})[0]);
@@ -432,6 +433,108 @@ test('failed removals', async () => {
     page.js.restoreMail('a2');
     await page.succeed(page.take('updateMail', ['a2'], {trash: false})[0]);
     await page.answer('Trash', 0, 0, []);
+});
+
+test('the number of deleted mails', async () => {
+    const page = await open('Trash', 0, 3, ['a1', 'a2', 'a3']);
+    ['a1', 'a2', 'a3'].forEach(page.js.addToSelectionList);
+    page.js.removeSelection();
+    const [first, second, third] = page.take('deleteMail', ['a1', 'a2', 'a3']);
+    await page.succeed(first);
+    await page.succeed(second);
+    assert.deepStrictEqual(page.toasts, []);
+    await page.succeed(third);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '3 mails deleted'}]);
+});
+
+test('the number of mails moved to the trash', async () => {
+    const page = await open('Inbox', 0, 3, ['a1', 'a2', 'a3']);
+    page.js.removeMail('a1');
+    await page.succeed(page.take('updateMail', ['a1'], {trash: true})[0]);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 1, message: '1 mail moved to trash'});
+    await page.answer('Inbox', 0, 2, ['a2', 'a3']);
+    page.js.addToSelectionList('a2');
+    page.js.addToSelectionList('a3');
+    page.js.removeSelection();
+    const [first, second] = page.take('updateMail', ['a2', 'a3'], {trash: true});
+    await page.succeed(first);
+    await page.succeed(second);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 1, message: '2 mails moved to trash'});
+});
+
+test('the number of restored mails', async () => {
+    const page = await open('Trash', 0, 2, ['a1', 'a2']);
+    page.js.addToSelectionList('a1');
+    page.js.addToSelectionList('a2');
+    page.js.restoreSelection();
+    const [first, second] = page.take('updateMail', ['a1', 'a2'], {trash: false});
+    await page.succeed(first);
+    await page.succeed(second);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '2 mails restored'}]);
+});
+
+test('some mails fail', async () => {
+    const page = await open('Inbox', 0, 4, ['a1', 'a2', 'a3', 'a4']);
+    ['a1', 'a2', 'a3', 'a4'].forEach(page.js.addToSelectionList);
+    page.js.removeSelection();
+    const [first, second, third, fourth] = page.take('updateMail', ['a1', 'a2', 'a3', 'a4'], {trash: true});
+    await page.fail(first);
+    await page.fail(second);
+    await page.succeed(third);
+    await page.succeed(fourth);
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: '2 mails moved to trash. Unable to remove 2 mails: failed'}]);
+    await page.answer('Inbox', 0, 2, ['a1', 'a2']);
+    page.js.restoreMail('a1');
+    page.js.restoreMail('a2');
+    const [firstRestore, secondRestore] = page.take('updateMail', ['a1', 'a2'], {trash: false});
+    await page.fail(firstRestore);
+    await page.fail(secondRestore);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 3, message: 'Unable to restore 2 mails: failed'});
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('deleted and restored at the same time', async () => {
+    const page = await open('Trash', 0, 2, ['a1', 'a2']);
+    page.js.removeMail('a1');
+    page.js.restoreMail('a2');
+    const [deletion] = page.take('deleteMail', ['a1']);
+    const [restoration] = page.take('updateMail', ['a2'], {trash: false});
+    await page.succeed(deletion);
+    await page.succeed(restoration);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '1 mail deleted, 1 mail restored'}]);
+});
+
+test('the folder changes before the answer', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.removeMail('a1');
+    const [request] = page.take('deleteMail', ['a1']);
+    page.js.currentFolder = 'Inbox';
+    await page.succeed(request);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '1 mail deleted'}]);
+});
+
+test('a failure without a reason', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.removeMail('a1');
+    const [request] = page.take('deleteMail', ['a1']);
+    await page.fail(request, {code: 'INTERNAL', reason: '', text: ''});
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to remove mail: '}]);
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('removing and restoring fail', async () => {
+    const page = await open('Trash', 0, 3, ['a1', 'a2', 'a3']);
+    page.js.removeMail('a1');
+    page.js.currentFolder = 'Inbox';
+    page.js.removeMail('a2');
+    page.js.restoreMail('a3');
+    const [firstDeletion] = page.take('deleteMail', ['a1']);
+    const [secondRemoval] = page.take('updateMail', ['a2'], {trash: true});
+    const [restoration] = page.take('updateMail', ['a3'], {trash: false});
+    await page.fail(firstDeletion);
+    await page.fail(secondRemoval);
+    await page.fail(restoration, {code: 'UNAVAILABLE', reason: '', text: 'the last reason'});
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to remove 2 mails, Unable to restore mail: the last reason'}]);
 });
 
 test('going to another folder and back at once', async () => {

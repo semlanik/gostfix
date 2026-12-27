@@ -50,6 +50,9 @@ func TestEncryptionJS(t *testing.T) {
 // TestFormsJS runs the tests of js/forms.js.
 func TestFormsJS(t *testing.T) { runNodeTest(t, "js/forms.js", "testdata/forms_test.js") }
 
+// TestSettingsJS runs the tests of js/settings.js.
+func TestSettingsJS(t *testing.T) { runNodeTest(t, "js/settings.js", "testdata/settings_test.js") }
+
 // TestThemeJS runs the tests of js/theme.js.
 func TestThemeJS(t *testing.T) { runNodeTest(t, "js/theme.js", "testdata/theme_test.js") }
 
