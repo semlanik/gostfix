@@ -38,10 +38,21 @@ func (e *installation) installedVersion(ctx context.Context, runner wizard.Runne
 	if note != "" {
 		e.inspection.Note(note)
 	}
+	if o.Connected && o.Attempt == nil && e.usesDatabase(ctx, runner) {
+		e.inspection.Options.Connected = false
+	}
 	if note := e.otherServer(ctx, runner); note != "" {
 		e.inspection.Note(note)
 	}
 	return nil
+}
+
+// usesDatabase tells if the installed gostfix serves, so somebody started it by hand.
+// It refuses a database of another format, so that isn't unknown anymore.
+func (e *installation) usesDatabase(ctx context.Context, runner wizard.Runner) bool {
+	dir := e.inspection.Options.DataDir
+	id, err := wizard.RunningImage(ctx, runner, dir)
+	return err == nil && id == e.imageID && wizard.Serves(ctx, runner, dir)
 }
 
 // otherServer tells if another image than the installed one runs.
@@ -141,13 +152,21 @@ func (e *installation) manualChanges() string {
 	return b.String()
 }
 
-// confirmMigration asks for a backup that the wizard can't make.
-func confirmMigration(ctx context.Context, fio wizard.FormIO, o wizard.Options) error {
+// confirmMigration asks for a backup that the wizard can't make. Nothing may write to
+// the database anymore. found is the installation until now, or nil.
+func confirmMigration(ctx context.Context, fio wizard.FormIO, o wizard.Options, found *wizard.Options) error {
 	if !o.Migrate || o.Mongo.Mode != wizard.MongoExternal {
 		return nil
 	}
-	return confirmed(wizard.Confirm(ctx, fio, "I backed up this database, continue?", fmt.Sprintf(
-		"The data is converted to a new format, and gostfix can't undo that. The database on %s is not in the backup of the wizard: going back to the present version needs your own backup of it. Make one now.", o.Mongo.Host)))
+	text := fmt.Sprintf("If the database on %s is of an older gostfix, it is converted to the new format: old marks of folder and trash change, the texts of mails don't. "+
+		"gostfix can't undo that, and the database is not in the backup of the wizard: going back needs your own backup of it. "+
+		"Stop every other gostfix that uses this database, and make the backup now. A new, empty database needs none.", o.Mongo.Host)
+	if found != nil && found.Attempt != nil && found.Attempt.NeedsDatabase() && o.SameDatabase(found.Attempt.BackupState()) {
+		text += fmt.Sprintf("\nAn earlier update with this database didn't finish, so it may be converted in part. Don't overwrite a backup of %s: going back to %s needs the database of that time.", stoppedAt(*found.Attempt), found.Attempt.Name())
+	} else if found != nil && found.Connected && o.SameDatabase(*found) {
+		text += "\nAn earlier run with this database didn't finish, so it may be converted in part. Don't overwrite a backup that you made before that run: only an unconverted database can be used with an older gostfix."
+	}
+	return confirmed(wizard.Confirm(ctx, fio, "I backed up this database, continue?", text))
 }
 
 func confirmed(ok bool, err error) error {
@@ -185,7 +204,7 @@ func (e *installation) deploy(ctx context.Context, fio wizard.FormIO, runner wiz
 		}
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
-	if err := e.backUp(ctx, runner, out, o.DataDir); err != nil {
+	if err := e.backUp(ctx, fio, runner, *o); err != nil {
 		discard(ctx, runner, wizard.ImageNew)
 		return err
 	}
@@ -204,7 +223,7 @@ func (e *installation) replace(ctx context.Context, runner wizard.Runner, compos
 		found = *o // what was found isn't complete, nothing can be installed with it
 	}
 	found.BeginAttempt(e.recovery())
-	o.Attempt, o.Previous = found.Attempt, found.Previous
+	o.Attempt, o.Previous, o.Restoring = found.Attempt, found.Previous, found.Restoring
 	if err := wizard.SaveState(o.DataDir, found); err != nil {
 		return err
 	}
@@ -323,7 +342,12 @@ func (e *installation) failed(ctx context.Context, fio wizard.FormIO, runner wiz
 		}
 		return reason // no, or there are no more answers
 	}
-	if err := b.run(ctx, runner, compose, fio.Out); err != nil {
+	err = b.run(ctx, fio, runner, compose)
+	e.touched = b.touched
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, wizard.ErrAborted) {
+			return reason // the database isn't restored
+		}
 		return fmt.Errorf("%w\nGoing back failed too: %w", reason, err)
 	}
 	e.runs = true
@@ -336,6 +360,7 @@ type goingBack struct {
 	attempt  bool           // it is Options.Attempt, not Previous
 	present  wizard.Options // state of the present installation
 	copied   bool           // the present data is in a backup already
+	touched  bool           // the user restores the external database, or has done it
 	saved    string         // where the present data goes
 	warning  string         // for the confirmation
 	other    bool           // another image than the one of recovery runs afterwards
@@ -357,7 +382,7 @@ func (b *goingBack) possible() error {
 	}
 	database := ""
 	if r.NeedsDatabase() {
-		database = " Restore the external database to its state of " + backupDate(r.Backup) + "."
+		database = fmt.Sprintf(" Restore the external database on %s to its state of %s.", r.BackupState().Mongo.Host, stoppedAt(r))
 	}
 	return fmt.Errorf("the wizard can't go back to %s, because %s is a mount point or contains one and can't be replaced as a whole. By hand: run \"docker compose down\" there, move its content away, and copy the content of %s into it with \"cp -a\" as root. A mounted directory stays in its place, only its content is replaced.%s Then run \"docker tag %s %s\", and \"docker compose up -d --wait\" in %s",
 		r.Name(), dir, r.Backup, database, r.ImageID, wizard.ImageLocal, dir)
@@ -365,7 +390,7 @@ func (b *goingBack) possible() error {
 
 func (b *goingBack) confirm(ctx context.Context, fio wizard.FormIO, title string, def bool) error {
 	b.saved = wizard.FreeBackupDir(b.present.DataDir, time.Now())
-	r, date := b.recovery, backupDate(b.recovery.Backup)
+	r, date := b.recovery, stoppedAt(b.recovery)
 	old := r.BackupState()
 	var text strings.Builder
 	fmt.Fprintf(&text, "The mail server will be stopped, and %s is started again with its settings, passwords and certificates of %s.\n", r.Name(), date)
@@ -383,14 +408,30 @@ func (b *goingBack) confirm(ctx context.Context, fio wizard.FormIO, title string
 	if b.warning != "" {
 		fmt.Fprintf(&text, "Warning: %s\n", b.warning)
 	}
-	if err := confirmed(wizard.ConfirmDefault(ctx, fio, title, text.String(), def)); err != nil {
-		return err
+	if r.NeedsDatabase() {
+		fmt.Fprintf(&text, "The external database on %s has to go back to its state of %s, from your own backup. The wizard asks for it once the mail server is stopped, and waits.\n", old.Mongo.Host, stoppedAt(r))
 	}
-	if !r.NeedsDatabase() {
-		return nil
+	return confirmed(wizard.ConfirmDefault(ctx, fio, title, text.String(), def))
+}
+
+// confirmDatabase is asked when nothing writes to the database anymore. An error
+// isn't a "no": the user may be restoring the database right now.
+func (b *goingBack) confirmDatabase(ctx context.Context, fio wizard.FormIO) (restored bool, err error) {
+	no := "starts the mail server again if it ran before"
+	if b.copied { // after a failed update
+		no = "leaves the mail server stopped, and you can go back later"
 	}
-	return confirmed(wizard.Confirm(ctx, fio, "I restored the database to its state of "+date+" from my own backup", fmt.Sprintf(
-		"The external MongoDB server %s was used after that backup. The wizard can't restore it, and its present content doesn't fit to the mail files of the backup. Without it nothing is changed.", old.Mongo.Host)))
+	return wizard.Confirm(ctx, fio, "I restored the database to its state of "+stoppedAt(b.recovery)+" from my own backup", fmt.Sprintf(
+		"The mail server is stopped, restore the database now. The external MongoDB server %s was used after that backup. The wizard can't restore it, and its present content doesn't fit to the mail files of the backup. Without it nothing is changed: \"no\" %s, so it is only right if the database is still the one of the present version.", b.recovery.BackupState().Mongo.Host, no))
+}
+
+// stoppedAt is the time that a backup of the database has to be of, to fit to the
+// files of the backup.
+func stoppedAt(r wizard.Recovery) string {
+	if r.Stopped.IsZero() { // of an older wizard
+		return backupDate(r.Backup)
+	}
+	return r.Stopped.Local().Format(time.DateTime)
 }
 
 var backupTime = regexp.MustCompile(`-(\d{4}-\d\d-\d\d)-(\d\d)(\d\d)(\d\d)-backup$`)
@@ -404,7 +445,8 @@ func backupDate(backup string) string {
 }
 
 // run leaves the containers stopped if it fails after something was changed.
-func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []string, out io.Writer) error {
+func (b *goingBack) run(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, compose []string) error {
+	out := fio.Out
 	fmt.Fprintf(out, "==> Go back to %s\n", b.recovery.Name())
 	dir := b.present.DataDir
 	// A failed start may have left containers that write.
@@ -413,12 +455,22 @@ func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []str
 		err = wizard.StopContainers(ctx, runner, out, dir, containers)
 	}
 	if err == nil && b.recovery.AllData {
-		err = b.replaceData(ctx, runner, out)
+		err = b.replaceData(ctx, fio, runner)
 	} else if err == nil && !b.copied {
 		err = wizard.CopyData(ctx, runner, out, b.recovery.ImageID, dir, b.saved)
 	}
+	const repeat = "The database is restored already, or in part, so nothing else fits to it and the mail server stays stopped. Finish restoring it, then run gostfixwizard and go back again"
+	if b.touched && errors.Is(err, wizard.ErrAborted) {
+		fmt.Fprintln(out, repeat) // nobody prints the text of ErrAborted
+		return wizard.ErrAborted
+	}
+	if b.touched && err != nil {
+		return fmt.Errorf("%w\n%s", err, repeat)
+	}
 	if err != nil {
-		err = fmt.Errorf("nothing was changed: %w", err)
+		if err != wizard.ErrAborted {
+			err = fmt.Errorf("nothing was changed: %w", err)
+		}
 		if !b.copied { // chosen in the menu, so what ran until now may work
 			err = startAgain(ctx, runner, out, containers, err)
 		}
@@ -439,6 +491,9 @@ func (b *goingBack) run(ctx context.Context, runner wizard.Runner, compose []str
 		where := "the backup is " + b.recovery.Backup
 		if b.recovery.AllData || !b.copied {
 			where += ", the data before going back is in " + b.saved
+		}
+		if b.touched {
+			where += ".\n" + repeat
 		}
 		return fmt.Errorf("%w\nThe mail server is stopped, %s", err, where)
 	}
@@ -462,6 +517,7 @@ func (b *goingBack) states() (state, unfinished wizard.Options) {
 	unfinished = state
 	if b.recovery.HandWritten() {
 		unfinished = b.present // the answers of the backup aren't complete
+		unfinished.Restoring = false
 	}
 	recovery := b.recovery
 	recovery.GoingBack = recovery.Mongo != "" // db/ is of another version then
@@ -471,24 +527,53 @@ func (b *goingBack) states() (state, unfinished wizard.Options) {
 
 // replaceData puts a copy of the backup in the place of the present data. The
 // state in the backup is out of date, so it is replaced before the copy is used.
-// If it fails nothing was changed.
-func (b *goingBack) replaceData(ctx context.Context, runner wizard.Runner, out io.Writer) error {
-	// The copy has the name that the present data gets.
-	if err := wizard.CopyData(ctx, runner, out, b.recovery.ImageID, b.recovery.Backup, b.saved); err != nil {
+// If it fails no file was changed, but the database may be touched.
+func (b *goingBack) replaceData(ctx context.Context, fio wizard.FormIO, runner wizard.Runner) error {
+	// The copy has the name that the present data gets. It comes before the question
+	// for the database, because it takes long and can fail.
+	if err := wizard.CopyData(ctx, runner, fio.Out, b.recovery.ImageID, b.recovery.Backup, b.saved); err != nil {
 		return err
 	}
+	onlyCopy := fmt.Sprintf("%s is only a copy of the backup %s, you can delete it", b.saved, b.recovery.Backup)
 	_, unfinished := b.states()
 	err := wizard.SaveState(b.saved, unfinished)
 	if err == nil {
 		err = ctx.Err()
 	}
+	if err == nil && b.recovery.NeedsDatabase() {
+		// First, because nobody can write it anymore if the machine is turned off.
+		if err = setRestoring(b.present.DataDir, true); err == nil {
+			restored, err := b.confirmDatabase(ctx, fio)
+			if err != nil || !restored {
+				fmt.Fprintln(fio.Out, onlyCopy)
+				b.touched = err != nil
+				if !b.touched {
+					if err := setRestoring(b.present.DataDir, false); err != nil {
+						return err
+					}
+				}
+				return wizard.ErrAborted
+			}
+			b.touched = true
+		}
+	}
 	if err == nil {
-		err = wizard.SwapData(b.present.DataDir, b.saved)
+		err = swapData(b.present.DataDir, b.saved)
 	}
 	if err != nil {
-		return fmt.Errorf("%w\n%s is only a copy of the backup %s, you can delete it", err, b.saved, b.recovery.Backup)
+		return fmt.Errorf("%w\n%s", err, onlyCopy)
 	}
 	return nil
+}
+
+// setRestoring changes nothing else in the stored state.
+func setRestoring(dir string, restoring bool) error {
+	o, err := wizard.LoadState(dir)
+	if err != nil {
+		return err
+	}
+	o.Restoring = restoring
+	return wizard.SaveState(dir, o)
 }
 
 func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose []string, out io.Writer) error {
@@ -535,6 +620,9 @@ func (b *goingBack) restore(ctx context.Context, runner wizard.Runner, compose [
 	}
 	// Not a failure: the installation of before may have run another image too.
 	b.other = wizard.NoteUnknown(out, wizard.VerifyRunning(ctx, runner, dir, r.ImageID)) != nil
+	if !b.other {
+		state.Connected = false // it works with the database
+	}
 	if r.HandWritten() {
 		if err := wizard.ForgetState(dir); err != nil {
 			return err
@@ -573,7 +661,7 @@ func checkerImage(ctx context.Context, runner wizard.Runner, old string) error {
 // recovery is the way back to the present installation.
 func (e *installation) recovery() wizard.Recovery {
 	a := e.inspection.Adoption
-	r := wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup, Origin: wizard.OriginWizard}
+	r := wizard.Recovery{Build: e.build, ImageID: e.imageID, Backup: e.backup, Stopped: e.stopped, Origin: wizard.OriginWizard}
 	if a == nil {
 		return r
 	}
@@ -606,9 +694,11 @@ func (e *installation) goBack(ctx context.Context, fio wizard.FormIO, runner wiz
 	if err := b.confirm(ctx, fio, "Go back to "+recovery.Name()+"?", false); err != nil {
 		return err
 	}
-	if err := b.run(ctx, runner, compose, fio.Out); err != nil {
+	if err := b.run(ctx, fio, runner, compose); err != nil {
 		if ctx.Err() != nil {
-			fmt.Fprintln(fio.Out, err)
+			if err != wizard.ErrAborted { // which has no more to tell
+				fmt.Fprintln(fio.Out, err)
+			}
 			return wizard.ErrAborted
 		}
 		return err

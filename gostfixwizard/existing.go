@@ -22,8 +22,10 @@ type installation struct {
 	files      wizard.Selection
 	action     wizard.Action
 	backup     string
-	done       bool // the backup exists
-	runs       bool // the wizard went back after a failure
+	stopped    time.Time // when the containers had stopped for the backup
+	done       bool      // the backup exists
+	runs       bool      // the wizard went back after a failure
+	touched    bool      // see goingBack
 }
 
 // image is the name of the installed image in compose.yaml.
@@ -129,18 +131,26 @@ func (e *installation) describe(o wizard.Options) string {
 			text += "\nSettings that the wizard doesn't have move to compose.override.yaml, where you can change them: " + strings.Join(a.Moved, ", ") + "."
 		}
 	}
-	if o.Mongo.Mode == wizard.MongoExternal || e.inspection.Options.Mongo.Mode == wizard.MongoExternal {
+	if o.Migrate && o.Mongo.Mode == wizard.MongoExternal {
+		text += "\nThe external MongoDB server is neither backed up nor cleaned. If its data is of an older gostfix, it is converted. The wizard asks for your own backup of it once the mail server is stopped, and waits for it: until then no mail is received."
+	} else if o.Mongo.Mode == wizard.MongoExternal || e.inspection.Options.Mongo.Mode == wizard.MongoExternal {
 		text += "\nThe external MongoDB server is neither backed up nor cleaned, its data stays as it is."
 	}
 	return text
 }
 
 // backUp stops the containers and makes the backup. If that fails, everything is
-// as before.
-func (e *installation) backUp(ctx context.Context, runner wizard.Runner, out io.Writer, dir string) error {
+// as before. o is what will be installed.
+func (e *installation) backUp(ctx context.Context, fio wizard.FormIO, runner wizard.Runner, o wizard.Options) error {
+	out, dir := fio.Out, o.DataDir
 	fmt.Fprintln(out, "==> Back up the existing installation")
 	err := wizard.StopContainers(ctx, runner, out, dir, e.containers)
 	if err == nil {
+		e.stopped = time.Now().Truncate(time.Second)
+		// Nothing writes anymore, so the backup of the user fits to the one of the wizard.
+		if err := confirmMigration(ctx, fio, o, &e.inspection.Options); err != nil {
+			return startAgain(ctx, runner, out, e.containers, err)
+		}
 		if e.action == wizard.ActionClean {
 			err = wizard.MoveData(dir, e.backup)
 		} else {
@@ -162,7 +172,7 @@ func startAgain(ctx context.Context, runner wizard.Runner, out io.Writer, contai
 	if startErr := wizard.StartContainers(again, runner, out, containers); startErr != nil {
 		err = errors.Join(err, fmt.Errorf("the mail server is stopped, it can't be started again: %w", startErr))
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, wizard.ErrAborted) && err != wizard.ErrAborted { // nobody prints the text of ErrAborted
 		fmt.Fprintln(out, err)
 		return wizard.ErrAborted
 	}
@@ -178,6 +188,9 @@ func (e *installation) addBackup(out io.Writer, err error) error {
 	text := "The backup of the previous installation is in " + e.backup
 	if err != nil && !e.runs {
 		text = "The mail server was stopped and may not run now, run gostfixwizard again to start it or to go back.\n" + text
+	}
+	if err != nil && !e.runs && e.touched {
+		text = "The mail server is stopped. Only going back fits to the restored database, run gostfixwizard again for it.\nThe backup of the previous installation is in " + e.backup
 	}
 	if err == nil {
 		text = e.manualChanges() + text

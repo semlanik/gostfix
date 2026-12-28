@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"gostfix/common"
 	"gostfix/internal/build"
 	"gostfix/internal/mongotest"
 
@@ -501,12 +502,13 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 // Every migration has to be repeatable, on data that it converted before.
 // Add its data here together with the migration.
 func TestMigrationsAreTested(t *testing.T) {
-	if len(migrations) != 1 {
+	if len(migrations) != 2 {
 		t.Error("write a test that runs every migration twice, and after an interruption")
 	}
 
 	ctx := context.Background()
-	database := mongoStorage(t, []storedMail{{ID: bson.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail()}}, func(bson.Raw) {}).db
+	// The mail is of the present kind, TestMigrateTrash has the old ones.
+	database := mongoStorage(t, []storedMail{{ID: bson.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail(), Folder: common.Inbox}}, func(bson.Raw) {}).db
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, mongoTestUser), []byte("mail"), 0600); err != nil {
 		t.Fatal(err)
@@ -527,17 +529,24 @@ func TestMigrationsAreTested(t *testing.T) {
 	if err := CheckFormat(ctx, d); !errors.Is(err, ErrOlderFormat) {
 		t.Errorf("old data: %v", err)
 	}
-	for _, p := range d.places() {
-		if err := p.write(ctx, marker{1, 2}); err != nil {
-			t.Fatal(err)
+	steps := []struct {
+		found marker // {}: as the run before left it
+		from  int
+	}{{marker{1, 2}, 1}, {marker{2, 3}, 2}, {marker{2, 0}, 2}, {marker{1, 0}, 1}, {marker{}, build.DataFormat}}
+	for _, step := range steps {
+		for _, p := range d.places() {
+			if step.found == (marker{}) {
+				break
+			}
+			if err := p.write(ctx, step.found); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if err := CheckFormat(ctx, d); !errors.Is(err, ErrMigrating) {
-		t.Errorf("interrupted: %v", err)
-	}
-	for _, want := range []int{1, 2} {
-		if from, to, err := Migrate(ctx, d); err != nil || from != want || to != 2 {
-			t.Errorf("Migrate = %d, %d, %v, want from %d", from, to, err, want)
+		if err := CheckFormat(ctx, d); step.found.Migrating != 0 && !errors.Is(err, ErrMigrating) {
+			t.Errorf("interrupted: %v", err)
+		}
+		if from, to, err := Migrate(ctx, d); err != nil || from != step.from || to != build.DataFormat {
+			t.Errorf("%v: Migrate = %d, %d, %v, want from %d", step.found, from, to, err, step.from)
 		}
 		if err := CheckFormat(ctx, d); err != nil {
 			t.Error(err)

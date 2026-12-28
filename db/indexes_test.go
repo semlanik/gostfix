@@ -302,11 +302,11 @@ func TestAttachmentIndex(t *testing.T) {
 
 // With $exists MongoDB may read every mail of a folder to count them.
 func TestFolderFilter(t *testing.T) {
-	want := bson.M{"email": "alice@example.com", "folder": common.Inbox, "trash": bson.M{"$ne": true}}
+	want := bson.M{"email": "alice@example.com", "folder": common.Inbox, "trash": false}
 	if got := folderFilter("alice@example.com", common.Inbox); !reflect.DeepEqual(got, want) {
 		t.Errorf("filter of the Inbox = %v, want %v", got, want)
 	}
-	want = bson.M{"email": "alice@example.com", "$or": bson.A{bson.M{"trash": true}, bson.M{"folder": common.Trash}}}
+	want = bson.M{"email": "alice@example.com", "trash": true}
 	if got := folderFilter("alice@example.com", common.Trash); !reflect.DeepEqual(got, want) {
 		t.Errorf("filter of the Trash = %v, want %v", got, want)
 	}

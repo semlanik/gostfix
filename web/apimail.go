@@ -44,7 +44,7 @@ func mailSummary(m *common.MailMetadata) *apiv1.MailSummary {
 		Subject: validText(h.GetSubject()),
 		Date:    h.GetDate(),
 		Read:    m.Read,
-		Trash:   m.Trash || m.Folder == common.Trash, // the folder is of old databases
+		Trash:   m.Trash,
 	}
 	for _, a := range m.Mail.GetBody().GetAttachments() {
 		summary.Attachments = append(summary.Attachments, &apiv1.Attachment{

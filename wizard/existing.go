@@ -63,6 +63,8 @@ func (i Inspection) Actions() []Action {
 			}
 		} else if i.mongoUnfinished() {
 			// Everything else would skip the checks of the data.
+		} else if i.Options.Restoring && (v.Back != nil || !v.Checked) {
+			// Everything else would use the restored database with the present files.
 		} else if !v.Checked || !v.Older() {
 			if v.Checked && !v.Same() {
 				actions = append(actions, ActionUpdate) // repairs too
@@ -106,6 +108,9 @@ func AskAction(ctx context.Context, fio FormIO, i Inspection) (Action, error) {
 		description = "The backup of before the update stays."
 	} else {
 		labels[ActionUpdateMongo] = "Update MongoDB from " + from + " to " + defaultMongoTag
+	}
+	if i.Options.Restoring && i.Versions.Back != nil {
+		description = "Going back was interrupted while you restored the external database. Finish that, then go back again.\n" + description
 	}
 	if i.Versions.Downgrade() {
 		labels[ActionUpdate] = "Replace gostfix by the older " + i.Versions.Source.String()

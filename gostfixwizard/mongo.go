@@ -63,7 +63,7 @@ func (e *installation) updateMongo(ctx context.Context, fio wizard.FormIO, runne
 				return unchanged(err)
 			}
 		}
-		if err := e.backUp(ctx, runner, out, o.DataDir); err != nil {
+		if err := e.backUp(ctx, fio, runner, o); err != nil {
 			return err
 		}
 	}

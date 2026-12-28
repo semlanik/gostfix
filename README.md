@@ -144,8 +144,10 @@ version back:
 
 - If both versions use the same data format and database, mail that arrived since then stays.
 - Otherwise files and database have to go back together: newer mail is only in the renamed data directory then. An existing
-  MongoDB server isn't in the backup, so the wizard asks you to restore your own backup of it first. Make one before an update
-  that converts the data, the wizard reminds you.
+  MongoDB server isn't in the backup, so you need your own one of it. The wizard stops the mail server and then asks for it, before
+  an update that converts the data and before it uses a database for the first time. It waits until you made the backup, and no mail
+  is received meanwhile: only then database and files fit together. To go back, the wizard stops the server too, and then waits until
+  you restored that backup.
 
 If the data directory or a part of it, for example `mail/`, is a mount point, the wizard can't replace it as a whole. In the second
 case it tells you the commands to go back by hand.
@@ -284,8 +286,9 @@ The user signs in with the new password and enters the recovery key in the setti
 stay locked. If the recovery key is lost too, the encryption can still be turned off for new mail, the old texts and attachments
 stay unreadable.
 
-An older gostfix refuses the data of this version, also if nobody encrypts a mailbox. The update itself changes no mails.
-Without gostfixwizard, stop gostfix and run `gostfixmanage migrate` once after the update.
+An older gostfix refuses the data of this version, also if nobody encrypts a mailbox. The update changes no texts
+and attachments. It converts the folder and trash marks of mails that gostfix stored before August 2020.
+Without gostfixwizard, stop gostfix, back up database and data directory together, and run `gostfixmanage migrate` once after the update.
 
 ## Own theme
 

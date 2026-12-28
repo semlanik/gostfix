@@ -159,7 +159,10 @@ func TestMongoUpdate(t *testing.T) {
 			}
 			backup := oneBackup(t, dir, out)
 			want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup, AllData: true, Mongo: tt.tag}
-			if s := stateOf(t, dir); s.Previous == nil || *s.Previous != want {
+			if s := stateOf(t, dir); s.Previous != nil && !s.Previous.Stopped.IsZero() {
+				want.Stopped = s.Previous.Stopped
+			}
+			if s := stateOf(t, dir); s.Previous == nil || s.Previous.Stopped.IsZero() || *s.Previous != want {
 				t.Errorf("Previous = %+v, want %+v", s.Previous, want)
 			}
 			if data, err := readMongoData(backup); err != nil || data.FCV != tt.fcv {

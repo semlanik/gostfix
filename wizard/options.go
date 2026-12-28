@@ -74,6 +74,12 @@ type Options struct {
 	// Migrate converts the data to the format of the new image before anything
 	// else uses it.
 	Migrate bool `json:"-"`
+	// Connected is set until a deployment with this database succeeded: it may be
+	// one of an older gostfix. See MarkConnected.
+	Connected bool `json:"connected,omitempty"`
+	// Restoring is set while the user restores the external database to go back: until
+	// that is finished the present installation may not fit to it.
+	Restoring bool `json:"restoring,omitempty"`
 
 	// The following describes the deployment instead of answers.
 
@@ -216,6 +222,15 @@ func (o Options) database() string {
 		return string(MongoContainer)
 	}
 	return net.JoinHostPort(o.Mongo.Host, strconv.Itoa(o.Mongo.Port))
+}
+
+// MarkConnected is called with the answers, and with the options of the installation
+// whose data stays, or nil. The format of a database is only known if that one used it.
+func (o *Options) MarkConnected(before *Options) {
+	if before != nil && o.SameDatabase(*before) {
+		return
+	}
+	o.Connected = o.Mongo.Mode == MongoExternal || !o.Fresh && hasDatabase(o.DataDir)
 }
 
 // certName is the certbot lineage. Staging certificates get their own one, so

@@ -127,8 +127,13 @@
 
 - [x] **"Empty trash" button in the toolbar of the Trash folder.** After a confirmation it deletes all mails in the trash of the
   mailbox with their attachments, not only those on the page. If the trash changes before the confirmation, nothing is deleted.
-  Attachments that can't be removed from the disk are remembered in the database and tried again every hour. Restoring a mail
-  of an old database, whose folder is "Trash", moves it to the inbox.
+  Attachments that can't be removed from the disk are remembered in the database and tried again every hour.
+
+- [x] **One kind of trash.** Mails of databases from before August 2020 were in the trash because of their folder, or had no mark at
+  all. The update converts them (data format 3), and nothing else has to know them anymore. Restored, they are in the inbox: nobody
+  knows where they were before.
+  - The wizard does it with the update, and when it uses a database for the first time.
+  - It asks for the backup of an external database after the server is stopped, and the same way for restoring it.
 
 - [x] **Show "Folder is empty" in empty folders.**
 

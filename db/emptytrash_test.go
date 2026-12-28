@@ -108,7 +108,7 @@ func (c *trashTest) checkTrashFilter(e *event.CommandStartedEvent, key string) b
 	if email, _ := filter.Lookup("email").StringValueOK(); email != trashMailbox {
 		c.Errorf("%s: wrong mailbox: %s", e.CommandName, filter)
 	}
-	if either := filter.Lookup("$or").String(); either != `[{"trash": true},{"folder": "Trash"}]` {
+	if trash, _ := filter.Lookup("trash").BooleanOK(); !trash {
 		c.Errorf("%s doesn't look at the trash only: %s", e.CommandName, filter)
 	}
 	return filter
@@ -311,30 +311,8 @@ func (c *trashTest) block(name string) {
 	}
 }
 
-func TestMoveUpdate(t *testing.T) {
-	folder := `{"$set": {"folder": {"$cond": [{"$eq": ["$folder","Trash"]},"Inbox","$folder"]}}}`
-	for _, test := range []struct {
-		changes map[string]any
-		want    string
-	}{
-		{map[string]any{"trash": true}, `{"u": {"$set": {"trash": true}}}`},
-		{map[string]any{"read": false}, `{"u": {"$set": {"read": false}}}`},
-		{map[string]any{"trash": false}, `{"u": [{"$set": {"trash": false}},` + folder + `]}`},
-	} {
-		update, err := moveUpdate(&test.changes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := bson.Marshal(bson.M{"u": update})
-		if got := bson.Raw(raw).String(); got != test.want || err != nil {
-			t.Errorf("%v: %s, %v, want %s", test.changes, got, err, test.want)
-		}
-	}
-}
-
 func TestEmptyTrashInMongoDB(t *testing.T) {
-	yes := true
-	stored := func(email, folder string, trash *bool, files ...string) storedMail {
+	stored := func(email, folder string, trash bool, files ...string) storedMail {
 		m := storedMail{ID: bson.NewObjectID(), Email: email, Folder: folder, Trash: trash,
 			Mail: &common.Mail{Header: &common.MailHeader{}, Body: &common.MailBody{}}}
 		for _, file := range files {
@@ -343,18 +321,18 @@ func TestEmptyTrashInMongoDB(t *testing.T) {
 		return m
 	}
 	const other = "alice2@example.com"
-	legacy := stored(mongoTestUser, common.Trash, nil, "legacy")
-	late := stored(mongoTestUser, common.Inbox, nil, "late")
+	restored := stored(mongoTestUser, common.Sent, true, "restored")
+	late := stored(mongoTestUser, common.Inbox, false, "late")
 	s := mongoStorage(t, []storedMail{
-		stored(mongoTestUser, common.Inbox, &yes, "blocked"),
-		stored(mongoTestUser, common.Trash, nil, "old"), // of an old database
-		legacy, late,
-		stored(other, common.Inbox, &yes),
-		stored(other, common.Inbox, nil),
+		stored(mongoTestUser, common.Inbox, true, "blocked"),
+		stored(mongoTestUser, common.Inbox, true, "deleted"),
+		restored, late,
+		stored(other, common.Inbox, true),
+		stored(other, common.Inbox, false),
 	}, func(bson.Raw) {})
 	s.attachmentsPath = t.TempDir()
 	path := func(name string) string { return filepath.Join(s.attachmentsPath, name) }
-	for _, name := range []string{"old", "legacy", "late"} {
+	for _, name := range []string{"deleted", "restored", "late"} {
 		if err := os.WriteFile(path(name), []byte("x"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -398,11 +376,11 @@ func TestEmptyTrashInMongoDB(t *testing.T) {
 	check(other, common.Trash, 0)
 	check(other, common.Inbox, 1)
 
-	// Restoring a mail of an old database lasts, and it changes what was confirmed.
+	// Restoring a mail changes what was confirmed.
 	confirmed := scope(mongoTestUser, 3)
-	move(legacy, false)
+	move(restored, false)
 	check(mongoTestUser, common.Trash, 2)
-	check(mongoTestUser, common.Inbox, 2)
+	check(mongoTestUser, common.Sent, 1)
 	empty(mongoTestUser, confirmed, common.EmptiedTrash{}, common.ErrTrashChanged)
 	// So does another mail with the same number of mails.
 	move(late, true)
@@ -412,9 +390,10 @@ func TestEmptyTrashInMongoDB(t *testing.T) {
 
 	empty(mongoTestUser, scope(mongoTestUser, 2), common.EmptiedTrash{Deleted: 2, FilesLeft: 1}, nil)
 	check(mongoTestUser, common.Trash, 0)
-	check(mongoTestUser, common.Inbox, 2)
-	exists("old", false)
-	exists("legacy", true)
+	check(mongoTestUser, common.Inbox, 1)
+	check(mongoTestUser, common.Sent, 1)
+	exists("deleted", false)
+	exists("restored", true)
 	exists("late", true)
 	exists("blocked", true)
 

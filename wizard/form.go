@@ -311,7 +311,10 @@ func ConfirmDefault(ctx context.Context, fio FormIO, title, description string, 
 		description: description,
 		fields:      []huh.Field{huh.NewConfirm().Title(title).Value(&yes)},
 	}})
-	return yes, err
+	if err != nil { // a cancelled prompt may still write to yes
+		return false, err
+	}
+	return yes, nil
 }
 
 // AskOptions asks everything except the data directory. The current values of o

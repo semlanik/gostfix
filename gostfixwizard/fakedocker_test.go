@@ -29,6 +29,7 @@ type fakeDocker struct {
 	fakeRunner
 	dir     string
 	stopped bool
+	health  string                    // of the running gostfix, "" is healthy
 	noStop  bool                      // "docker stop" has no effect
 	hook    func(command string)      // called before every command
 	broken  func(command string) bool // these commands fail
@@ -156,6 +157,14 @@ func (f *fakeDocker) Run(ctx context.Context, stdin io.Reader, out io.Writer, na
 		return f.inspectImage(args, out)
 	case strings.HasPrefix(command, "docker inspect --type container "):
 		record()
+		if strings.Contains(command, ".State.Health") {
+			health := f.health
+			if health == "" {
+				health = "healthy"
+			}
+			_, _ = io.WriteString(out, health+"\n")
+			return nil
+		}
 		_, _ = io.WriteString(out, f.runs+"\n")
 		return nil
 	case versionQuestion.MatchString(command):

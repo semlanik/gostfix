@@ -33,6 +33,18 @@ func VerifyImage(ctx context.Context, r Runner, image string, want Build) error 
 
 // RunningImage returns the image ID of the server of a data directory.
 func RunningImage(ctx context.Context, r Runner, dir string) (string, error) {
+	return inspectRunning(ctx, r, dir, "{{.Image}}")
+}
+
+// Serves tells whether the health check of the running gostfix succeeds. A container
+// that ends and starts again and again runs for moments, too.
+func Serves(ctx context.Context, r Runner, dir string) bool {
+	health, err := inspectRunning(ctx, r, dir, "{{if .State.Health}}{{.State.Health.Status}}{{else}}unknown{{end}}")
+	return err == nil && health == "healthy"
+}
+
+// inspectRunning asks docker about the container of gostfix.
+func inspectRunning(ctx context.Context, r Runner, dir, format string) (string, error) {
 	containers, err := ListContainers(ctx, r, dir)
 	if err != nil {
 		return "", err
@@ -44,7 +56,7 @@ func RunningImage(ctx context.Context, r Runner, dir string) (string, error) {
 		return "", errors.New("no container of gostfix runs")
 	}
 	var out bytes.Buffer
-	err = r.Run(ctx, nil, &out, "docker", "inspect", "--type", "container", "--format", "{{.Image}}", containers[i].ID)
+	err = r.Run(ctx, nil, &out, "docker", "inspect", "--type", "container", "--format", format, containers[i].ID)
 	id := strings.TrimSpace(out.String())
 	if err != nil {
 		return "", fmt.Errorf("docker inspect: %w: %s", err, id)

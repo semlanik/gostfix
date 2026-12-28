@@ -48,6 +48,7 @@ var migrations = [build.DataFormat - 1]migration{
 	// Mailboxes can be encrypted. Nothing has to be changed, but an older gostfix
 	// would show encrypted mails without texts and store new ones readable.
 	func(context.Context, Data) error { return nil },
+	migrateTrash,
 }
 
 // marker is stored in every place.

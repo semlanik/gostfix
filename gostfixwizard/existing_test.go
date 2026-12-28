@@ -302,13 +302,14 @@ func TestExistingNothingWithoutConfirmation(t *testing.T) {
 
 var announcedBackup = regexp.MustCompile(`data-\d{4}-\d\d-\d\d-\d{6}-backup\b`)
 
-// externalMongo answers everything between the directory and the confirmation.
+// externalMongo answers everything between the directory and the confirmation. After
+// that the wizard asks for the backup of the database.
 var externalMongo = []string{"example.com", "", "", "", "", "", "2", "db.example.net", "", "", "", "1", "", "", "", "alice@example.com", "", "", "", "3"}
 
 func existingExternal(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
-	firstInstallation(t, append(append([]string{dir}, externalMongo...), "y")...)
+	firstInstallation(t, append(append([]string{dir}, externalMongo...), "y", "y")...)
 	return dir
 }
 

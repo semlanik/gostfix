@@ -26,24 +26,23 @@ const (
 	mongoTestNew  = "new@example.com" // has no mail
 )
 
-// storedMail is a mail as gostfix stores it. Old ones have no trash.
+// storedMail is a mail as gostfix stores it.
 type storedMail struct {
 	ID     bson.ObjectID `bson:"_id"`
 	Email  string
 	Mail   *common.Mail
 	Folder string
 	Read   bool
-	Trash  *bool `bson:",omitempty"`
+	Trash  bool
 }
 
 func attachmentID(mail int) string { return fmt.Sprint("attachment", mail) }
 
 func (m storedMail) in(email, folder string) bool {
-	trash := m.Trash != nil && *m.Trash
 	if folder == common.Trash {
-		return m.Email == email && (trash || m.Folder == common.Trash)
+		return m.Email == email && m.Trash
 	}
-	return m.Email == email && m.Folder == folder && !trash
+	return m.Email == email && m.Folder == folder && !m.Trash
 }
 
 // randomMails returns mails with different dates. One of otherFolders isn't in
@@ -54,7 +53,7 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 	for i := range text {
 		text[i] = byte(' ' + random.IntN(94)) // hard to compress
 	}
-	others := []string{common.Sent, common.Trash, common.Spam}
+	others := []string{common.Sent, common.Spam}
 	mails := make([]storedMail, count)
 	for i, date := range random.Perm(count) {
 		start := random.IntN(textSize)
@@ -71,10 +70,7 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 		if random.IntN(otherFolders) == 0 {
 			mails[i].Folder = others[random.IntN(len(others))]
 		}
-		if random.IntN(10) > 0 {
-			trash := random.IntN(20) == 0
-			mails[i].Trash = &trash
-		}
+		mails[i].Trash = random.IntN(20) == 0
 		if random.IntN(8) == 0 {
 			mails[i].Mail.Body.Attachments = []*common.AttachmentHeader{{Id: attachmentID(i), FileName: "file.pdf", ContentType: "application/pdf"}}
 		}

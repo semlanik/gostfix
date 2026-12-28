@@ -20,7 +20,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, execRunner{})
@@ -33,6 +33,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
+}
+
+// interruptible also ends if the terminal is gone: the mail server may be stopped
+// while the wizard waits for an answer, and has to start again.
+func interruptible() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // execRunner runs real commands.
@@ -52,6 +58,7 @@ func (execRunner) Run(ctx context.Context, stdin io.Reader, out io.Writer, name 
 // Tests replace them.
 var (
 	writeFiles  = wizard.WriteFiles
+	swapData    = wizard.SwapData
 	sourceBuild = wizard.SourceBuild
 	checkPorts  = wizard.CheckPorts
 )
@@ -95,8 +102,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 	}
 	replaces := old != nil && old.action != wizard.ActionClean
 	if replaces {
-		o.Migrate = old.needsMigration()
+		o.MarkConnected(&old.inspection.Options)
+		o.Migrate = o.Connected || old.needsMigration()
 	} else {
+		o.MarkConnected(nil)
+		o.Migrate = o.Connected
 		source, err := sourceBuild(ctx, runner, sourceDir)
 		if err != nil {
 			return err
@@ -122,9 +132,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		o.Generated = wizard.Recorded(nil, files)
 	} else {
 		files = old.selectFiles(&o, files)
-		if err := confirmMigration(ctx, fio, o); err != nil {
-			return err
-		}
 	}
 	description := o.Summary()
 	if old != nil {
@@ -195,12 +202,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 		return fmt.Errorf("%w\nNothing was changed", err)
 	}
 	if old != nil {
-		if err := old.backUp(ctx, runner, out, o.DataDir); err != nil {
-			if newID != "" {
-				discard(ctx, runner, wizard.ImageNew)
-			}
-			return err
+		err = old.backUp(ctx, fio, runner, o)
+	} else {
+		err = confirmMigration(ctx, fio, o, nil)
+	}
+	if err != nil {
+		if newID != "" {
+			discard(ctx, runner, wizard.ImageNew)
 		}
+		return err
 	}
 	err = writeFiles(o.DataDir, files)
 	if err == nil {
@@ -260,6 +270,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, runner
 
 	summary := o.Summary() // of the user that was just created
 	o.MarkUserCreated()
+	o.Connected = false
 	if err := wizard.SaveState(o.DataDir, o); err != nil {
 		return err
 	}

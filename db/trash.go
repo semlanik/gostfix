@@ -162,24 +162,6 @@ func (s *Storage) removeLeftAttachments(ctx context.Context) error {
 	return nil
 }
 
-// moveUpdate returns the update for changes of a mail. Mails of old databases are in
-// the trash because of their folder: whoever restores one has to change it, too, in
-// the same step. Nobody knows where such a mail was before.
-func moveUpdate(changes any) (any, error) {
-	raw, err := bson.Marshal(changes)
-	if err != nil {
-		return nil, err
-	}
-	if trash, ok := bson.Raw(raw).Lookup("trash").BooleanOK(); !ok || trash {
-		return bson.M{"$set": changes}, nil
-	}
-	return bson.A{
-		bson.M{"$set": changes},
-		bson.M{"$set": bson.M{"folder": bson.M{"$cond": bson.A{
-			bson.M{"$eq": bson.A{"$folder", common.Trash}}, common.Inbox, "$folder"}}}},
-	}, nil
-}
-
 // writtenAfter works before the new mail is stored, too: the files come first. The
 // database keeps only the milliseconds of failed.
 func (s *Storage) writtenAfter(attachmentID string, failed time.Time) bool {

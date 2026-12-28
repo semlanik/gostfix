@@ -101,6 +101,52 @@ func onlyRead(t *testing.T, docker *fakeDocker, parent, before string) {
 	}
 }
 
+// startedAgain makes sure that the server was stopped, and that it runs as before.
+func startedAgain(t *testing.T, docker *fakeDocker, runs string) {
+	t.Helper()
+	inOrder(t, docker, "docker stop", "docker start")
+	if docker.stopped || docker.index("--force-recreate") >= 0 || docker.index("migrate") >= 0 || docker.runs != runs {
+		t.Errorf("runs %s, stopped %v, commands = %q", docker.runs, docker.stopped, docker.commands)
+	}
+}
+
+// goBackWithoutDatabase answers that the external database isn't restored: only the
+// copy of the backup is new then.
+func goBackWithoutDatabase(t *testing.T, docker *fakeDocker, dir string) {
+	t.Helper()
+	parent, runs := filepath.Dir(dir), docker.runs
+	before, names := snapshot(t, parent), backups(t, dir)
+	state := filepath.Join(dir, "gostfixwizard.json")
+	info, err := os.Stat(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker.commands = nil
+	out, err := goBack(t, docker, dir, "y", "")
+	if !errors.Is(err, wizard.ErrAborted) {
+		t.Errorf("went back without the database: %v\n%s", err, out)
+	}
+	contains(t, out, "db.example.net", "The mail server is stopped, restore the database now", `"no" starts the mail server again`, "to its state of "+stoppedAt(*stateOf(t, dir).Previous))
+	startedAgain(t, docker, runs)
+	if len(backups(t, dir)) != len(names)+1 {
+		t.Error("asked before the copy was made, which can fail")
+	}
+	for _, name := range backups(t, dir) {
+		if !slices.Contains(names, name) {
+			contains(t, out, name+" is only a copy of the backup")
+			if err := os.RemoveAll(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Chtimes(state, time.Time{}, info.ModTime()); err != nil { // written twice, with the same content
+		t.Fatal(err)
+	}
+	if after := snapshot(t, parent); after != before {
+		t.Errorf("changed, before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // updated returns an installation that was updated from installedBuild to buildB.
 func updated(t *testing.T) (string, *fakeDocker) {
 	t.Helper()
@@ -172,13 +218,21 @@ func TestUpdate(t *testing.T) {
 	dir, docker := existing(t)
 	source(t, buildB)
 	before := stateOf(t, dir)
+	var stopped time.Time
 	docker.hook = func(command string) {
 		if strings.HasPrefix(command, "docker build") && docker.stopped {
 			t.Error("the server is down during the build")
 		}
+		if strings.HasPrefix(command, "docker stop") {
+			stopped = time.Now().Truncate(time.Second)
+		}
 		if strings.HasPrefix(command, "docker tag") && docker.tags["gostfix:local"] == imageID(installedBuild) || strings.Contains(command, "--force-recreate") {
 			want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: firstBackup(t, dir)}
-			if s := stateOf(t, dir); s.Attempt == nil || *s.Attempt != want {
+			s := stateOf(t, dir)
+			if s.Attempt != nil {
+				want.Stopped = s.Attempt.Stopped
+			}
+			if s.Attempt == nil || s.Attempt.Stopped.Before(stopped) || *s.Attempt != want {
 				t.Errorf("a crash before %q would lose the way back: %+v", command, s.Attempt)
 			}
 		}
@@ -205,6 +259,9 @@ func TestUpdate(t *testing.T) {
 	backup := oneBackup(t, dir, out)
 	s := stateOf(t, dir)
 	want := wizard.Recovery{Origin: wizard.OriginWizard, Build: installedBuild, ImageID: imageID(installedBuild), Backup: backup}
+	if s.Previous != nil {
+		want.Stopped = s.Previous.Stopped
+	}
 	if s.Attempt != nil || s.Previous == nil || *s.Previous != want || s.Installed == nil || *s.Installed != buildB || s.WebPort != before.WebPort {
 		t.Errorf("state = %+v, Previous = %+v", s, s.Previous)
 	}
@@ -322,14 +379,20 @@ func TestUpdateMigratesExternalDatabase(t *testing.T) {
 		dir := existingExternal(t)
 		docker := &fakeDocker{dir: dir}
 		source(t, format2)
-		parent := filepath.Dir(dir)
-		before := snapshot(t, parent)
-		out, err := runWizard(t, docker, nil, dir, "2", answer)
+		before := snapshot(t, filepath.Dir(dir))
+		out, err := runWizard(t, docker, nil, dir, "2", "y", answer)
 		if !errors.Is(err, wizard.ErrAborted) {
 			t.Errorf("answer %q: %v\n%s", answer, err, out)
 		}
 		contains(t, out, "db.example.net", "your own backup")
-		onlyRead(t, docker, parent, before)
+		// Asked too early, somebody could change the mails after the backup.
+		if summary, question := strings.Index(out, "until then no mail is received"), strings.Index(out, "==> Back up"); summary < 0 || question < summary || strings.Index(out, "I backed up this database") < question {
+			t.Errorf("the wrong order:\n%s", out)
+		}
+		startedAgain(t, docker, imageID(installedBuild))
+		if after := snapshot(t, filepath.Dir(dir)); after != before {
+			t.Errorf("changed, before:\n%s\nafter:\n%s", before, after)
+		}
 	}
 
 	dir := existingExternal(t)
@@ -478,7 +541,7 @@ func TestUpdateNeedsStoredRecovery(t *testing.T) {
 func TestWithoutStartKeepsRecovery(t *testing.T) {
 	port := []string{"2", "", "", "", "8443", "", "", "", "", "", "", "", "", "", "y"}
 	// Access, port, mail address, port 587, external database, its address and credentials, mailboxes, delivery, user, password twice, certificate.
-	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y"}
+	database := []string{"2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y", "y"}
 	// After a failed update restoring is offered too, before the settings.
 	after := func(answers []string) []string { return append([]string{"3"}, answers[1:]...) }
 	failed := func(t *testing.T) (string, *fakeDocker) { // buildB failed, so it is installed with a way back
@@ -592,7 +655,11 @@ func externalServer(choice string, m wizard.MongoOptions, another bool, last ...
 	} else {
 		answers = append(answers, "", "")
 	}
-	return append(append(answers, ""), last...) // certificate
+	answers = append(answers, "") // certificate
+	if another && len(last) > 0 { // write the configuration, the database is backed up
+		last = append([]string{last[0], "y"}, last[1:]...)
+	}
+	return append(answers, last...)
 }
 
 func externalHost(choice, host string, another bool, last ...string) []string {
@@ -941,15 +1008,8 @@ func TestGoBackExternalDatabase(t *testing.T) {
 	}
 
 	dir, docker := prepare(t)
-	parent := filepath.Dir(dir)
-	before := snapshot(t, parent)
-	out, err := goBack(t, docker, dir, "y", "")
-	if !errors.Is(err, wizard.ErrAborted) {
-		t.Errorf("%v\n%s", err, out)
-	}
-	contains(t, out, "I restored the database", "db.example.net")
-	onlyRead(t, docker, parent, before)
-
+	goBackWithoutDatabase(t, docker, dir)
+	docker.commands = nil
 	if out, err := goBack(t, docker, dir, "y", "y"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -959,7 +1019,7 @@ func TestGoBackExternalDatabase(t *testing.T) {
 	docker.fail = "check-format"
 	docker.runs = imageID(format2)
 	backup := stateOf(t, dir).Previous.Backup
-	out, err = goBack(t, docker, dir, "y", "y")
+	out, err := goBack(t, docker, dir, "y", "y")
 	if err == nil || !docker.stopped || docker.index("--force-recreate") >= 0 {
 		t.Fatalf("started with a database of another format: %v, %q\n%s", err, docker.commands, out)
 	}
@@ -967,7 +1027,7 @@ func TestGoBackExternalDatabase(t *testing.T) {
 	if len(names) != 2 || !slices.Contains(names, backup) {
 		t.Errorf("backups = %q", names)
 	}
-	contains(t, err.Error(), names...)
+	contains(t, err.Error(), append(names, "The database is restored already", "go back again")...)
 }
 
 // The old image may be from before the command existed.
@@ -1101,16 +1161,8 @@ func TestGoBackAfterUsedDatabaseWasReplaced(t *testing.T) {
 // database db.example.net, which was used since the backup.
 func goBackNeedsDatabase(t *testing.T, dir string, docker *fakeDocker, config map[string]string) {
 	t.Helper()
-	parent := filepath.Dir(dir)
-	before := snapshot(t, parent)
+	goBackWithoutDatabase(t, docker, dir)
 	docker.commands = nil
-	out, err := goBack(t, docker, dir, "y", "")
-	if !errors.Is(err, wizard.ErrAborted) {
-		t.Errorf("went back without the database: %v\n%s", err, out)
-	}
-	contains(t, out, "I restored the database", "db.example.net")
-	onlyRead(t, docker, parent, before)
-
 	if out, err := goBack(t, docker, dir, "y", "y"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -1214,7 +1266,7 @@ func TestFailedChangeOfTheDatabaseGoesBack(t *testing.T) {
 		return true
 	}
 	// Domain, host, port, external, its host, port, user, password, mailboxes, delivery, user, name, password twice, certificate.
-	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y", "y")
+	out, err := runWizard(t, docker, nil, dir, "2", "", "", "", "", "", "", "2", "db.example.net", "", "root", "db-secret", "", "", "", "", "", "", "new-password", "new-password", "", "y", "y", "y")
 	if err == nil || !failed {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -1233,7 +1285,7 @@ func existingCredentials(t *testing.T) (string, *fakeDocker) {
 	dir := filepath.Join(t.TempDir(), "data")
 	answers := slices.Clone(externalMongo)
 	answers[9], answers[10] = "gostfix", "old-secret"
-	firstInstallation(t, append(append([]string{dir}, answers...), "y")...)
+	firstInstallation(t, append(append([]string{dir}, answers...), "y", "y")...)
 	writeFile(t, filepath.Join(dir, "mail", "alice"), "mail")
 	return dir, &fakeDocker{dir: dir}
 }

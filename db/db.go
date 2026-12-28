@@ -546,13 +546,9 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 // with mailIndex alone: with $exists it may read every mail of the folder.
 func folderFilter(email, folder string) bson.M {
 	if folder == common.Trash {
-		return bson.M{"email": email, "$or": bson.A{
-			bson.M{"trash": true},
-			bson.M{"folder": folder}, // Legacy for old databases
-		}}
+		return bson.M{"email": email, "trash": true}
 	}
-	// Mails of old databases have no trash.
-	return bson.M{"email": email, "folder": folder, "trash": bson.M{"$ne": true}}
+	return bson.M{"email": email, "folder": folder, "trash": false}
 }
 
 // decodeMail reads a mail from the result of any query. The driver refuses to read
@@ -694,11 +690,6 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 		return err
 	}
 
-	update, err := moveUpdate(mailMap)
-	if err != nil {
-		return err
-	}
-
 	fromFolder := ""
 	metadata, err := s.GetMail(user, id)
 	if err == nil {
@@ -711,7 +702,7 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 		log.Printf("Unable to get mail info to update folder statistics %s", err)
 	}
 
-	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, update)
+	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": mailMap})
 	if err != nil {
 		return err
 	}

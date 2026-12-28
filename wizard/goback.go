@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Who made an installation.
@@ -20,6 +21,9 @@ type Recovery struct {
 	// AllData is set if the data was converted or belongs to another database
 	// since the backup: files and database have to go back together.
 	AllData bool `json:"allData,omitempty"`
+	// Stopped is when the containers had stopped for the backup. The name of the
+	// backup has an earlier time: the image is built in between.
+	Stopped time.Time `json:"stopped,omitzero"`
 	// External is set if the external database of the backup was used since.
 	External bool `json:"external,omitempty"`
 	// Mongo is the image tag of MongoDB before it was updated, "" if it wasn't.
@@ -89,7 +93,9 @@ func (o Options) SameDatabase(other Options) bool {
 
 // BeginAttempt remembers the installation that is about to be changed, unless an
 // earlier attempt hasn't finished: then only the installation before it worked.
+// Whoever changes it doesn't go back anymore, so an interrupted restore is over.
 func (o *Options) BeginAttempt(r Recovery) {
+	o.Restoring = false
 	if o.Attempt == nil {
 		o.Attempt = &r
 	}
@@ -99,7 +105,7 @@ func (o *Options) BeginAttempt(r Recovery) {
 // attempt became Previous, because the image of gostfix or MongoDB is another one.
 func (o *Options) FinishAttempt(build Build, imageID string) bool {
 	attempt := o.Attempt
-	o.Attempt, o.MongoUpdate, o.Installed = nil, nil, &build
+	o.Attempt, o.MongoUpdate, o.Installed, o.Connected = nil, nil, &build, false
 	if attempt == nil || attempt.ImageID == "" || attempt.ImageID == imageID && attempt.Mongo == "" {
 		return false
 	}
@@ -136,7 +142,7 @@ func (o *Options) MarkUsed() {
 // whose state is backup, attempt tells that it was o.Attempt.
 func (o Options) RestoredState(backup Options, attempt bool) Options {
 	known := backup.Previous
-	backup.Attempt, backup.Previous, backup.MongoUpdate = nil, nil, nil
+	backup.Attempt, backup.Previous, backup.MongoUpdate, backup.Restoring = nil, nil, nil, false
 	// What happened to the data of an older version since then is only known
 	// if the update didn't succeed.
 	if attempt && o.Previous != nil {

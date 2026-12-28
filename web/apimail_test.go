@@ -110,12 +110,18 @@ func TestAPIGetSentMail(t *testing.T) {
 	}
 }
 
-func TestAPIOldTrash(t *testing.T) {
+// Only the mark tells it, whatever the folder is.
+func TestAPITrash(t *testing.T) {
 	srv, st, _, _, _ := newTestServer(t, false)
-	addMail(st, "t1", common.Trash, &common.MailHeader{}, &common.MailBody{})
-	answer, err := apiv1.NewMailServiceClient(aliceClient(t, srv)).GetMail(t.Context(), &apiv1.GetMailRequest{Id: "t1"})
-	if err != nil || !answer.Mail.Trash {
-		t.Errorf("%v, %v", answer, err)
+	client := apiv1.NewMailServiceClient(aliceClient(t, srv))
+	for _, trash := range []bool{true, false} {
+		for _, folder := range []string{common.Inbox, common.Trash} {
+			addMail(st, "t1", folder, &common.MailHeader{}, &common.MailBody{}).Trash = trash
+			answer, err := client.GetMail(t.Context(), &apiv1.GetMailRequest{Id: "t1"})
+			if err != nil || answer.Mail.Trash != trash || answer.Mail.Folder != folder {
+				t.Errorf("%s, %v: %v, %v", folder, trash, answer, err)
+			}
+		}
 	}
 }
 
