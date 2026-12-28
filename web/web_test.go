@@ -39,6 +39,10 @@ type fakeWebStorage struct {
 	savedIn     []string // "<address> <folder> <read>"
 	updatedMap  any
 	deletedIDs  []string
+	emptied     []string // "<user> <mailbox> <scope>"
+	trashed     common.EmptiedTrash
+	trashTotal  int
+	emptyErr    error
 	readMarks   map[string]bool
 
 	password      string          // of all users
@@ -290,9 +294,24 @@ func (f *fakeWebStorage) DeleteMail(user, mailId string) error {
 	defer f.mu.Unlock()
 	if m, ok := f.mails[mailId]; !ok || m.User != user {
 		return common.ErrMailNotFound
+	} else if !m.Trash {
+		return common.ErrMailNotInTrash
 	}
 	f.deletedIDs = append(f.deletedIDs, mailId)
 	return nil
+}
+
+func (f *fakeWebStorage) TrashScope(user, email string) (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.trashTotal, "scope of " + user + " " + email, f.emptyErr
+}
+
+func (f *fakeWebStorage) EmptyTrash(user, email, scope string) (common.EmptiedTrash, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emptied = append(f.emptied, user+" "+email+" "+scope)
+	return f.trashed, f.emptyErr
 }
 
 func (f *fakeWebStorage) RegisterNotifier(notifier common.Notifier) {

@@ -74,6 +74,8 @@ type WebStorage interface {
 	SetRead(user, id string, read bool) error
 	UpdateMail(user, id string, mailMap any) error
 	DeleteMail(user, mailId string) error
+	TrashScope(user, email string) (total int, scope string, err error)
+	EmptyTrash(user, email, scope string) (common.EmptiedTrash, error)
 	OpenAttachment(user, id string, key *mailcrypt.AccountKey) (*db.Attachment, error)
 	OpenKeys(user, password string) (*mailcrypt.AccountKey, error)
 	Encryption(user string) ([]common.MailboxEncryption, error)

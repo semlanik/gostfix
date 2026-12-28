@@ -206,6 +206,8 @@ var storageErrors = []struct {
 	{common.ErrKeysLocked, codes.FailedPrecondition, apiv1.Reason_REASON_KEYS_LOCKED, "The keys are locked, enter your recovery key first"},
 	{common.ErrMailLocked, codes.FailedPrecondition, apiv1.Reason_REASON_MAIL_LOCKED, "It is encrypted and the keys are locked"},
 	{common.ErrUserChanged, codes.FailedPrecondition, apiv1.Reason_REASON_ACCOUNT_CHANGED, "Your account was changed meanwhile, try again"},
+	{common.ErrTrashChanged, codes.FailedPrecondition, apiv1.Reason_REASON_TRASH_CHANGED, "The trash has changed meanwhile, nothing was deleted"},
+	{common.ErrMailNotInTrash, codes.FailedPrecondition, apiv1.Reason_REASON_TRASH_CHANGED, "The mail isn't in the trash anymore, it was not deleted"},
 	{common.ErrMailNotFound, codes.NotFound, apiv1.Reason_REASON_UNSPECIFIED, "There is no such mail"},
 	{os.ErrNotExist, codes.NotFound, apiv1.Reason_REASON_UNSPECIFIED, "It doesn't exist"},
 }

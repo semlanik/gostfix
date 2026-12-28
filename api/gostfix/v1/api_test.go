@@ -9,7 +9,7 @@ import (
 func TestMethodsAreKnown(t *testing.T) {
 	want := []string{
 		"MailService.GetAccount", "MailService.ListFolders", "MailService.GetFolderStat", "MailService.ListMails",
-		"MailService.GetMail", "MailService.UpdateMail", "MailService.DeleteMail", "MailService.SendMail",
+		"MailService.GetMail", "MailService.UpdateMail", "MailService.DeleteMail", "MailService.GetTrash", "MailService.EmptyTrash", "MailService.SendMail",
 		"MailService.DownloadAttachment", "MailService.Subscribe",
 		"SettingsService.UpdateAccount", "SettingsService.GetEncryption", "SettingsService.SetEncryption",
 		"SettingsService.CreateRecoveryKey", "SettingsService.UnlockKeys",

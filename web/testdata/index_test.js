@@ -123,6 +123,7 @@ function load(hash) {
         };
         self.on = (name, callback) => { state.events[name] = callback; return self; };
         self.state = state;
+        self[0] = {get open() { return state.open === true; }, showModal: () => { state.open = true; }, close: () => { state.open = false; }};
         self.ready = callback => { ready = callback; return self; };
         for (const name of ['show', 'hide']) {
             self[name] = () => self;
@@ -147,7 +148,7 @@ function load(hash) {
             return () => {};
         },
     };
-    for (const name of ['getAccount', 'listFolders', 'getFolderStat', 'listMails', 'getMail', 'updateMail', 'deleteMail', 'sendMail']) {
+    for (const name of ['getAccount', 'listFolders', 'getFolderStat', 'listMails', 'getMail', 'updateMail', 'deleteMail', 'getTrash', 'emptyTrash', 'sendMail']) {
         api.mail[name] = call(name);
     }
     const location = {hash: hash || '', pathname: '/m/0'};
@@ -180,6 +181,7 @@ function load(hash) {
     context.mailboxAddress = 'alice@example.com';
     context.maxMailSize = 1000;
     // Not under test, they need more of a browser.
+    const setDetailsVisible = context.setDetailsVisible;
     context.setDetailsVisible = () => {};
     context.setMailNewVisible = () => {};
     const page = {
@@ -188,6 +190,7 @@ function load(hash) {
         location: location,
         replaced: replaced,
         rows: () => rows,
+        realDetails: () => { context.setDetailsVisible = setDetailsVisible; },
         toasts: toasts,
         inserted: inserted,
         subscriptions: subscriptions,
@@ -201,6 +204,8 @@ function load(hash) {
         children: selector => element(selector).state.children,
         addClass: (selector, name) => element(selector).addClass(name),
         hasClass: (selector, name) => element(selector).hasClass(name),
+        isOpen: selector => element(selector).state.open === true,
+        disabled: selector => element(selector).prop('disabled'),
         checked: id => element('#mailCheckbox' + id).prop('checked') === true,
         pager: () => elements['#currentPageIndex'].text + '/' + elements['#totalPageCount'].text,
         // answer takes the oldest request, which has to be for this list.
@@ -779,4 +784,270 @@ test('every separator ends an address', () => {
         page.js.toEmailFieldChanged({target: {selectionStart: text.length}});
     }
     assert.deepStrictEqual(Array.from(page.js.toEmailList), ['a@example.net', 'b@example.net']);
+});
+
+// next takes the oldest request.
+function next(page, name, fields) {
+    const request = page.requests.shift();
+    assert.strictEqual(request && request.name, name);
+    assert.deepStrictEqual(request.request, fields);
+    return request;
+}
+
+// ask opens the popup.
+async function ask(page, total, scope) {
+    page.js.openEmptyTrash();
+    await page.succeed(next(page, 'getTrash', {mailbox: 'alice@example.com'}), {total: total, scope: scope || 'scope'});
+}
+
+// emptyTrash confirms the popup and returns the request.
+async function emptyTrash(page, total) {
+    await ask(page, total || 3);
+    page.js.emptyTrash();
+    return next(page, 'emptyTrash', {mailbox: 'alice@example.com', scope: 'scope'});
+}
+
+test('empty trash asks first', async () => {
+    const page = await open('Trash', 1, 120, ['a1']);
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false);
+    await ask(page, 120);
+    assert.ok(page.isOpen('#emptyTrashDialog'));
+    assert.strictEqual(page.text('#emptyTrashText'), 'All 120 mails in the trash of alice@example.com will be deleted forever, on all pages.');
+    page.js.closeEmptyTrash();
+    assert.ok(!page.isOpen('#emptyTrashDialog'));
+    assert.strictEqual(page.requests.length, 0, 'nothing is deleted');
+
+    await ask(page, 1); // the list of the page is older
+    assert.strictEqual(page.text('#emptyTrashText'), 'The mail in the trash of alice@example.com will be deleted forever.');
+});
+
+test('the button follows the number of mails in the trash', async () => {
+    const page = await open('Trash', 0, 0, []);
+    assert.strictEqual(page.disabled('#emptyTrashButton'), true);
+    page.js.updateFolderStat({folder: 'Inbox', total: 3, unread: 1});
+    assert.strictEqual(page.disabled('#emptyTrashButton'), true, 'another folder');
+    page.js.updateFolderStat({folder: 'Trash', total: 3, unread: 1});
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false);
+    page.js.updateMailList('Inbox', 0);
+    await page.answer('Inbox', 0, 0, []);
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false, 'the inbox is empty, not the trash');
+});
+
+test('empty trash', async () => {
+    const page = await open('Trash', 2, 120, ['a1', 'a2']);
+    page.location.hash = '#Trash2';
+    const request = await emptyTrash(page, 120);
+    assert.ok(!page.isOpen('#emptyTrashDialog'));
+    assert.strictEqual(page.disabled('#emptyTrashButton'), true, 'it is running');
+    page.js.updateFolderStat({folder: 'Trash', total: 60, unread: 0});
+    assert.strictEqual(page.disabled('#emptyTrashButton'), true, 'it is still running');
+    assert.strictEqual(page.toasts.length, 0);
+    await page.succeed(request, {deleted: 120});
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '120 mails deleted'}]);
+    await page.answer('Trash', 2, 0, []);
+    assert.deepStrictEqual(page.rows(), []);
+    assert.strictEqual(page.location.hash, '#Trash0');
+    assert.strictEqual(page.pager(), '1/1');
+    assert.strictEqual(page.disabled('#emptyTrashButton'), true, 'it is empty');
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('empty trash fails', async () => {
+    const page = await open('Trash', 0, 3, ['a1', 'a2', 'a3']);
+    page.js.addToSelectionList('a3');
+    page.location.hash = '#Trash0/a3';
+    await page.fail(await emptyTrash(page));
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to empty the trash: failed'}]);
+    assert.strictEqual(page.location.hash, 'Trash0', 'the opened mail may be gone or restored');
+    await page.answer('Trash', 0, 2, ['a2', 'a3']); // one was deleted before the failure
+    assert.deepStrictEqual(page.rows(), ['a2', 'a3']);
+    assert.ok(page.checked('a3'));
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false);
+});
+
+test('empty trash closes an opened mail, but not a new one', async () => {
+    const page = await open('Trash', 0, 3, ['a1']);
+    page.location.hash = '#Trash0/a1';
+    await page.succeed(await emptyTrash(page), {deleted: 1});
+    assert.strictEqual(page.location.hash, 'Trash0');
+    assert.strictEqual(page.toasts[0].message, '1 mail deleted');
+    await page.answer('Trash', 0, 0, []);
+
+    const writing = await open('Trash', 0, 3, ['a1']);
+    writing.location.hash = '#Trash0/mailNew';
+    await writing.succeed(await emptyTrash(writing), {deleted: 3});
+    assert.strictEqual(writing.location.hash, '#Trash0/mailNew');
+});
+
+test('another folder is open when the trash is empty', async () => {
+    const page = await open('Trash', 0, 3, ['a1']);
+    const request = await emptyTrash(page);
+    page.js.updateMailList('Inbox', 0);
+    await page.answer('Inbox', 0, 1, ['b1']);
+    page.location.hash = '#Inbox0/b1';
+    await page.succeed(request, {deleted: 3});
+    assert.strictEqual(page.toasts[0].message, '3 mails deleted');
+    assert.strictEqual(page.location.hash, '#Inbox0/b1');
+    assert.strictEqual(page.requests.length, 0);
+    assert.deepStrictEqual(page.rows(), ['b1']);
+});
+
+test('another folder is loading when the trash is empty', async () => {
+    const page = await open('Trash', 0, 3, ['a1']);
+    const request = await emptyTrash(page);
+    page.location.hash = '#Inbox0';
+    page.js.updateMailList('Inbox', 0);
+    await page.succeed(request, {deleted: 3});
+    await page.answer('Inbox', 0, 1, ['b1']);
+    assert.deepStrictEqual(page.rows(), ['b1']);
+    assert.strictEqual(page.location.hash, '#Inbox0');
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('the list could not be loaded while the trash is emptied', async () => {
+    const page = await open('Trash', 0, 3, ['a1']);
+    const request = await emptyTrash(page);
+    page.js.updateMailList('Trash', 0);
+    await page.fail(page.requests.shift());
+    await page.succeed(request, {deleted: 3});
+    assert.strictEqual(page.toasts[0].message, '3 mails deleted');
+    assert.strictEqual(page.requests.length, 0);
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false, 'it is not running anymore');
+});
+
+test('the trash changes while the popup is open', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    await ask(page, 1);
+    page.js.updateFolderStat({folder: 'Trash', total: 1, unread: 1});
+    page.js.updateFolderStat({folder: 'Inbox', total: 5, unread: 1});
+    assert.ok(page.isOpen('#emptyTrashDialog'), 'the number is the same');
+    page.js.updateFolderStat({folder: 'Trash', total: 2, unread: 0});
+    assert.ok(!page.isOpen('#emptyTrashDialog'));
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'The trash has changed meanwhile, nothing was deleted'}]);
+    page.js.emptyTrash(); // a click that came too late
+    assert.strictEqual(page.requests.length, 0);
+
+    await ask(page, 2, 'new scope');
+    page.js.emptyTrash();
+    next(page, 'emptyTrash', {mailbox: 'alice@example.com', scope: 'new scope'});
+});
+
+test('a double click does not change the question', async () => {
+    const page = await open('Trash', 0, 5, ['a1']);
+    page.js.openEmptyTrash();
+    page.js.openEmptyTrash();
+    const [first] = page.requests.splice(0, 1);
+    assert.strictEqual(page.requests.length, 0, 'the popup could open again after Cancel');
+    await page.succeed(first, {total: 5, scope: 'five'});
+    assert.ok(page.isOpen('#emptyTrashDialog'));
+    assert.strictEqual(page.text('#emptyTrashText'), 'All 5 mails in the trash of alice@example.com will be deleted forever, on all pages.');
+    page.js.emptyTrash();
+    next(page, 'emptyTrash', {mailbox: 'alice@example.com', scope: 'five'}); // the server refuses it
+});
+
+test('the popup does not open too late or for nothing', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.openEmptyTrash();
+    const late = page.requests.shift();
+    page.js.updateMailList('Inbox', 0);
+    page.js.updateMailList('Trash', 0);
+    await page.succeed(late, {total: 1, scope: 'scope'});
+    assert.ok(!page.isOpen('#emptyTrashDialog'), 'another folder was opened meanwhile');
+    page.requests.length = 0;
+    await ask(page, 1);
+    assert.ok(page.isOpen('#emptyTrashDialog'));
+
+    const empty = await open('Trash', 0, 1, ['a1']);
+    await ask(empty, 0);
+    assert.ok(!empty.isOpen('#emptyTrashDialog'));
+    assert.strictEqual(empty.disabled('#emptyTrashButton'), true);
+    await empty.answer('Trash', 0, 0, []);
+
+    const broken = await open('Trash', 0, 1, ['a1']);
+    broken.js.openEmptyTrash();
+    await broken.fail(broken.requests.shift());
+    assert.ok(!broken.isOpen('#emptyTrashDialog'));
+    assert.deepStrictEqual(broken.toasts, [{severity: 3, message: 'Unable to empty the trash: failed'}]);
+    broken.js.updateMailList('Trash', 0);
+    await broken.fail(broken.requests.shift());
+    await ask(broken, 1);
+    assert.ok(broken.isOpen('#emptyTrashDialog'), 'the button works without the list');
+    broken.js.closeEmptyTrash();
+    await ask(broken, 0);
+    await broken.answer('Trash', 0, 0, []);
+});
+
+test('empty trash is done in part', async () => {
+    const page = await open('Trash', 0, 3, ['a1', 'a2', 'a3']);
+    page.location.hash = '#Trash0/a1';
+    await page.succeed(await emptyTrash(page), {deleted: 2, incomplete: true, filesLeft: 1});
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: '2 mails deleted. Unable to delete the others. Unable to remove 1 attachment from the server yet'}]);
+    assert.strictEqual(page.location.hash, 'Trash0', 'the opened mail may be gone');
+    await page.answer('Trash', 0, 1, ['a3']); // and nothing reads it: that would mark it as read
+
+    const other = await open('Trash', 0, 3, ['a1', 'a2']);
+    other.location.hash = '#Trash0/a1';
+    await other.fail(await emptyTrash(other));
+    assert.strictEqual(other.location.hash, 'Trash0', 'it may be restored');
+    await other.answer('Trash', 0, 1, ['a2']);
+    assert.strictEqual(other.requests.length, 0);
+});
+
+test('a mail that was restored elsewhere is not deleted', async () => {
+    const page = await open('Trash', 0, 2, ['a1', 'a2']);
+    page.location.hash = '#Trash0/a1';
+    page.js.removeMail('a1');
+    await page.fail(page.take('deleteMail', ['a1'])[0], {code: 'FAILED_PRECONDITION', reason: 'TRASH_CHANGED', text: 'it was not deleted'});
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to remove mail: it was not deleted'}]);
+    assert.strictEqual(page.location.hash, 'Trash0');
+    await page.answer('Trash', 0, 1, ['a2']);
+    assert.deepStrictEqual(page.rows(), ['a2']);
+});
+
+test('attachments are left', async () => {
+    const page = await open('Trash', 0, 3, ['a1']);
+    page.location.hash = '#Trash0/a1';
+    await page.succeed(await emptyTrash(page), {deleted: 3, incomplete: false, filesLeft: 2});
+    assert.deepStrictEqual(page.toasts, [{severity: 3, message: '3 mails deleted. Unable to remove 2 attachments from the server yet'}]);
+    assert.strictEqual(page.location.hash, 'Trash0');
+});
+
+test('a mail that is loading does not open after it was deleted', async () => {
+    for (const listFails of [false, true]) {
+        const page = await open('Trash', 0, 1, ['a1']);
+        page.realDetails();
+        const emptying = await emptyTrash(page, 1);
+        page.location.hash = '#Trash0/a1';
+        page.js.onHashChanged();
+        const loading = next(page, 'getMail', {id: 'a1'});
+        if (listFails) {
+            page.js.updateMailList('Trash', 0);
+            await page.fail(page.requests.shift());
+        }
+        await page.succeed(emptying, {deleted: 1});
+        assert.strictEqual(page.location.hash, 'Trash0');
+        await page.succeed(loading, {mail: mail('a1')}); // before the event of the address
+        assert.strictEqual(page.js.currentMail, '');
+        assert.strictEqual(page.children('#mailDetails').length, 0);
+    }
+});
+
+test('a mail that was closed or replaced while it was loading', async () => {
+    const page = await open('Inbox', 0, 2, ['a1', 'a2']);
+    page.realDetails();
+    const show = hash => { page.location.hash = hash; page.js.onHashChanged(); };
+    show('#Inbox0/a1');
+    const first = next(page, 'getMail', {id: 'a1'});
+    show('#Inbox0');
+    await page.succeed(first, {mail: mail('a1')});
+    assert.strictEqual(page.children('#mailDetails').length, 0, 'it was closed');
+    assert.ok(page.hasClass('#maila1', 'read'), 'the server has marked it as read');
+
+    show('#Inbox0/a1');
+    const slow = next(page, 'getMail', {id: 'a1'});
+    show('#Inbox0/a2');
+    await page.succeed(next(page, 'getMail', {id: 'a2'}), {mail: mail('a2')});
+    await page.fail(slow);
+    assert.deepStrictEqual(page.children('#mailDetails'), [{details: 'a2'}]);
+    assert.deepStrictEqual(page.toasts, []);
 });

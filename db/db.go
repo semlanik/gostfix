@@ -502,6 +502,8 @@ func missing(err error) error {
 	return err
 }
 
+// DeleteMail deletes a mail only if it is in the trash, else it returns
+// common.ErrMailNotInTrash: a page may not know yet that it was restored.
 func (s *Storage) DeleteMail(user string, mailId string) error {
 	mailsCollection := s.db.Collection(qualifiedMailCollection(user))
 
@@ -510,8 +512,18 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 		return err
 	}
 
+	filter := folderFilter("", common.Trash)
+	delete(filter, "email") // of any mailbox of the user
+	filter["_id"] = oId
 	// First the mail: a conversion that runs meanwhile then removes its files.
-	result, err := decodeMail(mailsCollection.FindOneAndDelete(context.Background(), bson.M{"_id": oId}))
+	result, err := decodeMail(mailsCollection.FindOneAndDelete(context.Background(), filter))
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		if n, errCount := mailsCollection.CountDocuments(context.Background(), bson.M{"_id": oId}); errCount != nil {
+			return errCount
+		} else if n > 0 {
+			return common.ErrMailNotInTrash
+		}
+	}
 	if err != nil {
 		return missing(err)
 	}
@@ -682,6 +694,11 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 		return err
 	}
 
+	update, err := moveUpdate(mailMap)
+	if err != nil {
+		return err
+	}
+
 	fromFolder := ""
 	metadata, err := s.GetMail(user, id)
 	if err == nil {
@@ -694,7 +711,7 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 		log.Printf("Unable to get mail info to update folder statistics %s", err)
 	}
 
-	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, bson.M{"$set": mailMap})
+	result, err := mailsCollection.UpdateOne(context.Background(), bson.M{"_id": oId}, update)
 	if err != nil {
 		return err
 	}

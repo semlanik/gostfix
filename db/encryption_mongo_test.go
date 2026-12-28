@@ -290,11 +290,11 @@ func TestEncryptedMailbox(t *testing.T) {
 	if m, err := c.s.ReadMail(cryptUser, c.mails(cryptMailbox)[sent].ID.Hex(), key); err != nil || m.Mail.Body.PlainText != secretText || m.Mail.Body.RichText != secretHTML {
 		t.Errorf("sent mail: %v", err)
 	}
-	if err := c.s.DeleteMail(cryptUser, c.mails(cryptMailbox)[sent].ID.Hex()); err != nil {
+	if err := c.remove(c.mails(cryptMailbox)[sent].ID.Hex()); err != nil {
 		t.Fatal(err)
 	}
 	c.checkReadable(cryptMailbox, 6, key)
-	if err := c.s.DeleteMail(cryptUser, c.mails(cryptMailbox)[0].ID.Hex()); err != nil {
+	if err := c.remove(c.mails(cryptMailbox)[0].ID.Hex()); err != nil {
 		t.Fatal(err)
 	}
 	c.checkStored()
@@ -622,6 +622,14 @@ func TestDamagedMail(t *testing.T) {
 	c.checkReadable(cryptMailbox, 3, nil)
 }
 
+// remove deletes a mail like the page: first it is moved to the trash.
+func (c *cryptTest) remove(id string) error {
+	if err := c.s.UpdateMail(cryptUser, id, &map[string]any{"trash": true}); err != nil {
+		return err
+	}
+	return c.s.DeleteMail(cryptUser, id)
+}
+
 // Mails that are deleted while they are converted leave no files behind.
 func TestDeleteDuringConversion(t *testing.T) {
 	t.Parallel()
@@ -639,7 +647,7 @@ func TestDeleteDuringConversion(t *testing.T) {
 			if i%3 != 0 {
 				continue
 			}
-			if err := c.s.DeleteMail(cryptUser, m.ID.Hex()); err != nil {
+			if err := c.remove(m.ID.Hex()); err != nil {
 				t.Fatal(err)
 			}
 			left--

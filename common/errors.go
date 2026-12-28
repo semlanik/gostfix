@@ -42,6 +42,10 @@ var (
 	ErrWrongRecoveryKey    = errors.New("wrong recovery key")
 	ErrUnknownMailbox      = errors.New("the mailbox doesn't belong to the user")
 	ErrMailNotFound        = errors.New("the user has no such mail")
+	// ErrTrashChanged is returned if the trash has other mails than the user confirmed.
+	ErrTrashChanged = errors.New("the trash was changed meanwhile")
+	// ErrMailNotInTrash is returned instead of deleting a mail that was restored.
+	ErrMailNotInTrash = errors.New("the mail is not in the trash")
 	// ErrUserChanged is returned if somebody else changed the user meanwhile.
 	ErrUserChanged = errors.New("the user was changed meanwhile, try again")
 )

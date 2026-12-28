@@ -9,6 +9,14 @@
         <script src="/js/index.js"></script>
     </head>
     <body>
+        <dialog id="emptyTrashDialog" aria-labelledby="emptyTrashTitle">
+            <h1 id="emptyTrashTitle">Empty the trash?</h1>
+            <p id="emptyTrashText"></p>
+            <div class="buttons">
+                <button type="button" class="btn second" onclick="closeEmptyTrash();">Cancel</button>
+                <button id="emptyTrashConfirm" type="button" class="btn" onclick="emptyTrash();">Empty trash</button>
+            </div>
+        </dialog>
         <div id="main" class="page">
             <div id="statusLine"></div>
             <button id="mailNewButton" type="button" class="btn">New email</button>
@@ -19,6 +27,7 @@
                     <button type="button" class="iconBtn restore" title="Restore" aria-label="Restore" onclick="restoreSelection();"><span class="icon icon-restore"></span></button>
                     <button type="button" class="iconBtn" title="Remove" aria-label="Remove" onclick="removeSelection();"><span class="icon icon-remove"></span></button>
                 </div>
+                <button id="emptyTrashButton" type="button" class="btn second" disabled onclick="openEmptyTrash();">Empty trash</button>
                 <span class="fill"></span>
                 <button type="button" class="iconBtn" title="Previous page" aria-label="Previous page" onclick="prevPage()"><span class="icon icon-prev"></span></button>
                 <span class="cut"><span id="currentPageIndex"></span> / <span id="totalPageCount"></span></span>

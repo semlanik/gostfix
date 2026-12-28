@@ -713,13 +713,18 @@ dialog::backdrop {
     }
 }
 
-/* Only the trash can restore mails. */
-.restore {
+/* Only the trash can restore mails and be emptied. */
+.restore, #emptyTrashButton {
     display: none;
 }
 
-.trash .restore {
+.trash .restore, .trash #emptyTrashButton {
     display: inline-flex;
+}
+
+#emptyTrashButton {
+    flex: none;
+    white-space: nowrap;
 }
 
 .mail .files {
@@ -953,7 +958,17 @@ dialog::backdrop {
     }
 
     #multiActions {
+        flex-wrap: wrap;
         gap: 4px;
+        height: auto;
+        min-height: calc(var(--control-height) + var(--space));
+        padding-top: 3px;
+        padding-bottom: 3px;
+    }
+
+    /* The last one: the buttons for the pages stay together. */
+    #emptyTrashButton {
+        order: 1;
     }
 
     #multiActionsControls {

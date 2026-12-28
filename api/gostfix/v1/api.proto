@@ -11,6 +11,8 @@ service MailService {
   rpc GetMail(GetMailRequest) returns (GetMailResponse); // also marks it as read
   rpc UpdateMail(UpdateMailRequest) returns (UpdateMailResponse);
   rpc DeleteMail(DeleteMailRequest) returns (DeleteMailResponse);
+  rpc GetTrash(GetTrashRequest) returns (GetTrashResponse);
+  rpc EmptyTrash(EmptyTrashRequest) returns (EmptyTrashResponse);
   rpc SendMail(SendMailRequest) returns (SendMailResponse);
   rpc DownloadAttachment(DownloadAttachmentRequest) returns (stream DownloadAttachmentResponse);
   rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
@@ -39,6 +41,7 @@ enum Reason {
   REASON_MAIL_LOCKED = 6;
   REASON_ACCOUNT_CHANGED = 7;
   REASON_MAIL_TOO_LARGE = 8;
+  REASON_TRASH_CHANGED = 9;
 }
 
 message FolderStat { string folder = 1; uint32 total = 2; uint32 unread = 3; }
@@ -74,8 +77,18 @@ message GetMailResponse {
 }
 message UpdateMailRequest { string id = 1; optional bool read = 2; optional bool trash = 3; }
 message UpdateMailResponse {}
+// Only deletes a mail in the trash, others stay: REASON_TRASH_CHANGED.
 message DeleteMailRequest { string id = 1; }
 message DeleteMailResponse {}
+message GetTrashRequest { string mailbox = 1; }
+message GetTrashResponse { uint32 total = 1; string scope = 2; } // scope stands for exactly these mails
+// Deletes nothing if the trash has other mails than those of scope: REASON_TRASH_CHANGED.
+message EmptyTrashRequest { string mailbox = 1; string scope = 2; }
+message EmptyTrashResponse {
+  uint32 deleted = 1;
+  bool incomplete = 2;   // an error ended it after these mails
+  uint32 files_left = 3; // attachments of deleted mails, the server tries again to remove them
+}
 message SendMailRequest {
   string mailbox = 1; // the sender
   repeated string to = 2;

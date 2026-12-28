@@ -236,9 +236,12 @@ func TestAPIDeleteMail(t *testing.T) {
 		_, err := client.DeleteMail(t.Context(), &apiv1.DeleteMailRequest{Id: id})
 		wantCode(t, err, codes.NotFound, none)
 	}
+	_, err := client.DeleteMail(t.Context(), &apiv1.DeleteMailRequest{Id: "m1"})
+	wantCode(t, err, codes.FailedPrecondition, apiv1.Reason_REASON_TRASH_CHANGED)
 	if len(st.deletedIDs) != 0 {
 		t.Errorf("deleted: %v", st.deletedIDs)
 	}
+	st.mails["m1"].Trash = true
 	if _, err := client.DeleteMail(t.Context(), &apiv1.DeleteMailRequest{Id: "m1"}); err != nil || len(st.deletedIDs) != 1 || st.deletedIDs[0] != "m1" {
 		t.Errorf("deleted: %v, %v", st.deletedIDs, err)
 	}

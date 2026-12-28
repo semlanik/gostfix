@@ -16,7 +16,7 @@ Supported features:
 gostfix only works on Linux-like operating systems
 
 - go 1.26 or higher
-- mongo 3.6 or higher
+- mongo 4.4 or higher
 - protobuf 3.6.1 or higher
 - nginx 1.18.0 or higher with HTTP/2 and gRPC, if you use it
 

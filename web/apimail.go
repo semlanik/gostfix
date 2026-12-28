@@ -178,3 +178,31 @@ func (a *mailAPI) DeleteMail(ctx context.Context, request *apiv1.DeleteMailReque
 	}
 	return &apiv1.DeleteMailResponse{}, nil
 }
+
+func (a *mailAPI) GetTrash(ctx context.Context, request *apiv1.GetTrashRequest) (*apiv1.GetTrashResponse, error) {
+	user := callOf(ctx).user
+	if err := a.s.ownMailbox(user, request.Mailbox); err != nil {
+		return nil, err
+	}
+	total, scope, err := a.s.storage.TrashScope(user, request.Mailbox)
+	if err != nil {
+		return nil, storageError("read the trash", err)
+	}
+	return &apiv1.GetTrashResponse{Total: uint32(total), Scope: scope}, nil
+}
+
+func (a *mailAPI) EmptyTrash(ctx context.Context, request *apiv1.EmptyTrashRequest) (*apiv1.EmptyTrashResponse, error) {
+	user := callOf(ctx).user
+	if err := a.s.ownMailbox(user, request.Mailbox); err != nil {
+		return nil, err
+	}
+	result, err := a.s.storage.EmptyTrash(user, request.Mailbox, request.Scope)
+	if err != nil {
+		err = storageError("empty the trash", err) // also logs it
+		if result.Deleted == 0 {
+			return nil, err
+		}
+	}
+	// An error has no place for the number of mails that are gone already.
+	return &apiv1.EmptyTrashResponse{Deleted: uint32(result.Deleted), Incomplete: err != nil, FilesLeft: uint32(result.FilesLeft)}, nil
+}

@@ -125,7 +125,10 @@
   - The buttons in `web/templates/settings.html` lack the class `materialLevel1`, which has the corners.
   - They are `<button>` elements, so they don't inherit the font of the page either.
 
-- [ ] **"Empty trash" button in the toolbar of the Trash folder.**
+- [x] **"Empty trash" button in the toolbar of the Trash folder.** After a confirmation it deletes all mails in the trash of the
+  mailbox with their attachments, not only those on the page. If the trash changes before the confirmation, nothing is deleted.
+  Attachments that can't be removed from the disk are remembered in the database and tried again every hour. Restoring a mail
+  of an old database, whose folder is "Trash", moves it to the inbox.
 
 - [x] **Show "Folder is empty" in empty folders.**
 

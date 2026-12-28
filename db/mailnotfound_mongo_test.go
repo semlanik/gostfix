@@ -67,6 +67,15 @@ func TestMailNotFound(t *testing.T) {
 		t.Error("mail was marked read by a failed operation")
 	}
 
+	t.Run("DeleteMail outside of the trash/"+id, func(t *testing.T) {
+		if err := c.s.DeleteMail(cryptUser, id); !errors.Is(err, common.ErrMailNotInTrash) {
+			t.Errorf("err = %v", err)
+		}
+		if _, err := c.s.ReadMail(cryptUser, id, nil); err != nil {
+			t.Errorf("the mail is gone: %v", err)
+		}
+	})
+
 	t.Run("SetRead/"+id, func(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			if err := c.s.SetRead(cryptUser, id, true); err != nil {

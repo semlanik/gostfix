@@ -31,3 +31,9 @@ const (
 	Spam  = "Spam"
 	Sent  = "Sent"
 )
+
+// EmptiedTrash tells what was done, also if an error ended it.
+type EmptiedTrash struct {
+	Deleted   int // mails
+	FilesLeft int // attachments of deleted mails that are still on the disk
+}

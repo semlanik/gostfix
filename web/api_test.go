@@ -69,7 +69,7 @@ func TestEveryMethodNeedsASession(t *testing.T) {
 			}
 		})
 	}
-	if count != 2*16 {
+	if count != 2*18 {
 		t.Errorf("%d calls", count)
 	}
 }

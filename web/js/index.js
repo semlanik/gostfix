@@ -33,6 +33,11 @@ var pageMax = 10;
 var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
 var pendingMoves = 0; // requests that remove or restore a mail
 var moves = newMoves(); // what the requests of pendingMoves did
+var trashTotal = 0; // mails in the trash, on all pages
+var emptyingTrash = false;
+var trashQuestion = null; // what the popup asks: {total, scope}
+var trashRequest = null; // the question for emptying the trash that is being loaded
+var mailRequest = null; // the mail that is being opened, answers for others are ignored
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 const emailEndRegex = /[;,\s]/;
 
@@ -231,18 +236,25 @@ function requestMail(mailId) {
     if (mailId == "") {
         return;
     }
+    const request = mailRequest = {id: mailId};
     api.mail.getMail({id: mailId}).then(function(answer) {
-        currentMail = mailId;
         // A locked mail stays unread.
         if (!answer.locked) {
             setReadIcon('#readListIcon'+mailId, true);
             $('#mail'+mailId).removeClass('unread');
             $('#mail'+mailId).addClass('read');
         }
+        checkMailUnread();
+        if (mailRequest !== request) { // closed or deleted meanwhile
+            return;
+        }
+        currentMail = mailId;
         $('#mailDetails').empty().append(drawDetails(answer));
         setDetailsVisible(true);
-        checkMailUnread();
     }, function(error) {
+        if (mailRequest !== request) {
+            return;
+        }
         const text = api.failure(error).text;
         $('#mailDetails').text(text);
         setDetailsVisible(true);
@@ -252,6 +264,9 @@ function requestMail(mailId) {
 
 function updateFolderStat(stat) {
     var folder = stat.folder
+    if (folder == 'Trash') {
+        setTrashTotal(stat.total);
+    }
     if (stat.unread > 0) {
         $('#folderStats'+folder).text(stat.unread);
         $('#folder'+folder).addClass('unread');
@@ -316,7 +331,14 @@ function removeMail(mailId, callback) {
         }
         moveFinished(kind);
     }, function(error) {
-        moveFinished(kind, api.failure(error).text);
+        const failure = api.failure(error);
+        moveFinished(kind, failure.text);
+        if (failure.reason == 'TRASH_CHANGED') { // it was restored elsewhere
+            closeTrashMail(mailId);
+            if (listRequest !== null && listRequest.folder == 'Trash') {
+                updateMailList('Trash', listRequest.page, true);
+            }
+        }
     });
 }
 
@@ -394,6 +416,104 @@ function showMoves(finished) {
     showToast(failed.length > 0 ? Severity.Critical : Severity.Normal, texts.join('. '));
 }
 
+function setTrashTotal(total) {
+    trashTotal = total;
+    $('#emptyTrashButton').prop('disabled', emptyingTrash || trashTotal == 0);
+    // The server checks it, too: it also knows if other mails have the same number.
+    if (trashQuestion !== null && trashQuestion.total != total && $('#emptyTrashDialog')[0].open) {
+        closeEmptyTrash();
+        showToast(Severity.Critical, 'The trash has changed meanwhile, nothing was deleted');
+    }
+}
+
+// The question is about the mails that the server has now, not those of the list.
+function openEmptyTrash() {
+    if (trashRequest !== null) { // a double click
+        return;
+    }
+    const request = trashRequest = {};
+    api.mail.getTrash({mailbox: mailboxAddress}).then(function(answer) {
+        if (trashRequest !== request) { // another folder was opened
+            return;
+        }
+        trashRequest = null;
+        if (emptyingTrash || $('#emptyTrashDialog')[0].open) {
+            return;
+        }
+        trashQuestion = null; // Escape closes the popup without closeEmptyTrash
+        setTrashTotal(answer.total);
+        if (answer.total == 0) {
+            updateMailList('Trash', currentPage, true); // listRequest is null if the list failed
+            return;
+        }
+        trashQuestion = {total: answer.total, scope: answer.scope};
+        $('#emptyTrashText').text(answer.total == 1
+            ? 'The mail in the trash of ' + mailboxAddress + ' will be deleted forever.'
+            : 'All ' + mailCount(answer.total) + ' in the trash of ' + mailboxAddress + ' will be deleted forever, on all pages.');
+        $('#emptyTrashDialog')[0].showModal();
+    }, function(error) {
+        if (trashRequest !== request) {
+            return;
+        }
+        trashRequest = null;
+        showToast(Severity.Critical, 'Unable to empty the trash: ' + api.failure(error).text);
+    });
+}
+
+function closeEmptyTrash() {
+    trashQuestion = null;
+    $('#emptyTrashDialog')[0].close();
+}
+
+function emptyTrash() {
+    if (trashQuestion === null) {
+        return;
+    }
+    const scope = trashQuestion.scope;
+    closeEmptyTrash();
+    emptyingTrash = true;
+    setTrashTotal(trashTotal);
+    api.mail.emptyTrash({mailbox: mailboxAddress, scope: scope}).then(function(answer) {
+        const texts = [mailCount(answer.deleted) + ' deleted'];
+        if (answer.incomplete) {
+            texts.push('Unable to delete the others');
+        }
+        if (answer.filesLeft > 0) {
+            texts.push('Unable to remove ' + answer.filesLeft + (answer.filesLeft == 1 ? ' attachment' : ' attachments') + ' from the server yet');
+        }
+        showToast(texts.length > 1 ? Severity.Critical : Severity.Normal, texts.join('. '));
+        trashEmptied();
+    }, function(error) {
+        showToast(Severity.Critical, 'Unable to empty the trash: ' + api.failure(error).text);
+        trashEmptied();
+    });
+}
+
+// After a failure some mails may be deleted or restored, too. So the opened one is
+// always closed: reading it again to find out would mark it as read.
+function trashEmptied() {
+    emptyingTrash = false;
+    setTrashTotal(trashTotal);
+    closeTrashMail(openedTrashMail());
+    if (listRequest !== null && listRequest.folder == 'Trash') {
+        updateMailList('Trash', listRequest.page, true);
+    }
+}
+
+// openedTrashMail returns the id in the address, so that it finds a mail that is
+// still loading, too.
+function openedTrashMail() {
+    const parts = /^#Trash\d*\/([A-Fa-f\d]+)$/.exec(window.location.hash);
+    return parts === null ? '' : parts[1];
+}
+
+function closeTrashMail(mailId) {
+    if (mailId != '' && openedTrashMail() == mailId) {
+        mailRequest = null;
+        window.location.hash = window.location.hash.slice(1).split('/')[0];
+    }
+}
+
 async function downloadAttachment(attachmentId, filename) {
     const parts = [];
     try {
@@ -424,6 +544,7 @@ function setDetailsVisible(visible) {
         $('#mailList').css({visibility: 'hidden'});
     } else {
         currentMail = '';
+        mailRequest = null;
         $('#mailDetails').hide();
         $('#mailDetails').empty();
         $('#mailList').css({visibility: 'visible'});
@@ -459,6 +580,9 @@ function updateMailList(folder, page, keepSelection, options) {
         return;
     }
 
+    if (folder != 'Trash') {
+        trashRequest = null;
+    }
     var request = {folder: folder, page: page};
     listRequest = request;
     api.mail.listMails({mailbox: mailboxAddress, folder: folder, page: page}, options).then(function(answer) {
@@ -477,6 +601,9 @@ function updateMailList(folder, page, keepSelection, options) {
         enableRestoreFunctionality();
         markCurrentFolder();
         currentPage = page;
+        if (folder == 'Trash') {
+            setTrashTotal(answer.total);
+        }
         var selected = keepSelection ? selectionList : [];
         resetSelectionList();
         for (var i = 0; i < selected.length; ++i) {
