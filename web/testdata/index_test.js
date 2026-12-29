@@ -1310,8 +1310,11 @@ test('a mail that was closed or replaced while it was loading', async () => {
 test('an address that can send', async () => {
     const page = await start('/m/0', ['alice@example.com', 'info@example.com'], ['info@example.com']);
     assert.strictEqual(page.js.canSend, true);
+    assert.ok(!page.disabled('#mailNewButton'));
     const other = await start('/m/1', ['alice@example.com', 'info@example.com'], ['info@example.com']);
     assert.strictEqual(other.js.canSend, false);
+    assert.strictEqual(other.disabled('#mailNewButton'), true);
+    assert.match(other.state('#mailNewButton').attr.title, /can't send mail/);
 });
 
 test('the form of an address that only receives', () => {
@@ -1340,4 +1343,17 @@ test('a reply of an address that only receives', () => {
     page.js.onHashChanged();
     assert.strictEqual(page.state('#mailNewNote').prop.hidden, false);
     assert.strictEqual(page.disabled('#sendButton'), true);
+});
+
+test('buttons for a new mail', () => {
+    const page = load('#Inbox0');
+    const button = page.js.$('#replyButton').attr('title', 'Reply');
+    page.js.canSend = true;
+    assert.strictEqual(page.js.sendingButton(button), button);
+    assert.strictEqual(page.state('#replyButton').attr.title, 'Reply');
+    assert.ok(!page.disabled('#replyButton'));
+    page.js.canSend = false;
+    assert.strictEqual(page.js.sendingButton(button), button);
+    assert.strictEqual(page.state('#replyButton').attr.title, "This address can't send mail. You can turn it on in the settings.");
+    assert.strictEqual(page.disabled('#replyButton'), true);
 });

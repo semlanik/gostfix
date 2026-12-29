@@ -67,7 +67,7 @@ function load(now) {
         markup.push(html);
         return create(html);
     };
-    const context = {$: $};
+    const context = {$: $, sendingButton: button => { button.sending = true; return button; }}; // of index.js
     for (const name of ['mailOpen', 'replyToMail', 'toggleMailSelection', 'toggleRead', 'restoreMail', 'removeMail', 'downloadAttachment',
         'closeDetails', 'openFolder', 'toggleDropDown', 'settings', 'logout']) {
         context[name] = (...values) => calls.push([name, ...values]);
@@ -243,6 +243,8 @@ test('replying', () => {
     const {view, calls} = load();
     const content = answer({replyAllCc: ['carol@example.com']});
     const details = view.drawDetails(content);
+    // Only these depend on whether the address can send.
+    assert.deepStrictEqual(all(details).filter(item => item.sending).map(item => item.attrs.get('title')), ['Reply', 'Reply all']);
     click(byTitle(details, 'Reply'));
     click(byTitle(details, 'Reply all'));
     assert.deepStrictEqual(calls, [

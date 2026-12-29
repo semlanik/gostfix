@@ -103,9 +103,9 @@ function drawDetails(answer) {
     const head = $('<div class="row"></div>').append(
         $('<h1 class="fill cut"></h1>').attr('title', mail.subject).text(mail.subject || '(no subject)'));
     if (!answer.locked) {
-        head.append(iconButton('Reply', icon('reply'), function() { replyToMail(answer, false); }));
+        head.append(sendingButton(iconButton('Reply', icon('reply'), function() { replyToMail(answer, false); })));
         if (answer.replyAllCc.length > 0) {
-            head.append(iconButton('Reply all', icon('reply-all'), function() { replyToMail(answer, true); }));
+            head.append(sendingButton(iconButton('Reply all', icon('reply-all'), function() { replyToMail(answer, true); })));
         }
     }
     head.append(readButton(mail, 'readIcon'));

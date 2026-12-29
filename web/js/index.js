@@ -79,6 +79,7 @@ function openMailbox(account) {
     mailboxAddress = account.mailboxes[mailbox];
     maxMailSize = account.maxMailSize;
     canSend = !account.receiveOnly.includes(mailboxAddress);
+    sendingButton($('#mailNewButton'));
     $(window).on('hashchange', onHashChanged);
     onHashChanged();
     loadFolders();
@@ -198,6 +199,12 @@ function addressesOf(field) {
 function checkSendDisabled() {
     const to = recipientFields.to;
     $('#sendButton').prop('disabled', !canSend || to.recipients.length <= 0 && $(to.input).val().trim() == '');
+}
+
+// sendingButton disables a button that starts a new mail if the address only receives.
+function sendingButton(button) {
+    return canSend ? button : button.prop('disabled', true)
+        .attr('title', "This address can't send mail. You can turn it on in the settings.");
 }
 
 function mailNew(e) {

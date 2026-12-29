@@ -227,7 +227,7 @@ a {
     background: var(--color-hover);
 }
 
-.btn:disabled {
+.btn:disabled, .iconBtn:disabled {
     opacity: .45;
     cursor: default;
 }
@@ -275,7 +275,7 @@ a {
     cursor: pointer;
 }
 
-.iconBtn:hover {
+.iconBtn:hover:not(:disabled) {
     background: var(--color-selected);
 }
 
@@ -933,7 +933,7 @@ dialog::backdrop {
 }
 
 /* Pressed, after all hover rules */
-.iconBtn:active, .folder:active, .btn.second:active:not(:disabled), .mailbox.dropbtn:active, .dropdown-content a:active {
+.iconBtn:active:not(:disabled), .folder:active, .btn.second:active:not(:disabled), .mailbox.dropbtn:active, .dropdown-content a:active {
     background: var(--color-selected);
 }
 
