@@ -27,11 +27,12 @@
                     <button type="button" class="iconBtn restore" title="Restore" aria-label="Restore" onclick="restoreSelection();"><span class="icon icon-restore"></span></button>
                     <button type="button" class="iconBtn" title="Remove" aria-label="Remove" onclick="removeSelection();"><span class="icon icon-remove"></span></button>
                 </div>
-                <button id="emptyTrashButton" type="button" class="btn second" disabled onclick="openEmptyTrash();">Empty trash</button>
-                <span class="fill"></span>
-                <button type="button" class="iconBtn" title="Previous page" aria-label="Previous page" onclick="prevPage()"><span class="icon icon-prev"></span></button>
-                <span class="cut"><span id="currentPageIndex"></span> / <span id="totalPageCount"></span></span>
-                <button type="button" class="iconBtn" title="Next page" aria-label="Next page" onclick="nextPage()"><span class="icon icon-next"></span></button>
+                <button id="emptyTrashButton" type="button" class="iconBtn" title="Empty trash" aria-label="Empty trash" disabled onclick="openEmptyTrash();"><span class="icon icon-empty-trash"></span></button>
+                <div id="pages" class="row">
+                    <button type="button" class="iconBtn" title="Previous page" aria-label="Previous page" onclick="prevPage()"><span class="icon icon-prev"></span></button>
+                    <span class="cut"><span id="currentPageIndex"></span> / <span id="totalPageCount"></span></span>
+                    <button type="button" class="iconBtn" title="Next page" aria-label="Next page" onclick="nextPage()"><span class="icon icon-next"></span></button>
+                </div>
             </div>
             <nav id="folders" class="side"></nav>
             <main class="content card">
