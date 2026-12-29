@@ -12,7 +12,7 @@ func TestMethodsAreKnown(t *testing.T) {
 		"MailService.GetMail", "MailService.UpdateMail", "MailService.DeleteMail", "MailService.GetTrash", "MailService.EmptyTrash", "MailService.SendMail",
 		"MailService.DownloadAttachment", "MailService.Subscribe",
 		"SettingsService.UpdateAccount", "SettingsService.GetEncryption", "SettingsService.SetEncryption",
-		"SettingsService.CreateRecoveryKey", "SettingsService.UnlockKeys",
+		"SettingsService.CreateRecoveryKey", "SettingsService.UnlockKeys", "SettingsService.SetSending",
 		"RegistrationService.CheckName",
 	}
 	var got []string

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,7 +56,9 @@ type fakeWebStorage struct {
 	actionErr     error
 	calls         []string // of the actions in the settings
 	resumed       []string
-	total         *uint32 // of all folders, nil: 2
+	total         *uint32             // of all folders, nil: 2
+	receiveOnly   map[string][]string // by user
+	sendingErr    error
 	frame         *common.Frame
 }
 
@@ -95,7 +98,31 @@ func newFakeWebStorage() *fakeWebStorage {
 		readMarks:   map[string]bool{},
 		password:    fakePassword,
 		sealed:      map[string]bool{},
+		receiveOnly: map[string][]string{},
 	}
+}
+
+func (f *fakeWebStorage) ReceiveOnly(user string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.receiveOnly[user]), f.sendingErr
+}
+
+func (f *fakeWebStorage) SetSending(user, email string, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendingErr != nil {
+		return f.sendingErr
+	}
+	if !slices.Contains(f.emails[user], email) {
+		return common.ErrUnknownMailbox
+	}
+	list := slices.DeleteFunc(slices.Clone(f.receiveOnly[user]), func(e string) bool { return e == email })
+	if !on {
+		list = append(list, email)
+	}
+	f.receiveOnly[user] = list
+	return nil
 }
 
 func (f *fakeWebStorage) AddUser(user, password, fullName string) error {

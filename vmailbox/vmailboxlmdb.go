@@ -147,28 +147,37 @@ func (v *vMailboxLMDB) ReadAll() (map[string]string, error) {
 	return owners, nil
 }
 
-func (v *vMailboxLMDB) EnsureConsistency(owners map[string]string) error {
+func (v *vMailboxLMDB) Sync(owners func() (map[string]string, error)) (corrected int, err error) {
+	// Before owners: an address that is added meanwhile isn't in existing then, and stays.
 	existing, err := v.ReadAll()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for email, owner := range owners {
+	wanted, err := owners()
+	if err != nil {
+		return 0, err
+	}
+	for email, owner := range wanted {
 		if found, ok := existing[email]; ok && found == owner {
 			continue
 		}
 		if err := v.Add(email, owner); err != nil {
-			return err
+			return corrected, err
 		}
+		corrected++
 	}
 	for email := range existing {
-		if _, ok := owners[email]; ok {
+		if _, ok := wanted[email]; ok {
 			continue
 		}
-		if err := v.Remove(email); err != nil {
-			return err
+		if err := v.Remove(email); lmdb.IsNotFound(err) {
+			continue // somebody else removed it meanwhile
+		} else if err != nil {
+			return corrected, err
 		}
+		corrected++
 	}
-	return nil
+	return corrected, nil
 }
 
 func (v *vMailboxLMDB) Close() error {

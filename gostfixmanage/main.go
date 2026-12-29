@@ -56,6 +56,7 @@ type UserEmailManager interface {
 	AddEmail(user, email string) error
 	RemoveEmail(user, email string) error
 	GetEmails(user string) ([]string, error)
+	SetSending(user, email string, on bool) error
 }
 
 func usage(out io.Writer) {
@@ -72,10 +73,14 @@ Type:
 Commands:
 	add - adds record to gostfix database
 	rm - removes record from gostfix database
+	allow-sending - lets the user send mail with an email, new ones can
+	forbid-sending - the email only receives then. The user can change it in the settings, too
 
 Examples:
 	gostfixmanage user add <email> [-full-name <name>] [-password-stdin] [-update-existing] [-lock-mails]
 	gostfixmanage email add <user> <email> [-skip-existing]
+	gostfixmanage email forbid-sending <user> <email>
+	gostfixmanage email allow-sending <user> <email>
 	gostfixmanage check-format [-init | -expect <format>]
 	gostfixmanage migrate
 	gostfixmanage check-tls <certificate> <key>
@@ -349,6 +354,20 @@ func manageEmails(args []string, storage UserEmailManager, out io.Writer) error 
 	case "rm":
 		if err := storage.RemoveEmail(args[1], args[2]); err != nil {
 			return fmt.Errorf("error removing email: %w", err)
+		}
+		return nil
+	case "allow-sending", "forbid-sending":
+		user, email, on := strings.ToLower(args[1]), strings.ToLower(args[2]), args[0] == "allow-sending"
+		if err := storage.SetSending(user, email, on); err != nil {
+			if errors.Is(err, common.ErrUnknownMailbox) {
+				return fmt.Errorf("%s doesn't belong to %s", email, user)
+			}
+			return fmt.Errorf("error changing email: %w", err)
+		}
+		if on {
+			fmt.Fprintf(out, "%s can send mail\n", email)
+		} else {
+			fmt.Fprintf(out, "%s only receives mail now\n", email)
 		}
 		return nil
 	default:

@@ -249,14 +249,14 @@ async function open(folder, page, total, ids) {
 }
 
 // start runs the page until it has the account.
-async function start(pathname, mailboxes) {
+async function start(pathname, mailboxes, receiveOnly) {
     const page = load('#Inbox0');
     page.location.pathname = pathname;
     page.stored = {};
     page.js.sessionStorage = {setItem: (name, value) => { page.stored[name] = value; }};
     page.js.loadStatusLine = async mailbox => { // of account.js
         page.status = mailbox;
-        return mailboxes && {mailboxes: mailboxes, maxMailSize: 2000};
+        return mailboxes && {mailboxes: mailboxes, maxMailSize: 2000, receiveOnly: receiveOnly || []};
     };
     page.ready();
     await settle();
@@ -1305,4 +1305,39 @@ test('a mail that was closed or replaced while it was loading', async () => {
     await page.fail(slow);
     assert.deepStrictEqual(page.children('#mailDetails'), [{details: 'a2'}]);
     assert.deepStrictEqual(page.toasts, []);
+});
+
+test('an address that can send', async () => {
+    const page = await start('/m/0', ['alice@example.com', 'info@example.com'], ['info@example.com']);
+    assert.strictEqual(page.js.canSend, true);
+    const other = await start('/m/1', ['alice@example.com', 'info@example.com'], ['info@example.com']);
+    assert.strictEqual(other.js.canSend, false);
+});
+
+test('the form of an address that only receives', () => {
+    const page = load('#Inbox0');
+    page.realMailNew();
+    page.js.canSend = false;
+    page.js.setMailNewVisible(true);
+    assert.strictEqual(page.state('#mailNewNote').prop.hidden, false);
+    assert.strictEqual(page.disabled('#sendButton'), true);
+    page.val('#toEmailField', 'bob@example.net');
+    page.js.checkSendDisabled();
+    assert.strictEqual(page.disabled('#sendButton'), true);
+    page.js.canSend = true;
+    page.js.setMailNewVisible(true);
+    assert.strictEqual(page.state('#mailNewNote').prop.hidden, true);
+    page.val('#toEmailField', 'bob@example.net');
+    page.js.checkSendDisabled();
+    assert.strictEqual(page.disabled('#sendButton'), false);
+});
+
+test('a reply of an address that only receives', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.canSend = false;
+    page.js.replyToMail(opened(), false);
+    page.js.onHashChanged();
+    assert.strictEqual(page.state('#mailNewNote').prop.hidden, false);
+    assert.strictEqual(page.disabled('#sendButton'), true);
 });

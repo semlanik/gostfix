@@ -138,6 +138,7 @@ func NewGostfixEngine() (*GostfixEngine, error) {
 		wg.Go(func() { ensureIndexes(ctx, storage.EnsureIndexes) })
 		wg.Go(func() { storage.RunConversions(ctx) })
 		wg.Go(func() { storage.RunRemovals(ctx) })
+		wg.Go(func() { storage.RunAddressSync(ctx) })
 		wg.Wait()
 	}}
 	if vm != nil {

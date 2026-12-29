@@ -8,6 +8,7 @@
         <script src="/js/view.js"></script>
         <script src="/js/account.js"></script>
         <script src="/js/encryption.js"></script>
+        <script src="/js/sending.js"></script>
         <script src="/js/settings.js"></script>
         <script>
             $(document).ready(function() {
@@ -15,6 +16,7 @@
                 initControls()
                 initThemes()
                 initSettings()
+                initSending()
                 initEncryption()
             })
         </script>
@@ -70,6 +72,12 @@
                             </div>
                             <button type="submit" class="btn">Update</button>
                         </form>
+                    </section>
+                    <section id="sending" class="section">
+                        <h1>Sending</h1>
+                        <p class="soft">An address that only receives can't be used as the sender, neither here nor in mail programs.</p>
+                        <p id="sendingNote"></p>
+                        <div id="sendingMailboxes"></div>
                     </section>
                 </div>
                 <div id="security" class="settingsPage" hidden>

@@ -64,6 +64,8 @@ func storedValues() map[string]any {
 		"account without keys": &account{User: "bob@example.com", Password: "hash"},
 		// Written as bson.M, whose order isn't fixed.
 		"addresses": &bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "email", Value: bson.A{"alice@example.com", "info@example.com"}}},
+		"addresses, one can't send": &bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "email", Value: bson.A{"alice@example.com", "info@example.com"}},
+			{Key: "receiveOnly", Value: bson.A{"info@example.com"}}},
 		"sessions": &bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "token", Value: bson.A{
 			bson.D{{Key: "token", Value: "token"}, {Key: "expire", Value: int64(1700000000)}}}}},
 	}

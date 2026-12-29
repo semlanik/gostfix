@@ -25,6 +25,10 @@
 
 package vmailbox
 
+// NoSender is the owner of an address that can only receive. Nobody has this login,
+// so postfix refuses every sender with the address.
+const NoSender = "-"
+
 type VMailboxUtil interface {
 	Open(mailbox string) error
 	// Add sets the login of the owner as the value: postfix compares it with the
@@ -33,7 +37,8 @@ type VMailboxUtil interface {
 	Remove(email string) error
 	// ReadAll returns the owners by address.
 	ReadAll() (map[string]string, error)
-	// EnsureConsistency makes the map the same as owners.
-	EnsureConsistency(owners map[string]string) error
+	// Sync makes the map the same as what owners returns, and tells how many entries
+	// were wrong. An error of owners changes nothing.
+	Sync(owners func() (map[string]string, error)) (corrected int, err error)
 	Close() error
 }

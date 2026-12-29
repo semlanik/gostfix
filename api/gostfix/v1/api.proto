@@ -23,6 +23,7 @@ service SettingsService {
   rpc SetEncryption(SetEncryptionRequest) returns (SetEncryptionResponse);
   rpc CreateRecoveryKey(CreateRecoveryKeyRequest) returns (CreateRecoveryKeyResponse);
   rpc UnlockKeys(UnlockKeysRequest) returns (UnlockKeysResponse);
+  rpc SetSending(SetSendingRequest) returns (SetSendingResponse);
 }
 // Works without a session, but only if registration is enabled.
 service RegistrationService {
@@ -42,6 +43,7 @@ enum Reason {
   REASON_ACCOUNT_CHANGED = 7;
   REASON_MAIL_TOO_LARGE = 8;
   REASON_TRASH_CHANGED = 9;
+  REASON_SENDING_OFF = 10;
 }
 
 message FolderStat { string folder = 1; uint32 total = 2; uint32 unread = 3; }
@@ -61,7 +63,12 @@ message MailSummary {
 }
 
 message GetAccountRequest {}
-message GetAccountResponse { string full_name = 1; repeated string mailboxes = 2; uint32 max_mail_size = 3; } // bytes
+message GetAccountResponse {
+  string full_name = 1;
+  repeated string mailboxes = 2;
+  uint32 max_mail_size = 3; // bytes
+  repeated string receive_only = 4; // those of mailboxes that can't send
+}
 message ListFoldersRequest { string mailbox = 1; }
 message ListFoldersResponse { repeated FolderStat folders = 1; }
 message GetFolderStatRequest { string mailbox = 1; string folder = 2; }
@@ -136,5 +143,8 @@ message CreateRecoveryKeyRequest { string password = 1; }
 message CreateRecoveryKeyResponse { string recovery_key = 1; }
 message UnlockKeysRequest { string password = 1; string recovery_key = 2; }
 message UnlockKeysResponse {}
+// Without sending a mailbox still receives: SendMail and postfix refuse it, REASON_SENDING_OFF.
+message SetSendingRequest { string mailbox = 1; bool on = 2; }
+message SetSendingResponse {}
 message CheckNameRequest { string name = 1; } // without the domain
 message CheckNameResponse { bool available = 1; }

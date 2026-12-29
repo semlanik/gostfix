@@ -53,7 +53,7 @@ func TestAddressHasOneOwner(t *testing.T) {
 	if added != 1 {
 		t.Errorf("%d users got the address", added)
 	}
-	want, err := c.s.emailOwners(context.Background())
+	want, err := c.s.senderLogins(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

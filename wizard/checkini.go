@@ -85,6 +85,11 @@ func checkMainCF(got, want []byte) error {
 			errs = append(errs, fmt.Errorf("%s is %q, expected %q", key, gotCF[key], wantCF[key]))
 		}
 	}
+	// Without it, the submission service of master.cf refuses every sender. Other maps may be added.
+	if !config.SendersChecked(gotCF) {
+		const logins = config.PostfixKeySenderLoginMaps
+		errs = append(errs, fmt.Errorf("%s is %q, expected %q", logins, gotCF[logins], wantCF[logins]))
+	}
 	return errors.Join(errs...)
 }
 

@@ -240,6 +240,11 @@ func LoadConfig(path string) (*GostfixConfig, error) {
 		return nil, fmt.Errorf("virtual mailbox map %s does not exist, check %s in %s", resolvedMapPath, PostfixKeyVirtualMailboxMaps, postfixConfigPath)
 	}
 
+	if !SendersChecked(postfix) {
+		log.Printf("Warning: %s in %s doesn't have %s. Unless master.cf has it, postfix refuses mail of all users or lets them send with any address",
+			PostfixKeySenderLoginMaps, postfixConfigPath, postfix[PostfixKeyVirtualMailboxMaps])
+	}
+
 	baseDir := postfix[PostfixKeyVirtualMailboxBase]
 	if baseDir != "" {
 		if !utils.DirectoryExists(baseDir) {

@@ -78,6 +78,8 @@ type WebStorage interface {
 	EmptyTrash(user, email, scope string) (common.EmptiedTrash, error)
 	OpenAttachment(user, id string, key *mailcrypt.AccountKey) (*db.Attachment, error)
 	OpenKeys(user, password string) (*mailcrypt.AccountKey, error)
+	ReceiveOnly(user string) ([]string, error)
+	SetSending(user, email string, on bool) error
 	Encryption(user string) ([]common.MailboxEncryption, error)
 	SetEncryption(user, password, email string, on bool) (recovery string, key *mailcrypt.AccountKey, err error)
 	NewRecoveryKey(user, password string) (string, error)

@@ -163,7 +163,7 @@ func TestRemove(t *testing.T) {
 	}
 }
 
-func TestEnsureConsistency(t *testing.T) {
+func TestSync(t *testing.T) {
 	v := NewVMailboxLMDB()
 	testFile := filepath.Join(t.TempDir(), "testensureconsistency.lmdb")
 	copyReferenceData(t, v, testFile)
@@ -180,8 +180,8 @@ func TestEnsureConsistency(t *testing.T) {
 		{"test3": "test1", "test6": "test1", "test7": "test7"},
 		{},
 	} {
-		if err := v.EnsureConsistency(owners); err != nil {
-			t.Errorf("%s: EnsureConsistency(%v): %v", LMDBDriverName, owners, err)
+		if _, err := v.Sync(func() (map[string]string, error) { return owners, nil }); err != nil {
+			t.Errorf("%s: Sync(%v): %v", LMDBDriverName, owners, err)
 		}
 		if got, err := v.ReadAll(); err != nil || !maps.Equal(got, owners) {
 			t.Errorf("%s: %v, %v, want %v", LMDBDriverName, got, err, owners)
@@ -202,8 +202,8 @@ func TestInvalidOpenAndUninitialized(t *testing.T) {
 	if _, err := v.ReadAll(); err == nil {
 		t.Error("ReadAll before Open should fail")
 	}
-	if err := v.EnsureConsistency(map[string]string{"a@b.com": "a@b.com"}); err == nil {
-		t.Error("EnsureConsistency before Open should fail")
+	if _, err := v.Sync(func() (map[string]string, error) { return nil, nil }); err == nil {
+		t.Error("Sync before Open should fail")
 	}
 
 	// Failed Open must leave instance clean so subsequent Open succeeds

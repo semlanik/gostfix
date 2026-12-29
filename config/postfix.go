@@ -7,11 +7,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
 	PostfixKeyMyDomain              = "mydomain"
 	PostfixKeyVirtualMailboxMaps    = "virtual_mailbox_maps"
+	PostfixKeySenderLoginMaps       = "smtpd_sender_login_maps"
 	PostfixKeyVirtualMailboxBase    = "virtual_mailbox_base"
 	PostfixKeyVirtualMailboxDomains = "virtual_mailbox_domains"
 	PostfixKeyVirtualTransport      = "virtual_transport"
@@ -82,6 +84,22 @@ func MailboxBase(path string) (string, error) {
 		return "", err
 	}
 	return cmp.Or(postfix[PostfixKeyVirtualMailboxBase], DefaultMailboxBase), nil
+}
+
+// SendersChecked tells if postfix takes the logins that may send with an address
+// from the map that gostfix writes. master.cf may have the setting too.
+func SendersChecked(postfix Postfix) bool {
+	addresses := postfix[PostfixKeyVirtualMailboxMaps]
+	if addresses == "" {
+		return false
+	}
+	for _, name := range strings.FieldsFunc(postfix[PostfixKeySenderLoginMaps], func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		switch strings.TrimPrefix(name, "proxy:") {
+		case addresses, "$" + PostfixKeyVirtualMailboxMaps, "${" + PostfixKeyVirtualMailboxMaps + "}", "$(" + PostfixKeyVirtualMailboxMaps + ")":
+			return true
+		}
+	}
+	return false
 }
 
 // RecipientDelimiter returns the characters that start the extension of an

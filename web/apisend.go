@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,14 @@ func (a *mailAPI) SendMail(ctx context.Context, request *apiv1.SendMailRequest) 
 	call := callOf(ctx)
 	if err := a.s.ownMailbox(call.user, request.Mailbox); err != nil {
 		return nil, err
+	}
+	// Postfix would refuse it too, but not at port 25, see smtpAddresses.
+	receiveOnly, err := a.s.storage.ReceiveOnly(call.user)
+	if err != nil {
+		return nil, storageError("read which mailboxes can send", err)
+	}
+	if slices.Contains(receiveOnly, request.Mailbox) {
+		return nil, apiError(codes.PermissionDenied, apiv1.Reason_REASON_SENDING_OFF, "Sending is turned off for this address. You can turn it on in the settings.")
 	}
 	mail := outgoingMail{From: request.Mailbox, Subject: request.Subject, Text: request.Text, Date: time.Now()}
 	for _, list := range []struct {

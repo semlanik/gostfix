@@ -216,6 +216,15 @@ docker compose run --rm gostfix manage user add bob@example.com
 docker compose run --rm gostfix manage email add bob@example.com info@example.com
 ```
 
+Every address can send mail. To let one only receive, and to allow it again:
+
+```
+docker compose run --rm gostfix manage email forbid-sending bob@example.com info@example.com
+docker compose run --rm gostfix manage email allow-sending bob@example.com info@example.com
+```
+
+Users can change this for their own addresses in the settings of the web interface, too, so it doesn't lock anybody out.
+
 A running gostfix with LMTP needs no restart. With mailbox files (see "Delivery") run `docker compose restart gostfix` afterwards.
 
 Back up the whole data directory. `secrets/` contains the MongoDB password and `certs/` the private key.
@@ -257,6 +266,19 @@ virtual_transport = lmtp:inet:127.0.0.1:65202
 lmtp_line_length_limit = 0
 lmtp_destination_concurrency_limit = 2
 ```
+
+## Senders
+
+Users can only send with their own addresses. Postfix asks the map in `virtual_mailbox_maps` for the login of an address, so `main.cf`
+needs the same map again:
+
+```
+smtpd_sender_login_maps = lmdb:/postfix/vmailbox
+```
+
+Without it postfix refuses all mail that users send ("not owned by user"), and gostfix warns in its log at the start. gostfix writes the
+map: it compares it with the database at the start and every minute, and corrects what is different. So changes that somebody else
+makes in the map don't stay. An older gostfix doesn't know addresses that only receive, they can send again after going back to it.
 
 ## Encrypted mailboxes
 

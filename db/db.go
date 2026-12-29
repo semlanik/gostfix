@@ -54,7 +54,7 @@ import (
 // StorageOption configures optional integrations on Storage.
 type StorageOption func(*Storage)
 
-// WithVMailbox attaches a VMailboxUtil (e.g. LMDB map) so email mutations and ReadEmailMaps stay in sync.
+// WithVMailbox attaches a VMailboxUtil (e.g. LMDB map) so that postfix knows the addresses, see SyncAddresses.
 func WithVMailbox(vm vmailbox.VMailboxUtil) StorageOption {
 	return func(s *Storage) {
 		s.vmailbox = vm
@@ -96,6 +96,7 @@ type Storage struct {
 	allEmailsCollection *mongo.Collection
 
 	vmailbox        vmailbox.VMailboxUtil
+	syncMu          sync.Mutex // one comparison of vmailbox with the database at a time
 	vmailboxBase    string
 	attachmentsPath string
 	singleMailbox   bool
@@ -333,7 +334,8 @@ func (s *Storage) addEmail(user string, email string, upsert bool) error {
 
 	_, err = s.emailsCollection.UpdateOne(context.Background(),
 		bson.M{"user": user},
-		bson.M{"$addToSet": bson.M{"email": email}},
+		// A new address can send. An older gostfix may have left the flag of an earlier one.
+		bson.M{"$addToSet": bson.M{"email": email}, "$pull": bson.M{receiveOnly: email}},
 		options.UpdateOne().SetUpsert(upsert))
 	if mongo.IsDuplicateKeyError(err) {
 		return ErrEmailExists
@@ -385,10 +387,12 @@ func (s *Storage) RemoveEmails(user string, emails []string) error {
 		}
 		if _, err := s.emailsCollection.UpdateOne(context.Background(),
 			bson.M{"user": user},
-			bson.M{"$pull": bson.M{"email": email}}); err != nil {
+			bson.M{"$pull": bson.M{"email": email, receiveOnly: email}}); err != nil {
 			return err
 		}
 	}
+	// Deleting the mails takes a while: RunAddressSync may have added the address again.
+	s.syncAfterChange()
 	return nil
 }
 
@@ -784,38 +788,11 @@ func (s *Storage) GetFolders(email string) []*common.Folder {
 	}
 }
 
-// emailOwners returns the login of the owner of each address.
-func (s *Storage) emailOwners(ctx context.Context) (map[string]string, error) {
-	cur, err := s.emailsCollection.Find(ctx, bson.M{})
-	if err != nil {
-		return nil, err
-	}
-	var users []struct {
-		User  string
-		Email []string
-	}
-	if err := cur.All(ctx, &users); err != nil {
-		return nil, err
-	}
-	owners := map[string]string{}
-	for _, u := range users {
-		for _, email := range u.Email {
-			owners[email] = u.User
-		}
-	}
-	return owners, nil
-}
-
+// ReadEmailMaps returns the mailbox file of each address.
 func (s *Storage) ReadEmailMaps() (map[string]string, error) {
-	owners, err := s.emailOwners(context.Background())
+	logins, err := s.senderLogins(context.Background())
 	if err != nil {
 		return nil, err
-	}
-
-	if s.vmailbox != nil {
-		if err := s.vmailbox.EnsureConsistency(owners); err != nil {
-			return nil, fmt.Errorf("unable to synchronize virtual mailbox map: %w", err)
-		}
 	}
 
 	base := s.vmailboxBase
@@ -823,8 +800,8 @@ func (s *Storage) ReadEmailMaps() (map[string]string, error) {
 		base = config.DefaultMailboxBase
 	}
 
-	emailMaps := make(map[string]string, len(owners))
-	for email := range owners {
+	emailMaps := make(map[string]string, len(logins))
+	for email := range logins {
 		// Older versions accepted such addresses.
 		if email != filepath.Base(email) || !filepath.IsLocal(email) {
 			log.Printf("The address %q can't be the name of a mailbox file, it is ignored", email)

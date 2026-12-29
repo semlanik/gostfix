@@ -153,10 +153,16 @@ func TestCheckMainCF(t *testing.T) {
 			t.Fatal("expected a parse error")
 		}
 	})
-	t.Run("of an older version", func(t *testing.T) {
-		got := checkiniRemoveKey(t, want, "smtpd_sender_login_maps")
-		if err := checkMainCF(append(got, []byte("\nsmtpd_sasl_auth_enable = yes\n")...), want); err != nil {
-			t.Fatalf("unexpected error: %v", err)
+	// Without the map, the submission service of master.cf refuses every sender.
+	t.Run("logins of the senders", func(t *testing.T) {
+		const key = "smtpd_sender_login_maps"
+		for _, got := range [][]byte{checkiniRemoveKey(t, want, key), checkiniReplaceKey(t, want, key, key+" ="), checkiniReplaceKey(t, want, key, key+" = lmdb:/other")} {
+			if err := checkMainCF(got, want); err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("error = %v, want it to name %s", err, key)
+			}
+		}
+		if err := checkMainCF(checkiniReplaceKey(t, want, key, key+" = lmdb:/other, lmdb:/postfix/vmailbox"), want); err != nil {
+			t.Errorf("another map besides: %v", err)
 		}
 	})
 	t.Run("accepted changes", func(t *testing.T) {

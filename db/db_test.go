@@ -245,6 +245,8 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 			mongotest.CursorResponse("gostfix.users", bson.D{{Key: "user", Value: "alice@example.com"}}),
 			// UpdateOne pull email
 			mongotest.SuccessResponse(),
+			// comparison of the map
+			mongotest.CursorResponse("gostfix.emails"),
 		)
 
 		if err := s.RemoveEmail("alice@example.com", "alias@example.com"); err != nil {
@@ -319,9 +321,17 @@ func TestStorage_UsersAndEmailsWithLMDB(t *testing.T) {
 		if len(emailMaps) != 2 || emailMaps["alice@example.com"] != "/spool/alice@example.com" || emailMaps["bob@example.com"] != "/spool/bob@example.com" {
 			mt.Errorf("unexpected emailMaps: %v", emailMaps)
 		}
+
+		mt.AddMockResponses(mongotest.CursorResponse("gostfix.emails",
+			bson.D{{Key: "user", Value: "alice@example.com"}, {Key: "email", Value: bson.A{"alice@example.com", "../info@example.com"}}},
+			bson.D{{Key: "user", Value: "bob@example.com"}, {Key: "email", Value: bson.A{"bob@example.com"}}},
+		))
+		if corrected, err := s.SyncAddresses(t.Context()); corrected != 4 || err != nil {
+			mt.Errorf("SyncAddresses = %d, %v", corrected, err)
+		}
 		lmdbEmails, _ := vm.ReadAll()
 		if !maps.Equal(lmdbEmails, map[string]string{"alice@example.com": "alice@example.com", "../info@example.com": "alice@example.com", "bob@example.com": "bob@example.com"}) {
-			mt.Errorf("LMDB after ReadEmailMaps = %v", lmdbEmails)
+			mt.Errorf("LMDB after SyncAddresses = %v", lmdbEmails)
 		}
 
 		folders := s.GetFolders("alice@example.com")

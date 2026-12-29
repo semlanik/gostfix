@@ -31,6 +31,7 @@ type fakeManager struct {
 	updated       string
 	forced        string
 	updateErr     error
+	sending       []string // "user email true"
 	err           error
 }
 
@@ -53,6 +54,14 @@ func (f *fakeManager) UpdateUser(user, password, fullName string) error {
 
 func (f *fakeManager) ForceUpdateUser(user, password, fullName string) error {
 	f.forced = user + ":" + password + ":" + fullName
+	return nil
+}
+
+func (f *fakeManager) SetSending(user, email string, on bool) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.sending = append(f.sending, fmt.Sprint(user, " ", email, " ", on))
 	return nil
 }
 

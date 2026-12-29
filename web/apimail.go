@@ -84,11 +84,15 @@ func (a *mailAPI) GetAccount(ctx context.Context, _ *apiv1.GetAccountRequest) (*
 	if err != nil {
 		return nil, storageError("read the mailboxes", err)
 	}
+	receiveOnly, err := a.s.storage.ReceiveOnly(user)
+	if err != nil {
+		return nil, storageError("read which mailboxes can send", err)
+	}
 	size := a.s.activeConfig().MessageSizeLimit
 	if size <= 0 || size > maxMailBody {
 		size = maxMailBody
 	}
-	return &apiv1.GetAccountResponse{FullName: validText(info.FullName), Mailboxes: emails, MaxMailSize: uint32(size)}, nil
+	return &apiv1.GetAccountResponse{FullName: validText(info.FullName), Mailboxes: emails, MaxMailSize: uint32(size), ReceiveOnly: receiveOnly}, nil
 }
 
 func (a *mailAPI) ListFolders(ctx context.Context, request *apiv1.ListFoldersRequest) (*apiv1.ListFoldersResponse, error) {

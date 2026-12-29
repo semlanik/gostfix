@@ -97,6 +97,13 @@ func (a *settingsAPI) UnlockKeys(ctx context.Context, request *apiv1.UnlockKeysR
 	return &apiv1.UnlockKeysResponse{}, nil
 }
 
+func (a *settingsAPI) SetSending(ctx context.Context, request *apiv1.SetSendingRequest) (*apiv1.SetSendingResponse, error) {
+	if err := a.s.storage.SetSending(callOf(ctx).user, request.Mailbox, request.On); err != nil {
+		return nil, storageError("change who can send", err)
+	}
+	return &apiv1.SetSendingResponse{}, nil
+}
+
 // encryptionFailed also forgets keys that the storage doesn't accept anymore.
 func (s *Server) encryptionFailed(user string, err error) error {
 	if errors.Is(err, common.ErrKeysLocked) {

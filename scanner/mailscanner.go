@@ -110,8 +110,7 @@ func (ms *MailScanner) checkEmailRegistered(email string) bool {
 	return slices.Contains(emails, email)
 }
 
-// reconfigure reads the mailbox files of all addresses. ReadEmailMaps also
-// updates the map of postfix.
+// reconfigure reads the mailbox files of all addresses.
 func (ms *MailScanner) reconfigure() {
 	log.Printf("Reconfiguring mail scanner")
 	emailMaps, err := ms.storage.ReadEmailMaps()

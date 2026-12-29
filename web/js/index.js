@@ -28,6 +28,7 @@ var currentPage = 0;
 var currentMail = '';
 var mailbox = null; // its number in the address
 var mailboxAddress = '';
+var canSend = true; // false if the mailbox only receives
 var maxMailSize = 0; // bytes
 var pageMax = 10;
 var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
@@ -77,6 +78,7 @@ function openMailbox(account) {
     }
     mailboxAddress = account.mailboxes[mailbox];
     maxMailSize = account.maxMailSize;
+    canSend = !account.receiveOnly.includes(mailboxAddress);
     $(window).on('hashchange', onHashChanged);
     onHashChanged();
     loadFolders();
@@ -195,7 +197,7 @@ function addressesOf(field) {
 
 function checkSendDisabled() {
     const to = recipientFields.to;
-    $('#sendButton').prop('disabled', to.recipients.length <= 0 && $(to.input).val().trim() == '');
+    $('#sendButton').prop('disabled', !canSend || to.recipients.length <= 0 && $(to.input).val().trim() == '');
 }
 
 function mailNew(e) {
@@ -632,6 +634,7 @@ function setMailNewVisible(visible) {
     $('#newMailEditor').val('');
     $('#newMailSubject').val('');
     $('#mailNewTitle').text('New email');
+    $('#mailNewNote').prop('hidden', canSend);
     replyToId = '';
     checkSendDisabled();
     if (visible && draft !== null) {

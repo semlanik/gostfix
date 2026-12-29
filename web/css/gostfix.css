@@ -917,6 +917,10 @@ dialog::backdrop {
     font-size: var(--text-small);
 }
 
+#mailNewNote {
+    margin: 0; /* the form has gaps */
+}
+
 #encryptionError {
     color: var(--color-error);
 }
