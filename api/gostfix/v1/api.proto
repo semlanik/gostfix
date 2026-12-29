@@ -57,6 +57,7 @@ message MailSummary {
   bool read = 8;
   bool trash = 9;
   repeated Attachment attachments = 10;
+  string cc = 11;
 }
 
 message GetAccountRequest {}
@@ -74,6 +75,9 @@ message GetMailResponse {
   string plain_text = 2;
   string rich_text = 3; // HTML of the sender, dangerous outside of a sandbox
   bool locked = 4;      // encrypted and the keys are locked: no texts, not marked as read
+  // Only the addresses, both are empty if the mail is locked.
+  repeated string reply_to = 5;     // who gets a reply
+  repeated string reply_all_cc = 6; // who else gets a reply to all, without the mailboxes of the user
 }
 message UpdateMailRequest { string id = 1; optional bool read = 2; optional bool trash = 3; }
 message UpdateMailResponse {}
@@ -96,6 +100,9 @@ message SendMailRequest {
   repeated string bcc = 4;
   string subject = 5;
   string text = 6;
+  // The mail that this one answers, mail programs show both as a conversation. If it doesn't exist
+  // anymore, the reply is sent without the link.
+  string reply_to_id = 7;
 }
 message SendMailResponse {}
 message DownloadAttachmentRequest { string id = 1; }

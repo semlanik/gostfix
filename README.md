@@ -266,7 +266,7 @@ of the user. Existing mails are encrypted in the background, and decrypted again
 
 - **Without the password and the recovery key these mails are lost**, the administrator can't help. The recovery key is shown once,
   when the first mailbox is encrypted. A new one can be made in the settings.
-- Sender, recipients, subject, date, folder, read state and the names of attachments stay readable.
+- Sender, recipients, subject, date, folder, read state, the names of attachments and the headers that link replies stay readable.
 - Old backups and traces on the disk keep the mails as they were. New mail is readable in the queue of postfix, and in mailbox files,
   until it is stored.
 - It doesn't protect from somebody who controls the running server: gostfix sees new mail when it arrives, and passwords at the login.

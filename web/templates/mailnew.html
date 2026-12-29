@@ -1,6 +1,6 @@
 <form id="mailNewForm" class="view">
     <div class="row">
-        <h1 class="fill">New email</h1>
+        <h1 id="mailNewTitle" class="fill">New email</h1>
         <button id="sendButton" type="button" class="btn" disabled onclick="sendNewMail();"><span class="icon icon-send"></span>Send</button>
         <button type="button" class="iconBtn" title="Close" aria-label="Close" onclick="closeMailNew();"><span class="icon icon-close"></span></button>
     </div>
@@ -8,6 +8,12 @@
         <label for="toEmailField"><b>To</b></label>
         <div id="toEmailList" class="input">
             <input id="toEmailField" type="text"/>
+        </div>
+    </div>
+    <div class="line">
+        <label for="ccEmailField"><b>Cc</b></label>
+        <div id="ccEmailList" class="input">
+            <input id="ccEmailField" type="text"/>
         </div>
     </div>
     <div class="line">

@@ -41,6 +41,7 @@ func mailSummary(m *common.MailMetadata) *apiv1.MailSummary {
 		From:    validText(h.GetFrom()),
 		Sender:  validText(senderName(h.GetFrom())),
 		To:      validText(h.GetTo()),
+		Cc:      validText(h.GetCc()),
 		Subject: validText(h.GetSubject()),
 		Date:    h.GetDate(),
 		Read:    m.Read,
@@ -152,7 +153,14 @@ func (a *mailAPI) GetMail(ctx context.Context, request *apiv1.GetMailRequest) (*
 	if m.Folder == common.Sent {
 		text = html.UnescapeString(text) // they are stored escaped
 	}
-	return &apiv1.GetMailResponse{Mail: summary, PlainText: validText(text), RichText: validText(body.GetRichText())}, nil
+	own, err := a.s.storage.GetEmails(user)
+	if err != nil {
+		log.Printf("Unable to read the mailboxes for a reply: %v", err)
+		own = []string{m.Email}
+	}
+	answer := &apiv1.GetMailResponse{Mail: summary, PlainText: validText(text), RichText: validText(body.GetRichText())}
+	answer.ReplyTo, answer.ReplyAllCc = replyRecipients(m, own)
+	return answer, nil
 }
 
 func (a *mailAPI) UpdateMail(ctx context.Context, request *apiv1.UpdateMailRequest) (*apiv1.UpdateMailResponse, error) {

@@ -15,6 +15,11 @@ message MailHeader {
 	string bcc = 4;
 	sint64 date = 5;
 	string subject = 6;
+	string messageId = 7;
+	// Ids in "<>", with spaces between them.
+	string inReplyTo = 8;
+	string references = 9;
+	string replyTo = 10; // as the sender wrote it, not decoded
 }
 
 message Mail {

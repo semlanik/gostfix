@@ -68,7 +68,7 @@ function load(now) {
         return create(html);
     };
     const context = {$: $};
-    for (const name of ['mailOpen', 'toggleMailSelection', 'toggleRead', 'restoreMail', 'removeMail', 'downloadAttachment',
+    for (const name of ['mailOpen', 'replyToMail', 'toggleMailSelection', 'toggleRead', 'restoreMail', 'removeMail', 'downloadAttachment',
         'closeDetails', 'openFolder', 'toggleDropDown', 'settings', 'logout']) {
         context[name] = (...values) => calls.push([name, ...values]);
     }
@@ -95,14 +95,14 @@ const click = element => {
     return stopped;
 };
 const mail = fields => Object.assign({
-    id: 'm1', folder: 'Inbox', from: 'Bob <bob@example.com>', sender: 'Bob', to: 'alice@example.com', subject: 'Hello',
+    id: 'm1', folder: 'Inbox', from: 'Bob <bob@example.com>', sender: 'Bob', to: 'alice@example.com', cc: '', subject: 'Hello',
     date: 1700000000n, read: false, trash: false, attachments: [],
 }, fields);
-const answer = fields => Object.assign({mail: mail(), plainText: 'text', richText: '', locked: false}, fields);
+const answer = fields => Object.assign({mail: mail(), plainText: 'text', richText: '', locked: false, replyTo: ['bob@example.com'], replyAllCc: []}, fields);
 
 test('data is only text', () => {
     const {view, markup} = load();
-    const bad = mail({id: evil, from: evil, sender: evil, to: evil, subject: evil, folder: evil, attachments: [{id: evil, fileName: evil, contentType: evil}]});
+    const bad = mail({id: evil, from: evil, sender: evil, to: evil, cc: evil, subject: evil, folder: evil, attachments: [{id: evil, fileName: evil, contentType: evil}]});
     const row = view.mailRow(bad), details = view.drawDetails(answer({mail: bad, plainText: evil}));
     const folders = view.drawFolders([{folder: evil, total: 1, unread: 1}]);
     const account = view.drawAccount({fullName: evil, mailboxes: [evil, evil + '2']}, 0);
@@ -112,6 +112,7 @@ test('data is only text', () => {
     assert.strictEqual(texts(row).filter(text => text == evil).length, 3); // sender, subject, file
     assert.strictEqual(texts(details).filter(text => text == evil).length, 3); // subject, from, file
     assert.ok(texts(details).includes('To: ' + evil));
+    assert.ok(texts(details).includes('Cc: ' + evil));
     assert.ok(texts(folders).includes(evil));
     assert.strictEqual(texts(account).filter(text => text == evil).length, 2); // name, address
     assert.ok(texts(account).includes(evil + '2'));
@@ -236,6 +237,38 @@ test('clicks in a mail', () => {
         ['downloadAttachment', 'a1', 'a.txt'],
     ]);
     assert.strictEqual(byTitle(view.drawDetails(answer()), 'Restore'), undefined);
+});
+
+test('replying', () => {
+    const {view, calls} = load();
+    const content = answer({replyAllCc: ['carol@example.com']});
+    const details = view.drawDetails(content);
+    click(byTitle(details, 'Reply'));
+    click(byTitle(details, 'Reply all'));
+    assert.deepStrictEqual(calls, [
+        ['replyToMail', content, false], ['replyToMail', content, true],
+    ]);
+});
+
+test('nobody else to reply to', () => {
+    const {view} = load();
+    const details = view.drawDetails(answer());
+    assert.ok(byTitle(details, 'Reply'));
+    assert.strictEqual(byTitle(details, 'Reply all'), undefined);
+});
+
+test('a locked mail has no reply', () => {
+    const {view} = load();
+    const details = view.drawDetails(answer({locked: true, replyAllCc: ['carol@example.com']}));
+    assert.strictEqual(byTitle(details, 'Reply'), undefined);
+    assert.strictEqual(byTitle(details, 'Reply all'), undefined);
+});
+
+test('copies', () => {
+    const {view} = load();
+    assert.ok(texts(view.drawDetails(answer({mail: mail({cc: 'carol@example.com'})})))
+        .includes('Cc: carol@example.com'));
+    assert.ok(!texts(view.drawDetails(answer())).some(text => text.startsWith('Cc:')));
 });
 
 test('dates', () => {

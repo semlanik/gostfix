@@ -92,7 +92,14 @@ function load(hash) {
             },
             addClass: name => { state.classes[name] = true; return self; },
             removeClass: name => { delete state.classes[name]; return self; },
-            remove: () => { rows = rows.filter(id => !row || id != row[1]); return self; },
+            remove: () => {
+                rows = rows.filter(id => !row || id != row[1]);
+                const chip = inserted.findIndex(item => '#' + item.attr.id == selector);
+                if (chip >= 0) {
+                    inserted.splice(chip, 1);
+                }
+                return self;
+            },
             append: child => {
                 state.children.push(child);
                 if (isList) {
@@ -114,7 +121,7 @@ function load(hash) {
                 uncheck(idsOf(child));
                 return self;
             },
-            insertBefore: () => { inserted.push(state); return self; },
+            insertBefore: target => { state.before = target; inserted.push(state); return self; },
             each: callback => {
                 rows.forEach(id => callback.call({id: 'mailCheckbox' + id}));
                 return self;
@@ -123,7 +130,7 @@ function load(hash) {
         };
         self.on = (name, callback) => { state.events[name] = callback; return self; };
         self.state = state;
-        self[0] = {get open() { return state.open === true; }, showModal: () => { state.open = true; }, close: () => { state.open = false; }};
+        self[0] = {get open() { return state.open === true; }, showModal: () => { state.open = true; }, close: () => { state.open = false; }, focus: () => { state.focused = true; }, setSelectionRange: (from, to) => { state.selection = [from, to]; }};
         self.ready = callback => { ready = callback; return self; };
         for (const name of ['show', 'hide']) {
             self[name] = () => self;
@@ -183,6 +190,7 @@ function load(hash) {
     // Not under test, they need more of a browser.
     const setDetailsVisible = context.setDetailsVisible;
     context.setDetailsVisible = () => {};
+    const setMailNewVisible = context.setMailNewVisible;
     context.setMailNewVisible = () => {};
     const page = {
         js: context,
@@ -191,6 +199,7 @@ function load(hash) {
         replaced: replaced,
         rows: () => rows,
         realDetails: () => { context.setDetailsVisible = setDetailsVisible; },
+        realMailNew: () => { context.setMailNewVisible = setMailNewVisible; },
         toasts: toasts,
         inserted: inserted,
         subscriptions: subscriptions,
@@ -198,6 +207,7 @@ function load(hash) {
         download: async function*() { throw failed; },
         ready: () => ready(),
         events: selector => Object.keys(element(selector).state.events),
+        state: selector => element(selector).state,
         attr: (selector, name) => element(selector).attr(name),
         text: selector => elements[selector].text,
         val: (selector, value) => element(selector).val(value),
@@ -264,6 +274,7 @@ test('page starts with jQuery 4', async () => {
     assert.ok(page.events('object').includes('hashchange'));
     assert.deepStrictEqual(page.events('#mailNewButton'), ['click']);
     assert.deepStrictEqual(page.events('#toEmailField'), ['input', 'keydown']);
+    assert.deepStrictEqual(page.events('#ccEmailField'), ['input', 'keydown']);
     assert.deepStrictEqual(page.subscriptions.map(subscription => subscription.mailbox), ['c@example.com']);
     assert.deepStrictEqual(page.requests.map(request => request.name).sort(), ['listFolders', 'listMails']);
     for (const request of page.requests) {
@@ -709,15 +720,19 @@ test('sending a mail', async () => {
     const page = load('#Inbox0');
     page.js.sendNewMail();
     assert.strictEqual(page.requests.length, 0, 'nobody gets it');
-    page.js.addToEmail('bob@example.net');
-    page.js.addToEmail('carol@example.net');
+    page.js.addRecipient(page.js.recipientFields.to, 'bob@example.net');
+    page.js.addRecipient(page.js.recipientFields.to, 'carol@example.net');
     page.val('#newMailSubject', 'Hello');
     page.val('#newMailEditor', 'Line 1\nLine 2');
     page.js.sendNewMail();
     const request = page.requests.shift();
     assert.strictEqual(request.name, 'sendMail');
     assert.deepStrictEqual(Array.from(request.request.to), ['bob@example.net', 'carol@example.net']);
+    assert.deepStrictEqual(Array.from(request.request.cc), []);
+    assert.strictEqual(request.request.replyToId, '');
     delete request.request.to;
+    delete request.request.cc;
+    delete request.request.replyToId;
     assert.deepStrictEqual(request.request, {mailbox: 'alice@example.com', subject: 'Hello', text: 'Line 1\nLine 2'});
     await page.fail(request);
     assert.deepStrictEqual(page.toasts, [{severity: 3, message: 'Unable to send email: failed'}]);
@@ -731,7 +746,7 @@ test('sending a mail', async () => {
 
 test('a mail that is too large', async () => {
     const page = load('#Inbox0'); // up to 1000 bytes
-    page.js.addToEmail('bob@example.net');
+    page.js.addRecipient(page.js.recipientFields.to, 'bob@example.net');
     page.val('#newMailEditor', 'ä'.repeat(501));
     page.js.sendNewMail();
     assert.strictEqual(page.requests.length, 0);
@@ -745,14 +760,14 @@ test('a mail that is too large', async () => {
 test('a pasted address is only text', () => {
     const page = load('#Inbox0');
     const address = `<img src=x onerror="alert(1)">'); alert(2); ('`;
-    page.js.addToEmail(address);
-    page.js.addToEmail('bob@example.net');
+    page.js.addRecipient(page.js.recipientFields.to, address);
+    page.js.addRecipient(page.js.recipientFields.to, 'bob@example.net');
     assert.deepStrictEqual(page.inserted.map(chip => chip.children[0].state.text), [address, 'bob@example.net']);
     assert.ok(page.inserted[0].classes.invalid && page.inserted[1].classes.valid);
     assert.strictEqual(page.inserted[0].attr.id, 'toEmail0');
     // The button removes its own address.
     page.inserted[0].children[1].state.events.click();
-    assert.deepStrictEqual(Array.from(page.js.toEmailList), ['bob@example.net']);
+    assert.deepStrictEqual(Array.from(page.js.recipientFields.to.recipients, r => r.address), ['bob@example.net']);
 });
 
 test('an unknown address opens the inbox', () => {
@@ -781,9 +796,249 @@ test('every separator ends an address', () => {
     })(page.js.$);
     for (const key of 'a@example.net, b@example.net, ') {
         text += key;
-        page.js.toEmailFieldChanged({target: {selectionStart: text.length}});
+        page.js.recipientsChanged(page.js.recipientFields.to, {target: {selectionStart: text.length}});
     }
-    assert.deepStrictEqual(Array.from(page.js.toEmailList), ['a@example.net', 'b@example.net']);
+    assert.deepStrictEqual(Array.from(page.js.recipientFields.to.recipients, r => r.address), ['a@example.net', 'b@example.net']);
+});
+
+const opened = fields => ({mail: {id: 'a1', from: '"Bob" <bob@example.net>', subject: 'Hello', date: 1700000000n}, plainText: 'one\r\n\n> old\ntwo\n', locked: false, replyTo: ['bob@example.net'], replyAllCc: ['carol@example.net'], ...fields});
+const addresses = field => Array.from(field.recipients, r => r.address);
+
+test('a reply', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), false);
+    assert.strictEqual(page.location.hash, '#Inbox2/mailNew');
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), ['bob@example.net']);
+    assert.deepStrictEqual(addresses(page.js.recipientFields.cc), []);
+    assert.strictEqual(page.val('#newMailSubject'), 'Re: Hello');
+    assert.strictEqual(page.text('#mailNewTitle'), 'Reply');
+    assert.deepStrictEqual(page.state('#newMailEditor').selection, [0, 0]);
+    const lines = page.val('#newMailEditor').split('\n');
+    assert.deepStrictEqual(lines.slice(0, 2), ['', '']);
+    assert.match(lines[2], /^On Nov 1[45], 2023, \d\d:\d\d, "Bob" <bob@example\.net> wrote:$/); // the time zone is that of the machine
+    assert.deepStrictEqual(lines.slice(3), ['> one', '>', '>> old', '> two']);
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.strictEqual(request.request.replyToId, 'a1');
+    assert.deepStrictEqual(Array.from(request.request.to), ['bob@example.net']);
+});
+
+test('a reply to all', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), true);
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), ['bob@example.net']);
+    assert.deepStrictEqual(addresses(page.js.recipientFields.cc), ['carol@example.net']);
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.strictEqual(request.request.replyToId, 'a1');
+    assert.deepStrictEqual(Array.from(request.request.cc), ['carol@example.net']);
+});
+
+test('the subject of a reply', () => {
+    for (const [subject, expected] of [['Re: a', 'Re: a'], ['RE: a', 'RE: a'], ['re:a', 're:a'], ['Regards', 'Re: Regards'], ['', 'Re: ']]) {
+        const page = load('#Inbox0/a1');
+        page.realMailNew();
+        page.js.replyToMail(opened({mail: {...opened().mail, subject: subject}}), false);
+        page.js.onHashChanged();
+        assert.strictEqual(page.val('#newMailSubject'), expected);
+    }
+});
+
+test('a new mail after a reply', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), true);
+    page.js.onHashChanged();
+    page.location.hash = '#Inbox2';
+    page.js.onHashChanged();
+    page.js.currentFolder = 'Inbox';
+    page.js.currentPage = 2;
+    page.js.mailNew();
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.deepStrictEqual(addresses(page.js.recipientFields.cc), []);
+    assert.strictEqual(page.val('#toEmailField'), '');
+    assert.strictEqual(page.val('#ccEmailField'), '');
+    assert.strictEqual(page.text('#mailNewTitle'), 'New email');
+    page.js.addRecipient(page.js.recipientFields.to, 'x@example.net');
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.strictEqual(request.request.replyToId, '');
+});
+
+test('New email clears an open reply', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), false);
+    page.js.onHashChanged();
+    page.js.currentFolder = 'Inbox';
+    page.js.currentPage = 2;
+    page.js.mailNew();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.strictEqual(page.val('#newMailSubject'), '');
+    assert.strictEqual(page.text('#mailNewTitle'), 'New email');
+    page.js.addRecipient(page.js.recipientFields.to, 'x@example.net');
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.strictEqual(request.request.replyToId, '');
+});
+
+test('a mail without text has no quote', () => {
+    for (const plainText of ['', ' \r\n\n']) {
+        const page = load('#Inbox0/a1');
+        page.realMailNew();
+        page.js.replyToMail(opened({plainText: plainText, richText: '<p>html</p>'}), false);
+        page.js.onHashChanged();
+        assert.strictEqual(page.val('#newMailEditor'), '');
+    }
+});
+
+test('Forward opens an empty form after a reply', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), true);
+    page.js.onHashChanged();
+    assert.deepStrictEqual(page.inserted.map(chip => chip.before), ['#toEmailField', '#ccEmailField']);
+    page.location.hash = '#Inbox2';
+    page.js.onHashChanged();
+    assert.strictEqual(page.inserted.length, 0, 'old recipients stay in the page');
+    page.location.hash = '#Inbox2/mailNew';
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.deepStrictEqual(addresses(page.js.recipientFields.cc), []);
+    assert.strictEqual(page.val('#newMailSubject'), '');
+    assert.strictEqual(page.val('#newMailEditor'), '');
+    assert.strictEqual(page.text('#mailNewTitle'), 'New email');
+    assert.strictEqual(page.js.replyToId, '');
+});
+
+test('pasted lists become single addresses', () => {
+    const page = load('#Inbox0');
+    const to = page.js.recipientFields.to, list = 'a@example.net; b@example.net';
+    page.val('#toEmailField', list);
+    page.js.recipientKeyDown(to, {keyCode: 9, target: {selectionStart: list.length}});
+    assert.deepStrictEqual(addresses(to), ['a@example.net', 'b@example.net']);
+    page.val('#toEmailField', 'c@example.net, d@example.net ');
+    page.js.recipientsChanged(to, {target: {selectionStart: 29}});
+    assert.deepStrictEqual(addresses(to), ['a@example.net', 'b@example.net', 'c@example.net', 'd@example.net']);
+    page.js.clearRecipients(to);
+    page.val('#toEmailField', '  ');
+    page.js.recipientsChanged(to, {target: {selectionStart: 2}});
+    assert.deepStrictEqual(addresses(to), []);
+    assert.strictEqual(page.disabled('#sendButton'), true);
+});
+
+test('a reply that is left before it opens is dropped', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened(), false);
+    page.location.hash = '#Inbox2'; // both changes come before the first event
+    page.js.onHashChanged();
+    page.location.hash = '#Inbox2/mailNew';
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.strictEqual(page.js.replyToId, '');
+});
+
+test('a reply without a usable sender', () => {
+    const page = load('#Inbox2/a1');
+    page.realMailNew();
+    page.js.replyToMail(opened({replyTo: []}), true);
+    page.js.onHashChanged();
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.strictEqual(page.disabled('#sendButton'), true, 'only Cc');
+    page.val('#toEmailField', '  ');
+    page.js.checkSendDisabled();
+    assert.strictEqual(page.disabled('#sendButton'), true, 'only spaces');
+    page.js.sendNewMail();
+    assert.strictEqual(page.requests.find(request => request.name == 'sendMail'), undefined);
+});
+
+test('keys in the fields for recipients', async () => {
+    const page = await start('/m/0', ['alice@example.com']);
+    for (const [name, other] of [['to', 'cc'], ['cc', 'to']]) {
+        const field = page.js.recipientFields[name], input = '#' + name + 'EmailField';
+        const press = (key, position) => page.state(input).events.keydown({keyCode: key, target: {selectionStart: position}});
+        page.js.addRecipient(page.js.recipientFields[other], 'other@example.net');
+        page.val(input, 'a@example.netb@example.net');
+        press(13, 'a@example.net'.length);
+        assert.deepStrictEqual(addresses(field), ['a@example.net']);
+        assert.strictEqual(page.val(input), 'b@example.net', 'the text behind the cursor stays');
+        press(9, 'b@example.net'.length);
+        assert.deepStrictEqual(addresses(field), ['a@example.net', 'b@example.net']);
+        assert.strictEqual(page.val(input), '');
+        press(8, 3); // in a text
+        press(8, 0); // deletes the last character of the text
+        assert.strictEqual(addresses(field).length, 2);
+        press(8, 0);
+        assert.deepStrictEqual(addresses(field), ['a@example.net']);
+        press(8, 0);
+        press(8, 0);
+        assert.deepStrictEqual(addresses(field), []);
+        assert.deepStrictEqual(addresses(page.js.recipientFields[other]), ['other@example.net']);
+        page.js.clearRecipients(page.js.recipientFields[other]);
+    }
+});
+
+test('New email drops a reply that was not shown', () => {
+    const page = load('#Inbox0/a1');
+    page.realMailNew();
+    page.js.currentFolder = 'Inbox';
+    page.js.currentPage = 2;
+    page.js.replyToMail(opened(), false);
+    page.js.mailNew();
+    page.js.onHashChanged();
+    assert.strictEqual(page.location.hash, '#Inbox2/mailNew');
+    assert.deepStrictEqual(addresses(page.js.recipientFields.to), []);
+    assert.strictEqual(page.val('#newMailEditor'), '');
+    assert.strictEqual(page.text('#mailNewTitle'), 'New email');
+});
+
+test('typed addresses are sent', () => {
+    const page = load('#Inbox0');
+    page.val('#toEmailField', 'bob@example.net');
+    page.val('#ccEmailField', ' carol@example.net ');
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.deepStrictEqual(Array.from(request.request.to), ['bob@example.net']);
+    assert.deepStrictEqual(Array.from(request.request.cc), ['carol@example.net']);
+});
+
+test('a pasted list is sent', () => {
+    const page = load('#Inbox0');
+    page.val('#toEmailField', 'a@example.net, b@example.net;c@example.net');
+    page.js.sendNewMail();
+    const request = page.requests.find(request => request.name == 'sendMail');
+    assert.deepStrictEqual(Array.from(request.request.to), ['a@example.net', 'b@example.net', 'c@example.net']);
+});
+
+test('a typed address enables Send', () => {
+    const page = load('#Inbox0');
+    page.val('#toEmailField', 'bob');
+    page.js.recipientsChanged(page.js.recipientFields.to, {target: {selectionStart: 3}});
+    assert.strictEqual(page.disabled('#sendButton'), false);
+    page.val('#toEmailField', '');
+    page.js.recipientsChanged(page.js.recipientFields.to, {target: {selectionStart: 0}});
+    assert.strictEqual(page.disabled('#sendButton'), true);
+});
+
+test('chips are removed from their own field', () => {
+    const page = load('#Inbox0');
+    const to = page.js.recipientFields.to;
+    const cc = page.js.recipientFields.cc;
+    page.js.addRecipient(cc, 'bob@example.net');
+    page.js.addRecipient(cc, 'bob@example.net');
+    page.js.addRecipient(to, 'bob@example.net');
+    const first = cc.recipients[0].id;
+    page.js.removeRecipient(cc, cc.recipients[1].id);
+    assert.strictEqual(addresses(to).length, 1);
+    assert.strictEqual(addresses(cc).length, 1);
+    assert.strictEqual(cc.recipients[0].id, first);
+    assert.deepStrictEqual(page.inserted.map(chip => chip.attr.id), [first, to.recipients[0].id]);
 });
 
 // next takes the oldest request.

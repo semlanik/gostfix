@@ -101,8 +101,14 @@ function mailRow(mail) {
 function drawDetails(answer) {
     const mail = answer.mail;
     const head = $('<div class="row"></div>').append(
-        $('<h1 class="fill cut"></h1>').attr('title', mail.subject).text(mail.subject || '(no subject)'),
-        readButton(mail, 'readIcon'));
+        $('<h1 class="fill cut"></h1>').attr('title', mail.subject).text(mail.subject || '(no subject)'));
+    if (!answer.locked) {
+        head.append(iconButton('Reply', icon('reply'), function() { replyToMail(answer, false); }));
+        if (answer.replyAllCc.length > 0) {
+            head.append(iconButton('Reply all', icon('reply-all'), function() { replyToMail(answer, true); }));
+        }
+    }
+    head.append(readButton(mail, 'readIcon'));
     if (mail.trash) {
         head.append(iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeDetails); }));
     }
@@ -112,7 +118,8 @@ function drawDetails(answer) {
 
     const view = $('<div class="view"></div>').append(head, $('<div></div>').append(
         $('<div class="cut"></div>').attr('title', mail.from).append($('<b></b>').text(mail.from)),
-        $('<div class="cut soft"></div>').attr('title', mail.to).text('To: ' + mail.to)));
+        $('<div class="cut soft"></div>').attr('title', mail.to).text('To: ' + mail.to),
+        mail.cc ? $('<div class="cut soft"></div>').attr('title', mail.cc).text('Cc: ' + mail.cc) : null));
     if (mail.attachments.length > 0) {
         view.append($('<div class="row wrap"></div>').append(drawFiles(mail.attachments)));
     }

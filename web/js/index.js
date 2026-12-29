@@ -41,9 +41,10 @@ var mailRequest = null; // the mail that is being opened, answers for others are
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 const emailEndRegex = /[;,\s]/;
 
-var toEmailList = new Array();
-var toEmailIndex = 0;
-var toEmailPreviousSelectionPosition = 0;
+var recipientFields = {to: newRecipientField('to'), cc: newRecipientField('cc')};
+var recipientIndex = 0;
+var draft = null; // the reply that the form shows next: {id, to, cc, subject, text}
+var replyToId = ''; // the mail that the form answers
 
 $(document).ready(function(){
     urlPaths = window.location.pathname.split('/');
@@ -56,25 +57,7 @@ $(document).ready(function(){
 
     $('#mailNewButton').on('click', mailNew);
 
-    $('#toEmailField').on('input', toEmailFieldChanged);
-    $('#toEmailField').on('keydown', function(e){
-        var actualText = $('#toEmailField').val();
-        const selectionPosition = e.target.selectionStart;
-        switch(e.keyCode) {
-            case 8:
-                if (toEmailPreviousSelectionPosition == 0 && e.target.selectionStart == 0
-                    && toEmailList.length > 0 && $('#toEmailList').children().length > 1) {
-                        removeToEmail($('#toEmailList').children()[$('#toEmailList').children().length - 2].id, toEmailList[toEmailList.length - 1]);
-                    }
-            break;
-            case 13:
-            case 9:
-                addToEmail(actualText.slice(0, selectionPosition));
-                $('#toEmailField').val(actualText.slice(selectionPosition + 1, actualText.length));
-                break;
-        }
-        toEmailPreviousSelectionPosition = e.target.selectionStart;
-    })
+    Object.values(recipientFields).forEach(initRecipientField);
 
     resetSelectionList();
     // Everything else needs the address of the mailbox.
@@ -131,52 +114,136 @@ function showNewMail(mail) {
     $('#mailList').prepend(mailRow(mail));
 }
 
-function toEmailFieldChanged(e) {
-    const selectionPosition = e.target.selectionStart - 1;
-    var actualText = $('#toEmailField').val();
-
-    if (actualText.length <= 0 || selectionPosition < 0) {
-        return;
-    }
-
-    var lastChar = actualText[selectionPosition];
-    if (emailEndRegex.test(lastChar)) {
-        addToEmail(actualText.slice(0, selectionPosition));
-        $('#toEmailField').val(actualText.slice(selectionPosition + 1, actualText.length));
-    }
+function newRecipientField(name) {
+    return {name: name, input: '#' + name + 'EmailField', recipients: [], previousPosition: 0};
 }
 
-function addToEmail(toEmail) {
-    if (toEmail.length <= 0) {
-        return;
+function initRecipientField(field) {
+    $(field.input).on('input', function(e) { recipientsChanged(field, e); });
+    $(field.input).on('keydown', function(e) { recipientKeyDown(field, e); });
+}
+
+function recipientKeyDown(field, e) {
+    const text = $(field.input).val();
+    const position = e.target.selectionStart;
+    switch (e.keyCode) {
+        case 8:
+            if (field.previousPosition == 0 && position == 0 && field.recipients.length > 0) {
+                removeRecipient(field, field.recipients[field.recipients.length - 1].id);
+            }
+            break;
+        case 13:
+        case 9:
+            $(field.input).val(text.slice(position));
+            addRecipients(field, text.slice(0, position));
+            break;
     }
-    var style = emailRegex.test(toEmail) ? 'valid' : 'invalid';
-    // Only as text: the address may be anything that was pasted.
-    const id = 'toEmail' + toEmailIndex;
-    const remove = $('<button type="button" class="iconBtn" title="Remove" aria-label="Remove"><span class="icon icon-close"></span></button>');
-    remove.on('click', function() { removeToEmail(id, toEmail); });
-    $('<div class="chip"></div>').addClass(style).attr('id', id).append($('<span class="cut"></span>').text(toEmail)).append(remove).insertBefore('#toEmailField');
-    toEmailIndex++;
-    toEmailList.push(toEmail);
+    field.previousPosition = e.target.selectionStart;
+}
+
+function recipientsChanged(field, e) {
+    const position = e.target.selectionStart - 1;
+    const text = $(field.input).val();
+    if (position >= 0 && emailEndRegex.test(text[position])) {
+        $(field.input).val(text.slice(position + 1));
+        addRecipients(field, text.slice(0, position));
+    }
     checkSendDisabled();
 }
 
-function removeToEmail(id, email) {
-    const index = toEmailList.indexOf(email);
-    if (index >= 0) {
-        toEmailList.splice(index, 1);
-        checkSendDisabled();
+function addRecipient(field, address) {
+    if (address.length <= 0) {
+        return;
     }
+    const style = emailRegex.test(address) ? 'valid' : 'invalid';
+    // Only as text: the address may be anything that was pasted.
+    const id = field.name + 'Email' + recipientIndex;
+    recipientIndex++;
+    const remove = $('<button type="button" class="iconBtn" title="Remove" aria-label="Remove"><span class="icon icon-close"></span></button>');
+    remove.on('click', function() { removeRecipient(field, id); });
+    $('<div class="chip"></div>').addClass(style).attr('id', id).append($('<span class="cut"></span>').text(address)).append(remove).insertBefore(field.input);
+    field.recipients.push({id: id, address: address});
+    checkSendDisabled();
+}
 
+function removeRecipient(field, id) {
+    field.recipients = field.recipients.filter(function(recipient) { return recipient.id != id; });
     $('#' + id).remove();
+    checkSendDisabled();
+}
+
+// Lists are pasted.
+function addRecipients(field, text) {
+    text.split(emailEndRegex).forEach(function(address) { addRecipient(field, address); });
+}
+
+// An address may be typed without a separator behind it.
+function addTypedRecipients(field) {
+    const text = $(field.input).val();
+    $(field.input).val('');
+    addRecipients(field, text);
+}
+
+function clearRecipients(field) {
+    field.recipients.forEach(function(recipient) { removeRecipient(field, recipient.id); });
+    $(field.input).val('');
+}
+
+function addressesOf(field) {
+    return field.recipients.map(function(recipient) { return recipient.address; });
 }
 
 function checkSendDisabled() {
-    $('#sendButton').prop('disabled', toEmailList.length <= 0);
+    const to = recipientFields.to;
+    $('#sendButton').prop('disabled', to.recipients.length <= 0 && $(to.input).val().trim() == '');
 }
 
 function mailNew(e) {
-    window.location.hash = currentFolder + currentPage + '/mailNew';
+    draft = null;
+    const hash = '#' + currentFolder + currentPage + '/mailNew';
+    if (window.location.hash == hash) { // a reply is open, and no hashchange comes
+        setMailNewVisible(true);
+        return;
+    }
+    window.location.hash = hash;
+}
+
+// replyToMail shows the form with a reply. The opened mail is in the address.
+function replyToMail(answer, all) {
+    draft = {
+        id: answer.mail.id,
+        to: answer.replyTo,
+        cc: all ? answer.replyAllCc : [],
+        subject: /^re:/i.test(answer.mail.subject) ? answer.mail.subject : 'Re: ' + answer.mail.subject,
+        text: quoteOf(answer),
+    };
+    window.location.hash = window.location.hash.split('/')[0] + '/mailNew';
+}
+
+function quoteOf(answer) {
+    const text = answer.plainText.trimEnd();
+    if (text == '') {
+        return '';
+    }
+    const date = new Date(Number(answer.mail.date) * 1000).toLocaleString('en-US',
+        {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+    const lines = text.split(/\r\n|\r|\n/).map(function(line) {
+        return (line == '' || line[0] == '>' ? '>' : '> ') + line;
+    });
+    return '\n\nOn ' + date + ', ' + answer.mail.from + ' wrote:\n' + lines.join('\n');
+}
+
+function showDraft() {
+    const reply = draft;
+    replyToId = reply.id;
+    $('#mailNewTitle').text('Reply');
+    reply.to.forEach(function(address) { addRecipient(recipientFields.to, address); });
+    reply.cc.forEach(function(address) { addRecipient(recipientFields.cc, address); });
+    $('#newMailSubject').val(reply.subject);
+    $('#newMailEditor').val(reply.text);
+    const editor = $('#newMailEditor')[0];
+    editor.focus();
+    editor.setSelectionRange(0, 0);
 }
 
 function mailOpen(id) {
@@ -561,13 +628,16 @@ function setMailNewVisible(visible) {
         $('#mailList').css({visibility: 'visible'});
     }
 
-    while (toEmailList.length > 0 && $('#toEmailList').children().length > 1) {
-        removeToEmail($('#toEmailList').children()[$('#toEmailList').children().length - 2].id, toEmailList[toEmailList.length - 1]);
-    }
-    toEmailList = new Array();
+    Object.values(recipientFields).forEach(clearRecipients);
     $('#newMailEditor').val('');
     $('#newMailSubject').val('');
-    $('#toEmailField').val('');
+    $('#mailNewTitle').text('New email');
+    replyToId = '';
+    checkSendDisabled();
+    if (visible && draft !== null) {
+        showDraft();
+    }
+    draft = null; // also if the user left before the form opened
 }
 
 function updateMailList(folder, page, keepSelection, options) {
@@ -641,7 +711,8 @@ function sendNewMail(force) {
         return
     }
 
-    if (toEmailList.length <= 0) {
+    Object.values(recipientFields).forEach(addTypedRecipients);
+    if (recipientFields.to.recipients.length <= 0) {
         return;
     }
 
@@ -656,7 +727,7 @@ function sendNewMail(force) {
         return;
     }
 
-    api.mail.sendMail({mailbox: mailboxAddress, to: toEmailList.slice(), subject: $('#newMailSubject').val(), text: text}).then(function() {
+    api.mail.sendMail({mailbox: mailboxAddress, to: addressesOf(recipientFields.to), cc: addressesOf(recipientFields.cc), subject: $('#newMailSubject').val(), text: text, replyToId: replyToId}).then(function() {
         $('#newMailEditor').val('');
         $('#newMailSubject').val('');
         closeMailNew();

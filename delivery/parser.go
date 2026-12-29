@@ -70,6 +70,9 @@ func parseHeaders(raw []byte) *parsedMessage {
 	header.Cc = utils.DecodeHeader(header.Cc)
 	header.Bcc = utils.DecodeHeader(header.Bcc)
 	header.Subject = utils.DecodeHeader(header.Subject)
+	header.MessageId = utils.MessageID(header.MessageId)
+	header.InReplyTo = utils.JoinMessageIDs(utils.MessageIDs(header.InReplyTo))
+	header.References = utils.JoinMessageIDs(utils.MessageIDs(header.References))
 	return p
 }
 
@@ -146,6 +149,14 @@ func (p *parsedMessage) parseHeader(line string) bool {
 			p.previousHeader = &header.Bcc
 		case "subject":
 			p.previousHeader = &header.Subject
+		case "message-id":
+			p.previousHeader = &header.MessageId
+		case "in-reply-to":
+			p.previousHeader = &header.InReplyTo
+		case "references":
+			p.previousHeader = &header.References
+		case "reply-to":
+			p.previousHeader = &header.ReplyTo
 		case "date":
 			if date, err := mail.ParseDate(value); err == nil {
 				header.Date = date.Unix()

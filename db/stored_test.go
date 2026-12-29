@@ -18,7 +18,24 @@ import (
 // storedFile has what gostfix wrote with version 1 of the driver, BSON as hex.
 // Databases are full of it, and an older gostfix has to read what this one
 // writes: it only may change together with build.DataFormat and a migration.
+// New fields need neither, an older gostfix ignores them.
 const storedFile = "testdata/stored.json"
+
+// oldMailsFile has the mails from before the headers for replies were stored.
+const oldMailsFile = "testdata/stored-before-replies.json"
+
+func readStored(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]string
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
 
 func storedMails() map[string]*common.Mail {
 	header := &common.MailHeader{From: "Bob <bob@example.com>", To: "alice@example.com", Cc: "c@example.com", Date: 1700000000, Subject: "Привет"}
@@ -26,6 +43,8 @@ func storedMails() map[string]*common.Mail {
 		"mail": {Header: header, Body: &common.MailBody{PlainText: "text", RichText: "<p>text</p>"}},
 		"mail with attachment": {Header: header, Body: &common.MailBody{PlainText: "text", Attachments: []*common.AttachmentHeader{
 			{Id: "0123456789abcdef0123456789abcdef", FileName: "имя.pdf", ContentType: "application/pdf"}}}},
+		"reply": {Header: &common.MailHeader{From: "bob@example.com", MessageId: "<c@example.com>", InReplyTo: "<b@example.com>",
+			References: "<a@example.com> <b@example.com>", ReplyTo: "list@example.com"}, Body: &common.MailBody{PlainText: "text"}},
 		"empty mail": {Header: &common.MailHeader{}, Body: &common.MailBody{}},
 	}
 }
@@ -89,14 +108,7 @@ func TestStoredFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data, err := os.ReadFile(storedFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want map[string]string
-	if err := json.Unmarshal(data, &want); err != nil {
-		t.Fatal(err)
-	}
+	want := readStored(t, storedFile)
 	if len(got) != len(want) {
 		t.Errorf("%d documents, want %d", len(got), len(want))
 	}
@@ -117,8 +129,17 @@ func TestStoredFormat(t *testing.T) {
 		}
 	}
 	mt.Run("reading mails", func(mt *mongotest.T) {
-		for name, mail := range storedMails() {
-			data, _ := hex.DecodeString(want[name])
+		type stored struct{ name, data string }
+		var all []stored
+		for name := range storedMails() {
+			all = append(all, stored{name, want[name]})
+		}
+		for name, data := range readStored(t, oldMailsFile) {
+			all = append(all, stored{name, data})
+		}
+		for _, one := range all {
+			name, mail := one.name, storedMails()[one.name]
+			data, _ := hex.DecodeString(one.data)
 			var document bson.D
 			if err := bson.Unmarshal(data, &document); err != nil {
 				mt.Fatal(err)

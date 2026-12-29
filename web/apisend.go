@@ -11,6 +11,7 @@ import (
 
 	apiv1 "gostfix/api/gostfix/v1"
 	"gostfix/common"
+	"gostfix/utils"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -38,6 +39,12 @@ func (a *mailAPI) SendMail(ctx context.Context, request *apiv1.SendMailRequest) 
 			*list.to = append(*list.to, addresses...)
 		}
 	}
+	if request.ReplyToId != "" {
+		var err error
+		if mail.InReplyTo, mail.References, err = a.s.conversation(call.user, request.ReplyToId); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.s.sendMail(call.user, call.token, mail); err != nil {
 		return nil, err
 	}
@@ -48,6 +55,7 @@ func (s *Server) sendMail(user, token string, mail outgoingMail) error {
 	if len(mail.recipients()) == 0 {
 		return status.Error(codes.InvalidArgument, "There is no recipient")
 	}
+	mail.MessageID = utils.NewMessageID(mail.From)
 	message, err := s.templater.ExecuteMail(mail)
 	if err != nil {
 		log.Printf("Unable to write the mail: %v", err)
@@ -75,6 +83,10 @@ func (s *Server) sendMail(user, token string, mail outgoingMail) error {
 			Bcc:     strings.Join(mail.Bcc, ", "),
 			Date:    mail.Date.Unix(),
 			Subject: mail.Subject,
+
+			MessageId:  mail.MessageID,
+			InReplyTo:  utils.JoinMessageIDs(mail.InReplyTo),
+			References: utils.JoinMessageIDs(mail.References),
 		},
 		// Escaped as in all older sent mails, see GetMail.
 		Body: &common.MailBody{PlainText: html.EscapeString(mail.Text)},

@@ -2,7 +2,10 @@ From: {{.From}}
 To: {{.To}}
 {{if .Cc}}Cc: {{.Cc}}
 {{end}}Date: {{.Date}}
-Subject: {{.Subject}}
+{{if .MessageID}}Message-ID: {{.MessageID}}
+{{end}}{{if .InReplyTo}}In-Reply-To: {{.InReplyTo}}
+{{end}}{{if .References}}References: {{.References}}
+{{end}}Subject: {{.Subject}}
 MIME-Version: 1.0
 Content-Type: text/plain; charset=utf-8
 Content-Transfer-Encoding: quoted-printable

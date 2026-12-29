@@ -145,13 +145,14 @@
   To consider:
   - The texts of encrypted mailboxes can't be searched by MongoDB. Sender, recipients, subject and date are readable.
 
-- [ ] **Reply, with nice mail chaining.**
+- [x] **Reply, with nice mail chaining.** "Reply" and "Reply all" in an opened mail quote its text, and other mail programs show the
+  answer in the same conversation. The form for mails has a field Cc.
+  - `Message-ID`, `In-Reply-To`, `References` and `Reply-To` are stored now, readable in encrypted mailboxes, too. Sent mails get a
+    `Message-ID`. The data format stays the same.
+  - Replies to mails from before the update have no link to them: their headers weren't stored, and they can't be parsed again.
+  - gostfix itself doesn't show conversations yet, but it stores what is needed for it.
 
-  To consider:
-  - `Message-ID`, `In-Reply-To` and `References` aren't stored, and old mails can't be parsed again.
-  - Sent mails have no `Message-ID` from gostfix (`web/templates/mailTemplate.eml`).
-
-- [ ] **Forward, with nice mail chaining.** The same missing headers as for replies.
+- [ ] **Forward, with nice mail chaining.** The headers of replies can be used for it.
 
 - [ ] **Two-factor authentication with OTP and FIDO.** One-time codes of an authenticator app (TOTP), and security keys or
   passkeys (FIDO2/WebAuthn).

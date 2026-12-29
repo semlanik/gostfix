@@ -60,6 +60,10 @@ type outgoingMail struct {
 	To, Cc, Bcc   []string
 	Subject, Text string
 	Date          time.Time
+
+	MessageID string
+	// The ids of the answered mail and of its conversation, empty if it's no reply.
+	InReplyTo, References []string
 }
 
 // parseRecipients splits a list with commas. An address that can't be used is an
@@ -98,6 +102,11 @@ func (m outgoingMail) header() (any, error) {
 			return nil, fmt.Errorf("invalid address %q", address)
 		}
 	}
+	for _, id := range slices.Concat([]string{m.MessageID}, m.InReplyTo, m.References) {
+		if utils.HasControl(id) {
+			return nil, fmt.Errorf("invalid message id %q", id)
+		}
+	}
 	var body bytes.Buffer
 	w := quotedprintable.NewWriter(&body)
 	if _, err := io.WriteString(w, m.Text); err != nil {
@@ -107,13 +116,17 @@ func (m outgoingMail) header() (any, error) {
 		return nil, err
 	}
 	const newLine = ",\r\n " // lines may not have more than 998 bytes
-	return &struct{ From, To, Cc, Subject, Date, Body string }{
+	return &struct{ From, To, Cc, Subject, Date, Body, MessageID, InReplyTo, References string }{
 		From:    m.From,
 		To:      strings.Join(m.To, newLine),
 		Cc:      strings.Join(m.Cc, newLine),
 		Subject: encodeHeader(m.Subject),
 		Date:    m.Date.Format(time.RFC1123Z),
 		Body:    body.String(),
+
+		MessageID:  m.MessageID,
+		InReplyTo:  strings.Join(m.InReplyTo, "\r\n "),
+		References: strings.Join(m.References, "\r\n "),
 	}, nil
 }
 
