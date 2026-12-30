@@ -31,6 +31,7 @@ func mailIndex() mongo.IndexModel {
 		{Key: "email", Value: 1},
 		{Key: "folder", Value: 1},
 		{Key: "trash", Value: 1},
+		{Key: "spam", Value: 1},
 		{Key: "mail.header.date", Value: -1},
 		{Key: "read", Value: 1},
 	}}

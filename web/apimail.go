@@ -49,6 +49,7 @@ func mailSummary(m *common.MailMetadata) *apiv1.MailSummary {
 		Date:    h.GetDate(),
 		Read:    m.Read,
 		Trash:   m.Trash,
+		Spam:    m.Spam,
 	}
 	for _, a := range m.Mail.GetBody().GetAttachments() {
 		summary.Attachments = append(summary.Attachments, &apiv1.Attachment{
@@ -214,6 +215,9 @@ func (a *mailAPI) UpdateMail(ctx context.Context, request *apiv1.UpdateMailReque
 	}
 	if request.Trash != nil {
 		changes["trash"] = *request.Trash
+	}
+	if request.Spam != nil {
+		changes["spam"] = *request.Spam
 	}
 	if len(changes) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "There is nothing to change")

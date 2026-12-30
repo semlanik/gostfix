@@ -50,7 +50,7 @@ message FolderStat { string folder = 1; uint32 total = 2; uint32 unread = 3; }
 message Attachment { string id = 1; string file_name = 2; string content_type = 3; }
 message MailSummary {
   string id = 1;
-  string folder = 2;
+  string folder = 2; // where it is without the marks trash and spam
   string from = 3;
   string sender = 4; // the name in "from", or all of it
   string to = 5;
@@ -60,6 +60,7 @@ message MailSummary {
   bool trash = 9;
   repeated Attachment attachments = 10;
   string cc = 11;
+  bool spam = 12;
 }
 
 message GetAccountRequest {}
@@ -100,7 +101,7 @@ message GetMailResponse {
   repeated string reply_to = 5;     // who gets a reply
   repeated string reply_all_cc = 6; // who else gets a reply to all, without the mailboxes of the user
 }
-message UpdateMailRequest { string id = 1; optional bool read = 2; optional bool trash = 3; }
+message UpdateMailRequest { string id = 1; optional bool read = 2; optional bool trash = 3; optional bool spam = 4; }
 message UpdateMailResponse {}
 // Only deletes a mail in the trash, others stay: REASON_TRASH_CHANGED.
 message DeleteMailRequest { string id = 1; }

@@ -174,7 +174,12 @@
 
 - [ ] **Spam filter between postfix and gostfix.** Mails are checked and marked as spam automatically.
 
-- [ ] **Spam folder that shows the mails marked as spam.** The folder is in the list already, but nothing puts mails into it.
+- [x] **Spam folder that shows the mails marked as spam.** Users mark mails with a button in the list, in the toolbar or in the opened mail,
+  and take the mark away in the folder.
+  - Spam is a mark like the one for the trash (data format 4): without it a mail is in its old folder again. The update adds the mark to
+    all mails, and nothing marks new ones automatically yet.
+  - A mail with both marks is only in the trash, where the list shows that it is spam.
+  - Sent mails can't be marked in the web interface. A search in all mails also finds spam.
 
 ## Server
 

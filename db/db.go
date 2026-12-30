@@ -439,6 +439,7 @@ func (s *Storage) insertMail(ctx context.Context, id bson.ObjectID, email, folde
 		Email:  email,
 		Read:   read,
 		Trash:  false,
+		Spam:   false,
 		Folder: folder,
 		User:   user,
 		Mail:   mailCopy,
@@ -477,6 +478,7 @@ func (s *Storage) insertSealed(ctx context.Context, id bson.ObjectID, user, emai
 		Folder string
 		Read   bool
 		Trash  bool
+		Spam   bool
 		Sealed *sealedTexts `bson:",omitempty"`
 	}{
 		ID:     id,
@@ -485,6 +487,7 @@ func (s *Storage) insertSealed(ctx context.Context, id bson.ObjectID, user, emai
 		Folder: folder,
 		Read:   read,
 		Trash:  false,
+		Spam:   false,
 		Sealed: sealed,
 	}, options.InsertOne().SetBypassDocumentValidation(true))
 	return m, err
@@ -546,13 +549,17 @@ func (s *Storage) DeleteMail(user string, mailId string) error {
 	return nil
 }
 
-// folderFilter selects the mails of a folder. MongoDB has to be able to decide it
+// folderFilter selects the mails of a folder. Trash and spam are marks, a mail keeps
+// the folder that it goes back to without them. MongoDB has to be able to decide it
 // with mailIndex alone: with $exists it may read every mail of the folder.
 func folderFilter(email, folder string) bson.M {
-	if folder == common.Trash {
+	switch folder {
+	case common.Trash:
 		return bson.M{"email": email, "trash": true}
+	case common.Spam:
+		return bson.M{"email": email, "trash": false, "spam": true}
 	}
-	return bson.M{"email": email, "folder": folder, "trash": false}
+	return bson.M{"email": email, "folder": folder, "trash": false, "spam": false}
 }
 
 // decodeMail reads a mail from the result of any query. The driver refuses to read
@@ -567,11 +574,12 @@ func decodeMail(from interface{ Decode(any) error }) (*common.MailMetadata, erro
 		Read   bool
 		Folder string
 		Trash  bool
+		Spam   bool
 	}{Mail: common.NewMail()}
 	if err := from.Decode(&m); err != nil {
 		return nil, err
 	}
-	return &common.MailMetadata{Id: m.ID.Hex(), Email: m.Email, User: m.User, Mail: m.Mail, Read: m.Read, Folder: m.Folder, Trash: m.Trash}, nil
+	return &common.MailMetadata{Id: m.ID.Hex(), Email: m.Email, User: m.User, Mail: m.Mail, Read: m.Read, Folder: m.Folder, Trash: m.Trash, Spam: m.Spam}, nil
 }
 
 func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error) {
@@ -696,11 +704,7 @@ func (s *Storage) UpdateMail(user string, id string, mailMap any) error {
 	fromFolder := ""
 	metadata, err := s.GetMail(user, id)
 	if err == nil {
-		if metadata.Trash {
-			fromFolder = common.Trash
-		} else {
-			fromFolder = metadata.Folder
-		}
+		fromFolder = metadata.ShownIn()
 	} else {
 		log.Printf("Unable to get mail info to update folder statistics %s", err)
 	}
@@ -888,8 +892,8 @@ func (s *Storage) notifyMailboxUpdateForMail(user, id string, folders ...string)
 		return
 	}
 
-	if metadata.Trash {
-		folders = append(folders, common.Trash)
+	if shown := metadata.ShownIn(); !slices.Contains(folders, shown) {
+		folders = append(folders, shown)
 	}
 
 	var stats []*common.FolderStat

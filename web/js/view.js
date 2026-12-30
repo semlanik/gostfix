@@ -84,12 +84,23 @@ function readButton(mail, id) {
     return iconButton('Mark as read or unread', picture, function() { toggleRead(mail.id); });
 }
 
+// spamButton returns null for mails that can't be marked: sent ones, and those in the trash.
+function spamButton(mail, callback) {
+    if (mail.trash || mail.folder == 'Sent' && !mail.spam) {
+        return null;
+    }
+    return iconButton(mail.spam ? 'Not spam' : 'Spam', icon(mail.spam ? 'not-spam' : 'spam'), function() { markSpam(mail.id, !mail.spam, callback); });
+}
+
 function mailRow(mail, showFolder) {
     const row = $('<div class="mail"></div>').attr('id', 'mail' + mail.id).addClass(mail.read ? 'read' : 'unread')
+        .toggleClass('sentMail', mail.folder == 'Sent')
         .on('click', function() { mailOpen(mail.id); });
     const subject = $('<button type="button" class="subject cut"></button>');
-    if (showFolder) {
-        subject.append($('<span class="mailFolder"></span>').text(mail.folder), $('<span></span>').text(mail.subject || '(no subject)'));
+    // In the trash nothing else tells that a mail is spam.
+    const label = mail.spam && (showFolder || mail.trash) ? 'Spam' : showFolder ? mail.folder : '';
+    if (label != '') {
+        subject.append($('<span class="mailFolder"></span>').text(label), $('<span></span>').text(mail.subject || '(no subject)'));
     } else {
         subject.text(mail.subject || '(no subject)');
     }
@@ -104,6 +115,7 @@ function mailRow(mail, showFolder) {
             $('<span class="actions"></span>').on('click', stopClick).append(
                 readButton(mail, 'readListIcon'),
                 iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeDetails); }).addClass('restore'),
+                spamButton(mail),
                 iconButton('Remove', icon('remove'), function() { removeMail(mail.id, function() {}); })),
             $('<span class="date soft"></span>').attr('id', 'mailDate' + mail.id).text(dateText(mail.date))));
     if (mail.attachments.length > 0) {
@@ -127,6 +139,7 @@ function drawDetails(answer) {
         head.append(iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeDetails); }));
     }
     head.append(
+        spamButton(mail, closeDetails),
         iconButton('Remove', icon('remove'), function() { removeMail(mail.id, closeDetails); }),
         iconButton('Close', icon('close'), function() { closeDetails(); }));
 

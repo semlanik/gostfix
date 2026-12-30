@@ -152,7 +152,7 @@ func TestStoredFormat(t *testing.T) {
 				mt.Errorf("%s: %v", name, err)
 				continue
 			}
-			if read.Id != id.Hex() || read.Email != "alice@example.com" || read.Folder != common.Inbox || !read.Read || read.Trash {
+			if read.Id != id.Hex() || read.Email != "alice@example.com" || read.Folder != common.Inbox || !read.Read || read.Trash || read.Spam {
 				mt.Errorf("%s is read as %+v", name, read)
 			}
 			if read.Mail.Header.String() != mail.Header.String() || read.Mail.Body.String() != mail.Body.String() {

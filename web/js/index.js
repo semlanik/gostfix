@@ -34,7 +34,7 @@ var pageMax = 10;
 var search = null; // the one in the address: {text, all}, or null
 var currentSearch = null; // the one of the list that is shown, like currentFolder
 var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
-var pendingMoves = 0; // requests that remove or restore a mail
+var pendingMoves = 0; // requests that remove, restore or mark a mail
 var moves = newMoves(); // what the requests of pendingMoves did
 var trashTotal = 0; // mails in the trash, on all pages
 var emptyingTrash = false;
@@ -119,7 +119,7 @@ function showNewMail(mail) {
         $('#mailCheckbox' + mail.id).prop('checked', selectionList.includes(mail.id));
         return;
     }
-    if (currentFolder != mail.folder || currentSearch !== null) { // only the server knows whether a search finds it
+    if (currentFolder != (mail.spam ? 'Spam' : mail.folder) || currentSearch !== null) { // only the server knows whether a search finds it
         return;
     }
     $('#mailList .empty').remove();
@@ -504,8 +504,27 @@ function restoreMail(mailId, callback) {
     });
 }
 
+// markSpam marks a mail as spam or not, it moves to the other folder then.
+function markSpam(mailId, spam, callback) {
+    pendingMoves++;
+    const kind = spam ? 'spam' : 'notSpam';
+    api.mail.updateMail({id: mailId, spam: spam}).then(function() {
+        if (!showsAllMails()) {
+            $('#mail'+mailId).remove();
+            removeFromSelectionList(mailId);
+        }
+        if (callback) {
+            callback();
+        }
+        moveFinished(kind);
+    }, function(error) {
+        moveFinished(kind, api.failure(error).text);
+    });
+}
+
 function newMoves() {
-    return {deleted: {done: 0, failed: 0}, trashed: {done: 0, failed: 0}, restored: {done: 0, failed: 0}, error: ''};
+    const count = function() { return {done: 0, failed: 0}; };
+    return {deleted: count(), trashed: count(), restored: count(), spam: count(), notSpam: count(), error: ''};
 }
 
 // Many mails can be moved at once: the list is loaded and the toast is shown when the
@@ -524,7 +543,8 @@ function moveFinished(kind, error) {
     const finished = moves;
     moves = newMoves();
     showMoves(finished);
-    if (finished.deleted.done + finished.trashed.done + finished.restored.done > 0 && listRequest !== null) {
+    const done = finished.deleted.done + finished.trashed.done + finished.restored.done + finished.spam.done + finished.notSpam.done;
+    if (done > 0 && listRequest !== null) {
         updateMailList(listRequest.folder, listRequest.page, true);
     }
 }
@@ -541,16 +561,20 @@ function showMoves(finished) {
             done.push(mailCount(number) + text);
         }
     };
-    const addFailed = function(number, action) {
+    const addFailed = function(number, action, as) {
         if (number > 0) {
-            failed.push('Unable to ' + action + ' ' + (number == 1 ? 'mail' : mailCount(number)));
+            failed.push('Unable to ' + action + ' ' + (number == 1 ? 'mail' : mailCount(number)) + (as || ''));
         }
     };
     addDone(finished.deleted.done, ' deleted');
     addDone(finished.trashed.done, ' moved to trash');
     addDone(finished.restored.done, ' restored');
+    addDone(finished.spam.done, ' marked as spam');
+    addDone(finished.notSpam.done, ' marked as not spam');
     addFailed(finished.deleted.failed + finished.trashed.failed, 'remove');
     addFailed(finished.restored.failed, 'restore');
+    addFailed(finished.spam.failed, 'mark', ' as spam');
+    addFailed(finished.notSpam.failed, 'mark', ' as not spam');
 
     const texts = [];
     if (done.length > 0) {
@@ -765,7 +789,7 @@ function updateMailList(folder, page, keepSelection, options) {
         $('#mailList').empty().append(drawMailList(answer.mails, request.search, answer.headersOnly));
         currentFolder = folder;
         currentSearch = request.search;
-        enableRestoreFunctionality();
+        showFolderActions();
         markCurrentFolder();
         currentPage = page;
         if (folder == 'Trash' && request.search === null) {
@@ -870,6 +894,15 @@ function restoreSelection() {
     }
 }
 
+// Results of a search in all mails may have sent ones, they are no spam.
+function markSelection(spam) {
+    const ids = selectionList.filter(function(id) { return !spam || !$('#mail'+id).hasClass('sentMail'); });
+    if (ids.length == 0) {
+        showToast(Severity.Warning, "Sent mails can't be marked as spam");
+    }
+    ids.forEach(function(id) { markSpam(id, spam); });
+}
+
 function toggleSelectionRead() {
     var read = checkMailUnread();
     for (var i = 0; i < selectionList.length; ++i) {
@@ -938,12 +971,16 @@ function inTrash() {
     return currentFolder == 'Trash' && !showsAllMails();
 }
 
-function enableRestoreFunctionality() {
-    if (inTrash()) {
-        $('#main').addClass('trash');
-    } else {
-        $('#main').removeClass('trash');
-    }
+// showFolderActions shows the buttons that fit to the mails of the list.
+function showFolderActions() {
+    const folder = showsAllMails() ? '' : currentFolder;
+    ['Trash', 'Spam', 'Sent'].forEach(function(name) {
+        if (folder == name) {
+            $('#main').addClass(name.toLowerCase());
+        } else {
+            $('#main').removeClass(name.toLowerCase());
+        }
+    });
 }
 
 function markCurrentFolder() {

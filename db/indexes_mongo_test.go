@@ -34,6 +34,7 @@ type storedMail struct {
 	Folder string
 	Read   bool
 	Trash  bool
+	Spam   bool
 }
 
 func attachmentID(mail int) string { return fmt.Sprint("attachment", mail) }
@@ -42,7 +43,10 @@ func (m storedMail) in(email, folder string) bool {
 	if folder == common.Trash {
 		return m.Email == email && m.Trash
 	}
-	return m.Email == email && m.Folder == folder && !m.Trash
+	if folder == common.Spam {
+		return m.Email == email && m.Spam && !m.Trash
+	}
+	return m.Email == email && m.Folder == folder && !m.Trash && !m.Spam
 }
 
 // randomMails returns mails with different dates. One of otherFolders isn't in
@@ -53,7 +57,6 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 	for i := range text {
 		text[i] = byte(' ' + random.IntN(94)) // hard to compress
 	}
-	others := []string{common.Sent, common.Spam}
 	mails := make([]storedMail, count)
 	for i, date := range random.Perm(count) {
 		start := random.IntN(textSize)
@@ -68,7 +71,11 @@ func randomMails(seed uint64, count, textSize, otherFolders int) []storedMail {
 			},
 		}
 		if random.IntN(otherFolders) == 0 {
-			mails[i].Folder = others[random.IntN(len(others))]
+			if random.IntN(2) == 0 {
+				mails[i].Folder = common.Sent
+			} else {
+				mails[i].Spam = true
+			}
 		}
 		mails[i].Trash = random.IntN(20) == 0
 		if random.IntN(8) == 0 {

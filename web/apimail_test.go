@@ -110,6 +110,18 @@ func TestAPIGetSentMail(t *testing.T) {
 	}
 }
 
+func TestAPISpam(t *testing.T) {
+	srv, st, _, _, _ := newTestServer(t, false)
+	client := apiv1.NewMailServiceClient(aliceClient(t, srv))
+	for _, spam := range []bool{true, false} {
+		addMail(st, "s1", common.Inbox, &common.MailHeader{}, &common.MailBody{}).Spam = spam
+		answer, err := client.GetMail(t.Context(), &apiv1.GetMailRequest{Id: "s1"})
+		if err != nil || answer.Mail.Spam != spam || answer.Mail.Folder != common.Inbox {
+			t.Errorf("%v: %v, %v", spam, answer, err)
+		}
+	}
+}
+
 // Only the mark tells it, whatever the folder is.
 func TestAPITrash(t *testing.T) {
 	srv, st, _, _, _ := newTestServer(t, false)
@@ -199,6 +211,8 @@ func TestAPIUpdateMail(t *testing.T) {
 		"unread":  {&apiv1.UpdateMailRequest{Id: "m1", Read: no}, map[string]any{"read": false}},
 		"trash":   {&apiv1.UpdateMailRequest{Id: "m1", Trash: yes}, map[string]any{"trash": true}},
 		"both":    {&apiv1.UpdateMailRequest{Id: "m1", Read: yes, Trash: no}, map[string]any{"read": true, "trash": false}},
+		"spam":    {&apiv1.UpdateMailRequest{Id: "m1", Spam: yes}, map[string]any{"spam": true}},
+		"no spam": {&apiv1.UpdateMailRequest{Id: "m1", Spam: no}, map[string]any{"spam": false}},
 		"nothing": {&apiv1.UpdateMailRequest{Id: "m1"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

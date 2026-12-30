@@ -20,6 +20,7 @@ func indexKeys() string {
 		{Key: "email", Value: int32(1)},
 		{Key: "folder", Value: int32(1)},
 		{Key: "trash", Value: int32(1)},
+		{Key: "spam", Value: int32(1)},
 		{Key: "mail.header.date", Value: int32(-1)},
 		{Key: "read", Value: int32(1)},
 	})
@@ -302,12 +303,16 @@ func TestAttachmentIndex(t *testing.T) {
 
 // With $exists MongoDB may read every mail of a folder to count them.
 func TestFolderFilter(t *testing.T) {
-	want := bson.M{"email": "alice@example.com", "folder": common.Inbox, "trash": false}
+	want := bson.M{"email": "alice@example.com", "folder": common.Inbox, "trash": false, "spam": false}
 	if got := folderFilter("alice@example.com", common.Inbox); !reflect.DeepEqual(got, want) {
 		t.Errorf("filter of the Inbox = %v, want %v", got, want)
 	}
 	want = bson.M{"email": "alice@example.com", "trash": true}
 	if got := folderFilter("alice@example.com", common.Trash); !reflect.DeepEqual(got, want) {
 		t.Errorf("filter of the Trash = %v, want %v", got, want)
+	}
+	want = bson.M{"email": "alice@example.com", "trash": false, "spam": true}
+	if got := folderFilter("alice@example.com", common.Spam); !reflect.DeepEqual(got, want) {
+		t.Errorf("filter of the Spam = %v, want %v", got, want)
 	}
 }

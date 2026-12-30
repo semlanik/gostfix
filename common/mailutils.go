@@ -45,6 +45,18 @@ type MailMetadata struct {
 	User   string
 	Mail   *Mail
 	Read   bool
-	Folder string
+	Folder string // where it is without the marks
 	Trash  bool
+	Spam   bool
+}
+
+// ShownIn returns the folder that shows the mail. A mail in the trash is only there.
+func (m *MailMetadata) ShownIn() string {
+	switch {
+	case m.Trash:
+		return Trash
+	case m.Spam:
+		return Spam
+	}
+	return m.Folder
 }

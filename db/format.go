@@ -49,6 +49,7 @@ var migrations = [build.DataFormat - 1]migration{
 	// would show encrypted mails without texts and store new ones readable.
 	func(context.Context, Data) error { return nil },
 	migrateTrash,
+	migrateSpam,
 }
 
 // marker is stored in every place.

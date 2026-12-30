@@ -161,10 +161,15 @@ func TestMigrateTrashInMongoDB(t *testing.T) {
 					totals[m.wantFolder]++
 				}
 			}
+			// The filters of format 3, the next migration changes the mails for the present ones.
 			for _, folder := range []string{common.Inbox, common.Sent, common.Spam, common.Trash} {
-				stat, err := s.GetEmailStats(user, user, folder)
-				if err != nil || stat.Total != totals[folder] || stat.Unread != totals[folder] {
-					t.Errorf("%s: %s: %+v, %v, want %d", user, folder, stat, err, totals[folder])
+				filter := bson.M{"email": user, "folder": folder, "trash": false}
+				if folder == common.Trash {
+					filter = bson.M{"email": user, "trash": true}
+				}
+				total, err := s.db.Collection(qualifiedMailCollection(user)).CountDocuments(ctx, filter)
+				if err != nil || total != int64(totals[folder]) {
+					t.Errorf("%s: %s: %d, %v, want %d", user, folder, total, err, totals[folder])
 				}
 			}
 		}

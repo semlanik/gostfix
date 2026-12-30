@@ -15,9 +15,15 @@ import (
 var mailCollection = regexp.MustCompile(`^mb[0-9a-f]{40}$`)
 
 // migrateTrash is the migration from format 2 to 3. In databases from before August
-// 2020 mails are in the trash because of their folder, or have no mark at all. It
-// looks for the collections and not for the users: one may have been removed halfway.
+// 2020 mails are in the trash because of their folder, or have no mark at all.
 func migrateTrash(ctx context.Context, d Data) error {
+	return convertMails(ctx, d, "folder or trash mark", convertTrash)
+}
+
+// convertMails calls convert with the name of every collection of mails. It returns
+// the number of mails that it has changed, what is for the log. It looks for the
+// collections and not for the users: one may have been removed halfway.
+func convertMails(ctx context.Context, d Data, what string, convert func(context.Context, Data, string) (int64, error)) error {
 	names, err := d.DB.ListCollectionNames(ctx, bson.D{})
 	if err != nil {
 		return err
@@ -26,12 +32,12 @@ func migrateTrash(ctx context.Context, d Data) error {
 		if !mailCollection.MatchString(name) {
 			continue
 		}
-		converted, err := convertTrash(ctx, d, name)
+		converted, err := convert(ctx, d, name)
 		if err != nil {
 			return fmt.Errorf("mails in %s: %w", name, err)
 		}
 		if converted > 0 {
-			log.Printf("Converted the folder or trash mark of %d mails in %s", converted, name)
+			log.Printf("Converted the %s of %d mails in %s", what, converted, name)
 		}
 	}
 	return nil

@@ -502,12 +502,12 @@ func TestNewStorageRefusesFormatOfFiles(t *testing.T) {
 // Every migration has to be repeatable, on data that it converted before.
 // Add its data here together with the migration.
 func TestMigrationsAreTested(t *testing.T) {
-	if len(migrations) != 2 {
+	if len(migrations) != 3 {
 		t.Error("write a test that runs every migration twice, and after an interruption")
 	}
 
 	ctx := context.Background()
-	// The mail is of the present kind, TestMigrateTrash has the old ones.
+	// The mail is of the present kind, TestMigrateTrash and TestMigrateSpam have the old ones.
 	database := mongoStorage(t, []storedMail{{ID: bson.NewObjectID(), Email: mongoTestUser, Mail: deliveredMail(), Folder: common.Inbox}}, func(bson.Raw) {}).db
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, mongoTestUser), []byte("mail"), 0600); err != nil {
@@ -532,7 +532,7 @@ func TestMigrationsAreTested(t *testing.T) {
 	steps := []struct {
 		found marker // {}: as the run before left it
 		from  int
-	}{{marker{1, 2}, 1}, {marker{2, 3}, 2}, {marker{2, 0}, 2}, {marker{1, 0}, 1}, {marker{}, build.DataFormat}}
+	}{{marker{1, 2}, 1}, {marker{2, 3}, 2}, {marker{2, 0}, 2}, {marker{3, 4}, 3}, {marker{3, 0}, 3}, {marker{1, 0}, 1}, {marker{}, build.DataFormat}}
 	for _, step := range steps {
 		for _, p := range d.places() {
 			if step.found == (marker{}) {

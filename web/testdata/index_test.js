@@ -336,7 +336,8 @@ test('a new mail', async () => {
     handlers.mail(mail('a2'));
     assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2'], 'the list had it already');
     assert.ok(page.checked('a2'), 'it is still selected');
-    handlers.mail({id: 'c1', folder: 'Spam'});
+    handlers.mail({id: 'c1', folder: 'Sent'});
+    handlers.mail({id: 'c2', folder: 'Inbox', spam: true});
     assert.deepStrictEqual(page.rows(), ['b1', 'a1', 'a2']);
 });
 
@@ -498,6 +499,47 @@ test('the number of restored mails', async () => {
     await page.succeed(first);
     await page.succeed(second);
     assert.deepStrictEqual(page.toasts, [{severity: 1, message: '2 mails restored'}]);
+});
+
+test('spam', async () => {
+    const page = await open('Inbox', 0, 3, ['a1', 'a2', 'a3']);
+    assert.strictEqual(page.hasClass('#main', 'spam'), false);
+    page.js.addToSelectionList('a1');
+    page.js.addToSelectionList('a2');
+    page.js.markSelection(true);
+    const [first, second] = page.take('updateMail', ['a1', 'a2'], {spam: true});
+    await page.succeed(first);
+    await page.succeed(second);
+    assert.deepStrictEqual(page.toasts, [{severity: 1, message: '2 mails marked as spam'}]);
+    assert.deepStrictEqual(page.rows(), ['a3']);
+    await page.answer('Inbox', 0, 1, ['a3']);
+    page.js.markSpam('a3', true);
+    await page.fail(page.take('updateMail', ['a3'], {spam: true})[0]);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 3, message: 'Unable to mark mail as spam: failed'});
+    assert.deepStrictEqual(page.rows(), ['a3']);
+
+    const spam = await open('Spam', 0, 1, ['a1']);
+    assert.strictEqual(spam.hasClass('#main', 'spam'), true);
+    spam.js.addToSelectionList('a1');
+    spam.js.markSelection(false);
+    await spam.succeed(spam.take('updateMail', ['a1'], {spam: false})[0]);
+    assert.deepStrictEqual(spam.toasts, [{severity: 1, message: '1 mail marked as not spam'}]);
+    assert.deepStrictEqual(spam.rows(), []);
+});
+
+test('sent mails among the results are no spam', async () => {
+    const page = await searched('#Spam0?all=x', 2, ['a1', 'a2']);
+    assert.strictEqual(page.hasClass('#main', 'spam'), false);
+    page.js.$('#maila2').addClass('sentMail');
+    page.js.addToSelectionList('a2');
+    page.js.markSelection(true);
+    assert.strictEqual(page.requests.length, 0);
+    assert.strictEqual(page.toasts.length, 1);
+    page.js.addToSelectionList('a1');
+    page.js.markSelection(true);
+    await page.succeed(page.take('updateMail', ['a1'], {spam: true})[0]);
+    assert.deepStrictEqual(page.rows(), ['a1', 'a2'], 'it is still a result');
+    await found(page, 'Spam', 0, 'x', true, 2, ['a1', 'a2']);
 });
 
 test('some mails fail', async () => {

@@ -158,7 +158,7 @@ func confirmMigration(ctx context.Context, fio wizard.FormIO, o wizard.Options, 
 	if !o.Migrate || o.Mongo.Mode != wizard.MongoExternal {
 		return nil
 	}
-	text := fmt.Sprintf("If the database on %s is of an older gostfix, it is converted to the new format: old marks of folder and trash change, the texts of mails don't. "+
+	text := fmt.Sprintf("If the database on %s is of an older gostfix, it is converted to the new format: the marks of folder, trash and spam change, the texts of mails don't. "+
 		"gostfix can't undo that, and the database is not in the backup of the wizard: going back needs your own backup of it. "+
 		"Stop every other gostfix that uses this database, and make the backup now. A new, empty database needs none.", o.Mongo.Host)
 	if found != nil && found.Attempt != nil && found.Attempt.NeedsDatabase() && o.SameDatabase(found.Attempt.BackupState()) {

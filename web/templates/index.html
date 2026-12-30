@@ -34,6 +34,8 @@
                 <div id="multiActionsControls">
                     <button type="button" class="iconBtn" title="Mark as read or unread" aria-label="Mark as read or unread" onclick="toggleSelectionRead();"><span id="multiActionsRead" class="icon icon-unread"></span></button>
                     <button type="button" class="iconBtn restore" title="Restore" aria-label="Restore" onclick="restoreSelection();"><span class="icon icon-restore"></span></button>
+                    <button type="button" class="iconBtn markSpam" title="Spam" aria-label="Spam" onclick="markSelection(true);"><span class="icon icon-spam"></span></button>
+                    <button type="button" class="iconBtn unmarkSpam" title="Not spam" aria-label="Not spam" onclick="markSelection(false);"><span class="icon icon-not-spam"></span></button>
                     <button type="button" class="iconBtn" title="Remove" aria-label="Remove" onclick="removeSelection();"><span class="icon icon-remove"></span></button>
                 </div>
                 <button id="emptyTrashButton" type="button" class="iconBtn" title="Empty trash" aria-label="Empty trash" disabled onclick="openEmptyTrash();"><span class="icon icon-empty-trash"></span></button>
