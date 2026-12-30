@@ -92,29 +92,33 @@ function spamButton(mail, callback) {
     return iconButton(mail.spam ? 'Not spam' : 'Spam', icon(mail.spam ? 'not-spam' : 'spam'), function() { markSpam(mail.id, !mail.spam, callback); });
 }
 
+// rowLabels returns what the open folder doesn't tell about a mail. In the trash these
+// are spam and sent ones, in a search in all mails it is the folder of each mail.
+function rowLabels(mail, showFolder) {
+    if (mail.trash) {
+        return [mail.spam ? 'Spam' : '', mail.folder == 'Sent' ? 'Sent' : ''].filter(Boolean);
+    }
+    return showFolder ? [mail.spam ? 'Spam' : mail.folder] : [];
+}
+
 function mailRow(mail, showFolder) {
     const row = $('<div class="mail"></div>').attr('id', 'mail' + mail.id).addClass(mail.read ? 'read' : 'unread')
-        .toggleClass('sentMail', mail.folder == 'Sent')
+        .toggleClass('sentMail', mail.folder == 'Sent').toggleClass('spamMail', mail.spam)
         .on('click', function() { mailOpen(mail.id); });
-    const subject = $('<button type="button" class="subject cut"></button>');
-    // In the trash nothing else tells that a mail is spam.
-    const label = mail.spam && (showFolder || mail.trash) ? 'Spam' : showFolder ? mail.folder : '';
-    if (label != '') {
-        subject.append($('<span class="mailFolder"></span>').text(label), $('<span></span>').text(mail.subject || '(no subject)'));
-    } else {
-        subject.text(mail.subject || '(no subject)');
-    }
+    const sender = $('<span class="cut"></span>').attr('title', mail.from);
+    rowLabels(mail, showFolder).forEach(function(label) { sender.append($('<span class="mailFolder"></span>').text(label)); });
+    sender.append($('<span></span>').text(mail.sender));
     // Clicks on what is inside must not open the mail.
     row.append(
         $('<label class="check"></label>').on('click', stopClick).append(
             $('<input type="checkbox" aria-label="Select">').attr('id', 'mailCheckbox' + mail.id)
                 .on('click', function() { toggleMailSelection(mail.id); })),
-        $('<span class="cut"></span>').attr('title', mail.from).text(mail.sender),
-        subject,
+        sender,
+        $('<button type="button" class="subject cut"></button>').text(mail.subject || '(no subject)'),
         $('<span class="end"></span>').append(
             $('<span class="actions"></span>').on('click', stopClick).append(
                 readButton(mail, 'readListIcon'),
-                iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeDetails); }).addClass('restore'),
+                iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeMail); }).addClass('restore'),
                 spamButton(mail),
                 iconButton('Remove', icon('remove'), function() { removeMail(mail.id, function() {}); })),
             $('<span class="date soft"></span>').attr('id', 'mailDate' + mail.id).text(dateText(mail.date))));
@@ -136,11 +140,11 @@ function drawDetails(answer) {
     }
     head.append(readButton(mail, 'readIcon'));
     if (mail.trash) {
-        head.append(iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeDetails); }));
+        head.append(iconButton('Restore', icon('restore'), function() { restoreMail(mail.id, closeMail); }));
     }
     head.append(
-        spamButton(mail, closeDetails),
-        iconButton('Remove', icon('remove'), function() { removeMail(mail.id, closeDetails); }),
+        spamButton(mail, closeMail),
+        iconButton('Remove', icon('remove'), function() { removeMail(mail.id, closeMail); }),
         iconButton('Close', icon('close'), function() { closeDetails(); }));
 
     const view = $('<div class="view"></div>').append(head, $('<div></div>').append(

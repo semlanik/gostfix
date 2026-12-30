@@ -192,6 +192,34 @@ func TestMigrateTrashInMongoDB(t *testing.T) {
 	}
 	check()
 
+	// The next migration only marks the mails in the folder for spam.
+	if err := migrateSpam(ctx, Data{DB: s.db}); err != nil {
+		t.Fatal(err)
+	}
+	for user, mails := range users {
+		totals := map[string]uint32{}
+		for _, m := range mails {
+			if m.wantTrash {
+				totals[common.Trash]++
+			} else {
+				totals[m.wantFolder]++
+			}
+			spam := m.wantFolder == common.Spam
+			if spam {
+				m.wantFolder = common.Inbox
+			}
+			got, err := s.GetMail(user, m.id.Hex())
+			if err != nil || got.Spam != spam || got.Folder != m.wantFolder || got.Trash != m.wantTrash {
+				t.Errorf("%s: %+v, %v", m, got, err)
+			}
+		}
+		for _, folder := range s.GetFolders(user) {
+			if stat, err := s.GetEmailStats(user, user, folder.Name); err != nil || stat.Total != totals[folder.Name] {
+				t.Errorf("%s: %s: %v, %v, want %d", user, folder.Name, stat, err, totals[folder.Name])
+			}
+		}
+	}
+
 	// Every mail in the trash can be restored, and is in a folder then.
 	for user, mails := range users {
 		for _, m := range mails {

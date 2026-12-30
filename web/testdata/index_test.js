@@ -180,7 +180,7 @@ function load(hash) {
         window: {location: location, URL: {createObjectURL: blob => blob, revokeObjectURL: () => {}}},
         history: {replaceState: (state, title, url) => { replaced.push(url); location.hash = url; }},
         console: {log: () => {}},
-        Severity: {Normal: 1, Critical: 3},
+        Severity: {Normal: 1, Warning: 2, Critical: 3},
         showToast: (severity, message) => { toasts.push({severity: severity, message: message}); },
         Blob: Blob,
         TextEncoder: TextEncoder,
@@ -520,6 +520,7 @@ test('spam', async () => {
 
     const spam = await open('Spam', 0, 1, ['a1']);
     assert.strictEqual(spam.hasClass('#main', 'spam'), true);
+    spam.js.$('#maila1').addClass('spamMail');
     spam.js.addToSelectionList('a1');
     spam.js.markSelection(false);
     await spam.succeed(spam.take('updateMail', ['a1'], {spam: false})[0]);
@@ -527,19 +528,90 @@ test('spam', async () => {
     assert.deepStrictEqual(spam.rows(), []);
 });
 
-test('sent mails among the results are no spam', async () => {
-    const page = await searched('#Spam0?all=x', 2, ['a1', 'a2']);
+test('spam among the results of all mails', async () => {
+    const page = await searched('#Spam0?all=x', 3, ['a1', 'a2', 'a3']);
     assert.strictEqual(page.hasClass('#main', 'spam'), false);
+    assert.strictEqual(page.hasClass('#main', 'allMails'), true);
     page.js.$('#maila2').addClass('sentMail');
+    page.js.$('#maila3').addClass('spamMail');
     page.js.addToSelectionList('a2');
     page.js.markSelection(true);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 2, message: "Sent mails can't be marked as spam"});
+    page.js.markSelection(false);
+    assert.deepStrictEqual(page.toasts.at(-1), {severity: 2, message: 'This is not marked as spam'});
     assert.strictEqual(page.requests.length, 0);
-    assert.strictEqual(page.toasts.length, 1);
     page.js.addToSelectionList('a1');
+    page.js.addToSelectionList('a3');
     page.js.markSelection(true);
     await page.succeed(page.take('updateMail', ['a1'], {spam: true})[0]);
-    assert.deepStrictEqual(page.rows(), ['a1', 'a2'], 'it is still a result');
-    await found(page, 'Spam', 0, 'x', true, 2, ['a1', 'a2']);
+    assert.deepStrictEqual(page.rows(), ['a1', 'a2', 'a3'], 'it is still a result');
+    assert.ok(!page.checked('a1') && page.checked('a3'));
+    await found(page, 'Spam', 0, 'x', true, 3, ['a1', 'a2', 'a3']);
+    page.js.$('#maila3').addClass('spamMail');
+    page.js.markSelection(false);
+    page.take('updateMail', ['a3'], {spam: false});
+});
+
+test('the buttons follow the folder', async () => {
+    for (const folder of ['Inbox', 'Spam', 'Sent', 'Trash']) {
+        const page = await open(folder, 0, 1, ['a1']);
+        const classes = ['spam', 'sent', 'trash', 'allMails'].filter(name => page.hasClass('#main', name));
+        assert.deepStrictEqual(classes, folder == 'Inbox' ? [] : [folder.toLowerCase()]);
+    }
+});
+
+test('a new mail in the spam folder', async () => {
+    const page = await open('Spam', 0, 1, ['a1']);
+    page.js.showNewMail(mail('b1'));
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    page.js.showNewMail({id: 'b2', folder: 'Inbox', spam: true});
+    assert.deepStrictEqual(page.rows(), ['b2', 'a1']);
+});
+
+test('late answers leave what the user opened meanwhile', async () => {
+    for (const [name, change] of [['markSpam', {spam: true}], ['removeMail', {trash: true}], ['restoreMail', {trash: false}]]) {
+        for (const [opened, left] of [['a2', 'Inbox0/a2'], ['mailNew', 'Inbox0/mailNew'], ['a1', 'Inbox0']]) {
+            const page = await open('Inbox', 0, 2, ['a1', 'a2']);
+            page.location.hash = '#Inbox0/' + opened;
+            page.js.onHashChanged();
+            page.requests.splice(0);
+            if (name == 'markSpam') {
+                page.js.markSpam('a1', true, page.js.closeMail);
+            } else {
+                page.js[name]('a1', page.js.closeMail);
+            }
+            await page.succeed(page.take('updateMail', ['a1'], change)[0]);
+            assert.strictEqual(page.location.hash.replace('#', ''), left, name + ' ' + opened);
+        }
+    }
+});
+
+test('the other folder is open before the mark is set', async () => {
+    const page = await open('Inbox', 0, 2, ['a1', 'a2']);
+    page.js.markSpam('a1', true);
+    page.js.markSpam('a2', true);
+    const [first] = page.take('updateMail', ['a1', 'a2'], {spam: true});
+    page.location.hash = '#Spam0';
+    page.js.onHashChanged();
+    await page.answer('Spam', 0, 1, ['a1']);
+    page.js.addToSelectionList('a1');
+    await page.succeed(first);
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    assert.ok(page.checked('a1'));
+});
+
+test('the search in all mails ends before the mark is set', async () => {
+    const page = await searched('#Spam0?all=x', 2, ['a1', 'a2']);
+    page.js.markSpam('a1', true);
+    page.js.markSpam('a2', true);
+    const [first] = page.take('updateMail', ['a1', 'a2'], {spam: true});
+    page.location.hash = '#Spam0';
+    page.js.onHashChanged();
+    await page.answer('Spam', 0, 1, ['a1']);
+    page.js.addToSelectionList('a1');
+    await page.succeed(first);
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    assert.ok(page.checked('a1'));
 });
 
 test('some mails fail', async () => {

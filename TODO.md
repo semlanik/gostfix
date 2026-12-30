@@ -178,7 +178,7 @@
   and take the mark away in the folder.
   - Spam is a mark like the one for the trash (data format 4): without it a mail is in its old folder again. The update adds the mark to
     all mails, and nothing marks new ones automatically yet.
-  - A mail with both marks is only in the trash, where the list shows that it is spam.
+  - A mail with both marks is only in the trash, where the list shows that it is spam. Sent mails in the trash have a label, too.
   - Sent mails can't be marked in the web interface. A search in all mails also finds spam.
 
 ## Server

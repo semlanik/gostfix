@@ -441,6 +441,14 @@ function closeDetails() {
     window.location.hash = window.location.hash.slice(1).split('/')[0];
 }
 
+// closeMail is for late answers: another mail or a draft may be open meanwhile.
+function closeMail(mailId) {
+    const address = parseAddress(window.location.hash);
+    if (address !== null && address.mail == mailId) {
+        closeDetails();
+    }
+}
+
 function closeMailNew() {
     closeDetails();
 }
@@ -496,7 +504,7 @@ function restoreMail(mailId, callback) {
             removeFromSelectionList(mailId);
         }
         if (callback) {
-            callback();
+            callback(mailId);
         }
         moveFinished('restored');
     }, function(error) {
@@ -508,13 +516,16 @@ function restoreMail(mailId, callback) {
 function markSpam(mailId, spam, callback) {
     pendingMoves++;
     const kind = spam ? 'spam' : 'notSpam';
+    const from = currentFolder, all = showsAllMails(); // the user may open another list before the answer
     api.mail.updateMail({id: mailId, spam: spam}).then(function() {
-        if (!showsAllMails()) {
-            $('#mail'+mailId).remove();
+        if (currentFolder == from && showsAllMails() == all) {
             removeFromSelectionList(mailId);
+            if (!all) {
+                $('#mail'+mailId).remove();
+            }
         }
         if (callback) {
-            callback();
+            callback(mailId);
         }
         moveFinished(kind);
     }, function(error) {
@@ -894,11 +905,13 @@ function restoreSelection() {
     }
 }
 
-// Results of a search in all mails may have sent ones, they are no spam.
+// Results of a search in all mails may have sent ones, which are no spam, and those
+// that have the mark already.
 function markSelection(spam) {
-    const ids = selectionList.filter(function(id) { return !spam || !$('#mail'+id).hasClass('sentMail'); });
-    if (ids.length == 0) {
-        showToast(Severity.Warning, "Sent mails can't be marked as spam");
+    const others = selectionList.filter(function(id) { return $('#mail'+id).hasClass('spamMail') != spam; });
+    const ids = others.filter(function(id) { return !spam || !$('#mail'+id).hasClass('sentMail'); });
+    if (ids.length == 0 && selectionList.length > 0) {
+        showToast(Severity.Warning, others.length > 0 ? "Sent mails can't be marked as spam" : spam ? 'This is marked as spam already' : 'This is not marked as spam');
     }
     ids.forEach(function(id) { markSpam(id, spam); });
 }
@@ -974,6 +987,11 @@ function inTrash() {
 // showFolderActions shows the buttons that fit to the mails of the list.
 function showFolderActions() {
     const folder = showsAllMails() ? '' : currentFolder;
+    if (showsAllMails()) {
+        $('#main').addClass('allMails');
+    } else {
+        $('#main').removeClass('allMails');
+    }
     ['Trash', 'Spam', 'Sent'].forEach(function(name) {
         if (folder == name) {
             $('#main').addClass(name.toLowerCase());

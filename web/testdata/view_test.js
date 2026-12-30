@@ -69,7 +69,7 @@ function load(now) {
     };
     const context = {$: $, sendingButton: button => { button.sending = true; return button; }}; // of index.js
     for (const name of ['mailOpen', 'replyToMail', 'toggleMailSelection', 'toggleRead', 'restoreMail', 'markSpam', 'removeMail', 'downloadAttachment',
-        'closeDetails', 'openFolder', 'toggleDropDown', 'settings', 'logout']) {
+        'closeDetails', 'closeMail', 'openFolder', 'toggleDropDown', 'settings', 'logout']) {
         context[name] = (...values) => calls.push([name, ...values]);
     }
     if (now) {
@@ -155,8 +155,12 @@ test('rows', () => {
     assert.ok(byID(read, 'readListIconm2').classes.has('icon-read'));
     assert.strictEqual(byID(unread, 'mailCheckboxm1').attrs.get('type'), 'checkbox');
     assert.strictEqual(byID(unread, 'mailDatem1').content, view.dateText(1700000000n));
-    assert.strictEqual(byTitle(unread, 'Bob <bob@example.com>').content, 'Bob');
+    assert.deepStrictEqual(texts(byTitle(unread, 'Bob <bob@example.com>')), ['Bob']);
     assert.ok(texts(read).includes('(no subject)'));
+    // markSelection needs these.
+    const marks = fields => ['sentMail', 'spamMail'].filter(name => view.mailRow(mail(fields)).classes.has(name));
+    assert.deepStrictEqual([marks({}), marks({folder: 'Sent'}), marks({spam: true}), marks({folder: 'Sent', spam: true})],
+        [[], ['sentMail'], ['spamMail'], ['sentMail', 'spamMail']]);
     assert.strictEqual(byClass(unread, 'files').length, 0);
     const files = view.mailRow(mail({attachments: [{id: 'a', fileName: 'a.txt'}, {id: 'b', fileName: 'b.txt'}]}));
     assert.strictEqual(byClass(files, 'files').length, 1);
@@ -197,10 +201,10 @@ test('results of all mails show their folder', () => {
     const {view} = load();
     const list = view.drawMailList([mail({folder: 'Sent'})], {text: 'x', all: true}, false);
     assert.deepStrictEqual(byClass(list, 'mailFolder').map(item => item.content), ['Sent']);
-    const folder = byClass(list, 'mailFolder')[0], subject = byClass(list, 'subject')[0];
+    const folder = byClass(list, 'mailFolder')[0], sender = byTitle(list, 'Bob <bob@example.com>');
     assert.strictEqual(folder.tag, 'span');
-    assert.ok(all(subject).includes(folder));
-    assert.deepStrictEqual(texts(subject).filter(text => text == 'Sent' || text == 'Hello'), ['Sent', 'Hello']);
+    assert.ok(all(sender).includes(folder));
+    assert.deepStrictEqual(texts(sender), ['Sent', 'Bob']);
     for (const search of [{text: 'x', all: false}, null]) {
         assert.strictEqual(byClass(view.drawMailList([mail({folder: 'Sent'})], search, false), 'mailFolder').length, 0);
     }
@@ -252,8 +256,8 @@ test('clicks in the list', () => {
     assert.deepStrictEqual(calls.map(call => call.slice(0, 2)), [
         ['mailOpen', 'm1'], ['toggleMailSelection', 'm1'], ['toggleRead', 'm1'], ['restoreMail', 'm1'], ['removeMail', 'm1'], ['downloadAttachment', 'a1'],
     ]);
-    assert.strictEqual(calls[3][2], view.closeDetails);
-    assert.notStrictEqual(calls[4][2], view.closeDetails);
+    assert.strictEqual(calls[3][2], view.closeMail);
+    assert.notStrictEqual(calls[4][2], view.closeMail);
     assert.strictEqual(calls[5][2], 'a.txt');
     // They are in the row, a click on them would open the mail too.
     for (const name of ['check', 'actions', 'files']) {
@@ -270,7 +274,7 @@ test('clicks in a mail', () => {
     }
     click(byClass(details, 'chip')[0]);
     assert.deepStrictEqual(calls, [
-        ['toggleRead', 'm1'], ['restoreMail', 'm1', view.closeDetails], ['removeMail', 'm1', view.closeDetails], ['closeDetails'],
+        ['toggleRead', 'm1'], ['restoreMail', 'm1', view.closeMail], ['removeMail', 'm1', view.closeMail], ['closeDetails'],
         ['downloadAttachment', 'a1', 'a.txt'],
     ]);
     assert.strictEqual(byTitle(view.drawDetails(answer()), 'Restore'), undefined);
@@ -283,7 +287,7 @@ test('the spam button', () => {
     click(byTitle(view.drawDetails(answer()), 'Spam'));
     click(byTitle(view.drawDetails(answer({mail: mail({spam: true})})), 'Not spam'));
     assert.deepStrictEqual(calls, [['markSpam', 'm1', true, undefined], ['markSpam', 'm1', false, undefined],
-        ['markSpam', 'm1', true, view.closeDetails], ['markSpam', 'm1', false, view.closeDetails]]);
+        ['markSpam', 'm1', true, view.closeMail], ['markSpam', 'm1', false, view.closeMail]]);
     for (const other of [mail({folder: 'Sent'}), mail({trash: true}), mail({trash: true, spam: true})]) {
         for (const element of [view.mailRow(other), view.drawDetails(answer({mail: other}))]) {
             assert.strictEqual(byTitle(element, 'Spam'), undefined);
@@ -293,14 +297,19 @@ test('the spam button', () => {
     assert.ok(byTitle(view.mailRow(mail({folder: 'Sent', spam: true})), 'Not spam'), 'it can always go back');
 });
 
-test('the marker of spam', () => {
+test('the labels of a mail', () => {
     const {view} = load();
     const label = (fields, showFolder) => byClass(view.mailRow(mail(fields), showFolder), 'mailFolder').map(item => item.content);
     assert.deepStrictEqual(label({trash: true, spam: true}), ['Spam']);
+    assert.deepStrictEqual(label({trash: true, folder: 'Sent'}), ['Sent']);
+    assert.deepStrictEqual(label({trash: true, folder: 'Sent', spam: true}), ['Spam', 'Sent']);
     assert.deepStrictEqual(label({trash: true}), []);
+    assert.deepStrictEqual(label({folder: 'Sent'}), [], 'the folder tells it');
     assert.deepStrictEqual(label({spam: true}), [], 'the folder tells it');
     assert.deepStrictEqual(label({spam: true}, true), ['Spam']);
     assert.deepStrictEqual(label({}, true), ['Inbox']);
+    const row = view.mailRow(mail({trash: true, spam: true}));
+    assert.ok(texts(row).indexOf('Spam') < texts(row).indexOf('Bob'), 'before the sender');
 });
 
 test('replying', () => {

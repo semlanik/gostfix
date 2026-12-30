@@ -81,6 +81,8 @@ func TestSearchWithMongoDB(t *testing.T) {
 	add("spam", false, fields{subject: "cheap invoice"})
 	mails[len(mails)-1].Spam = true
 	add("trash", true, fields{subject: "old invoice"})
+	add("spam in the trash", true, fields{subject: "worst invoice"})
+	mails[len(mails)-1].Spam = true
 	add("other", false, fields{email: other, subject: "invoice"})
 	add("html", false, fields{subject: "page", rich: "<p>invoice</p>"})
 	add("abc", false, fields{subject: "abc"})
@@ -113,7 +115,7 @@ func TestSearchWithMongoDB(t *testing.T) {
 		{common.Inbox, false, []string{"(one"}, []string{"invoice"}},
 		{common.Inbox, false, []string{"don't", "&", "<b>"}, []string{"special"}},
 		{common.Sent, false, []string{"&", "don't"}, []string{"sent"}},
-		{common.Trash, false, []string{"invoice"}, []string{"trash"}},
+		{common.Trash, false, []string{"invoice"}, []string{"trash", "spam in the trash"}},
 		{common.Spam, false, []string{"invoice"}, []string{"spam"}},
 		{common.Inbox, true, []string{"invoice"}, []string{"invoice", "sent", "spam"}},
 		{common.Trash, true, []string{"invoice"}, []string{"invoice", "sent", "spam"}},
