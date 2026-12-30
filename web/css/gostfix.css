@@ -63,6 +63,7 @@
     --sidebar-width: 200px;
 
     /* icons: one set, 24x24, only their shape counts: the color is the one of the text */
+    --icon-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5L21 21'/%3E%3C/svg%3E");
     --icon-settings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='6.5'/%3E%3Ccircle cx='12' cy='12' r='2.5'/%3E%3Cpath stroke-width='3' d='M19.0 12.0L21.5 12.0M16.9 16.9L18.7 18.7M12.0 19.0L12.0 21.5M7.1 16.9L5.3 18.7M5.0 12.0L2.5 12.0M7.1 7.1L5.3 5.3M12.0 5.0L12.0 2.5M16.9 7.1L18.7 5.3'/%3E%3C/svg%3E");
     --icon-logout: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9'/%3E%3C/svg%3E");
     --icon-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
@@ -244,6 +245,7 @@ a {
     mask: var(--icon) center / contain no-repeat;
 }
 
+.icon-search { --icon: var(--icon-search); }
 .icon-settings { --icon: var(--icon-settings); }
 .icon-logout { --icon: var(--icon-logout); }
 .icon-down { --icon: var(--icon-down); }
@@ -457,7 +459,8 @@ dialog::backdrop {
     display: grid;
     grid-template:
         "account account" auto
-        "new     toolbar" auto
+        "new     search" auto
+        "side    toolbar" auto
         "side    content" minmax(0, 1fr)
         "foot    foot" auto / var(--sidebar-width) minmax(0, 1fr);
     gap: calc(var(--space) * 2);
@@ -557,6 +560,46 @@ dialog::backdrop {
 #mailNewButton {
     grid-area: new;
     height: calc(var(--control-height) + var(--space));
+}
+
+#search {
+    grid-area: search;
+    height: calc(var(--control-height) + var(--space));
+    padding: 0 var(--space) 0 calc(var(--space) * 2);
+}
+
+#search:has(input:focus) {
+    border-color: var(--color-action);
+    outline: 2px solid var(--color-action);
+    outline-offset: -1px; /* over the border, like all fields */
+}
+
+#search input, #search select {
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: inherit;
+    font: inherit;
+}
+
+#search input {
+    padding: 0;
+    outline: none; /* the whole row shows the focus */
+}
+
+#search select {
+    flex: none;
+    height: calc(var(--control-height) - var(--space));
+    padding: 0 4px;
+    background: var(--color-surface); /* the list of the choices has it, too */
+    color: var(--color-action);
+    cursor: pointer;
+}
+
+#search:not(.active):has(input:placeholder-shown) #searchClear {
+    visibility: hidden;
 }
 
 #multiActions {
@@ -736,6 +779,26 @@ dialog::backdrop {
 .mail .files {
     grid-column: 3 / 5;
     padding-bottom: 12px;
+}
+
+/* Where a result of the search is */
+.mailFolder {
+    display: inline-block; /* else .cut hides its lower border */
+    margin-right: var(--space);
+    padding: 0 6px;
+    line-height: 18px;
+    border: 1px solid var(--color-line);
+    border-radius: 4px;
+    color: var(--color-text-soft);
+    font-size: var(--text-small);
+    font-weight: normal;
+}
+
+.note {
+    padding: var(--space) calc(var(--space) * 2);
+    border-bottom: 1px solid var(--color-line);
+    color: var(--color-text-soft);
+    font-size: var(--text-small);
 }
 
 .empty {
@@ -947,6 +1010,7 @@ dialog::backdrop {
             "account" auto
             "new" auto
             "side" auto
+            "search" auto
             "toolbar" auto
             "content" minmax(300px, 1fr)
             "foot" auto / minmax(0, 1fr);

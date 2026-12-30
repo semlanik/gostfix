@@ -31,6 +31,8 @@ var mailboxAddress = '';
 var canSend = true; // false if the mailbox only receives
 var maxMailSize = 0; // bytes
 var pageMax = 10;
+var search = null; // the one in the address: {text, all}, or null
+var currentSearch = null; // the one of the list that is shown, like currentFolder
 var listRequest = null; // the newest request of the mail list, answers of older ones are ignored
 var pendingMoves = 0; // requests that remove or restore a mail
 var moves = newMoves(); // what the requests of pendingMoves did
@@ -41,6 +43,7 @@ var trashRequest = null; // the question for emptying the trash that is being lo
 var mailRequest = null; // the mail that is being opened, answers for others are ignored
 const emailRegex = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
 const emailEndRegex = /[;,\s]/;
+const maxPage = 0xffffffff; // of the API
 
 var recipientFields = {to: newRecipientField('to'), cc: newRecipientField('cc')};
 var recipientIndex = 0;
@@ -57,6 +60,12 @@ $(document).ready(function(){
     }
 
     $('#mailNewButton').on('click', mailNew);
+    $('#search').on('submit', function(e) {
+        e.preventDefault();
+        startSearch();
+    });
+    $('#searchScope').on('change', startSearch);
+    $('#searchClear').on('click', clearSearch);
 
     Object.values(recipientFields).forEach(initRecipientField);
 
@@ -104,13 +113,13 @@ function loadMissed() {
 }
 
 function showNewMail(mail) {
-    if (currentFolder != mail.folder) {
-        return;
-    }
     var row = $('#mail' + mail.id);
     if (row.length > 0) { // the list was loaded after the mail came
-        row.replaceWith(mailRow(mail));
+        row.replaceWith(mailRow(mail, showsAllMails()));
         $('#mailCheckbox' + mail.id).prop('checked', selectionList.includes(mail.id));
+        return;
+    }
+    if (currentFolder != mail.folder || currentSearch !== null) { // only the server knows whether a search finds it
         return;
     }
     $('#mailList .empty').remove();
@@ -207,9 +216,76 @@ function sendingButton(button) {
         .attr('title', "This address can't send mail. You can turn it on in the settings.");
 }
 
+// parseAddress reads "#Inbox0?q=text/mail", with "?all=" for a search in all mails.
+// It returns null if there is no folder.
+function parseAddress(hash) {
+    const parts = /^#([a-zA-Z]+)(\d*)(?:\?(q|all)=([^\/]*))?(?:\/(mailNew$|[A-Fa-f\d]*))?/.exec(hash);
+    if (parts === null) {
+        return null;
+    }
+    let text = '';
+    try {
+        text = decodeURIComponent(parts[4] || '').trim();
+    } catch (error) {
+        // somebody changed the address
+    }
+    const page = parseInt(parts[2] || '0');
+    return {
+        folder: parts[1],
+        page: page > maxPage ? 0 : page,
+        search: text == '' ? null : {text: text, all: parts[3] == 'all'},
+        mail: parts[5] || '',
+    };
+}
+
+function listAddress(folder, page, search) {
+    return folder + page + (search === null ? '' : (search.all ? '?all=' : '?q=') + encodeURIComponent(search.text));
+}
+
+function sameSearch(a, b) {
+    return a === b || a !== null && b !== null && a.text == b.text && a.all == b.all;
+}
+
+// startSearch searches for the text in the field, in the folder of the address.
+function startSearch() {
+    const text = $('#searchText').val().trim();
+    if (text == '' && search === null) { // "All mails" may be chosen before the text
+        return;
+    }
+    const address = parseAddress(window.location.hash);
+    const folder = address === null ? 'Inbox' : address.folder;
+    const hash = '#' + listAddress(folder, 0, text == '' ? null : {text: text, all: $('#searchScope').val() == 'all'});
+    if (window.location.hash == hash) { // no hashchange comes
+        updateMailList(folder, 0);
+        return;
+    }
+    resetSelectionList();
+    window.location.hash = hash;
+}
+
+function clearSearch() {
+    $('#searchText').val('');
+    startSearch();
+    $('#searchText')[0].focus();
+}
+
+// showSearch takes the search of the address. What the user has typed stays until then.
+function showSearch(next) {
+    if (next !== null) {
+        $('#searchText').val(next.text);
+        $('#searchScope').val(next.all ? 'all' : 'q');
+        $('#search').addClass('active');
+    } else if (search !== null) {
+        $('#searchText').val('');
+        $('#searchScope').val('q');
+        $('#search').removeClass('active');
+    }
+    search = next;
+}
+
 function mailNew(e) {
     draft = null;
-    const hash = '#' + currentFolder + currentPage + '/mailNew';
+    const hash = '#' + listAddress(currentFolder, currentPage, currentSearch) + '/mailNew';
     if (window.location.hash == hash) { // a reply is open, and no hashchange comes
         setMailNewVisible(true);
         return;
@@ -256,7 +332,7 @@ function showDraft() {
 }
 
 function mailOpen(id) {
-    window.location.hash = currentFolder + currentPage + '/' + id;
+    window.location.hash = listAddress(currentFolder, currentPage, currentSearch) + '/' + id;
 }
 
 function openFolder(folder) {
@@ -272,40 +348,30 @@ function onHashChanged() {
         return;
     }
 
-    hashRegex = /^#([a-zA-Z]+)(\d*)\/?([A-Fa-f\d]*)/g;
-    hashParts = hashRegex.exec(hashLocation);
-    if (hashParts === null) {
+    const address = parseAddress(hashLocation);
+    if (address === null) {
         setDetailsVisible(false);
         openFolder('Inbox');
         return;
     }
-    page = 0;
-    if (hashParts.length >= 3 && hashParts[2] != '') {
-        page = parseInt(hashParts[2]);
-        if (typeof page != 'number' || page > pageMax || page < 0) {
-            page = 0;
-        }
+    showSearch(address.search);
+
+    // currentFolder and currentPage are the old ones while a list is loading, and
+    // pageMax is the one of the old list.
+    const sameList = listRequest !== null && address.folder == listRequest.folder && sameSearch(search, listRequest.search);
+    const page = sameList && address.page > pageMax ? 0 : address.page;
+    if (!sameList || page != listRequest.page) {
+        updateMailList(address.folder, page);
     }
 
-    // currentFolder and currentPage are the old ones while a list is loading.
-    if (hashParts.length >= 2 && hashParts[1] != '' && (listRequest === null || hashParts[1] != listRequest.folder || page != listRequest.page)) {
-        updateMailList(hashParts[1], page);
-    }
-
-    if (hashParts.length >= 4 && hashParts[3] != "" && hashParts[3] != '/mailNew') {
-        if (currentMail != hashParts[3]) {
-            requestMail(hashParts[3]);
+    if (address.mail != '' && address.mail != 'mailNew') {
+        if (currentMail != address.mail) {
+            requestMail(address.mail);
         }
     } else {
         setDetailsVisible(false);
     }
-
-    hashParts = hashLocation.split('/');
-    if (hashParts.length == 2 && hashParts[1] == 'mailNew') {
-        setMailNewVisible(true);
-    } else {
-        setMailNewVisible(false);
-    }
+    setMailNewVisible(address.mail == 'mailNew');
 }
 
 function requestMail(mailId) {
@@ -360,17 +426,23 @@ function loadFolders(options) {
     api.mail.listFolders({mailbox: mailboxAddress}, options).then(function(answer) {
         $('#folders').empty().append(drawFolders(answer.folders));
         markCurrentFolder();
+        answer.folders.forEach(function(stat) {
+            if (stat.folder == 'Trash') { // a search in the trash doesn't tell its total
+                setTrashTotal(stat.total);
+            }
+        });
     }, function(error) {
         showToast(Severity.Critical, 'Unable to update folder list: ' + api.failure(error).text);
     });
 }
 
+// The list may still be loading, so its address is taken from the one of the page.
 function closeDetails() {
-    window.location.hash = currentFolder + currentPage;
+    window.location.hash = window.location.hash.slice(1).split('/')[0];
 }
 
 function closeMailNew() {
-    window.location.hash = currentFolder + currentPage;
+    closeDetails();
 }
 
 function setReadIcon(icon, read) {
@@ -397,7 +469,7 @@ function toggleRead(mailId) {
 
 function removeMail(mailId, callback) {
     pendingMoves++;
-    const kind = currentFolder == 'Trash' ? 'deleted' : 'trashed'; // the folder may change before the answer
+    const kind = inTrash() ? 'deleted' : 'trashed'; // the folder may change before the answer
     const request = kind == 'deleted' ? api.mail.deleteMail({id: mailId}) : api.mail.updateMail({id: mailId, trash: true});
     request.then(function() {
         removeFromSelectionList(mailId);
@@ -411,9 +483,7 @@ function removeMail(mailId, callback) {
         moveFinished(kind, failure.text);
         if (failure.reason == 'TRASH_CHANGED') { // it was restored elsewhere
             closeTrashMail(mailId);
-            if (listRequest !== null && listRequest.folder == 'Trash') {
-                updateMailList('Trash', listRequest.page, true);
-            }
+            loadTrashAgain();
         }
     });
 }
@@ -421,7 +491,7 @@ function removeMail(mailId, callback) {
 function restoreMail(mailId, callback) {
     pendingMoves++;
     api.mail.updateMail({id: mailId, trash: false}).then(function() {
-        if (currentFolder == 'Trash') {
+        if (inTrash()) {
             $('#mail'+mailId).remove();
             removeFromSelectionList(mailId);
         }
@@ -524,8 +594,8 @@ function openEmptyTrash() {
         }
         trashQuestion = {total: answer.total, scope: answer.scope};
         $('#emptyTrashText').text(answer.total == 1
-            ? 'The mail in the trash of ' + mailboxAddress + ' will be deleted forever.'
-            : 'All ' + mailCount(answer.total) + ' in the trash of ' + mailboxAddress + ' will be deleted forever, on all pages.');
+            ? 'The mail in the trash of ' + mailboxAddress + ' will be deleted forever' + (search === null ? '.' : ', also if the search doesn\'t show it.')
+            : 'All ' + mailCount(answer.total) + ' in the trash of ' + mailboxAddress + ' will be deleted forever, ' + (search === null ? 'on all pages.' : 'also those that the search doesn\'t show.'));
         $('#emptyTrashDialog')[0].showModal();
     }, function(error) {
         if (trashRequest !== request) {
@@ -571,7 +641,12 @@ function trashEmptied() {
     emptyingTrash = false;
     setTrashTotal(trashTotal);
     closeTrashMail(openedTrashMail());
-    if (listRequest !== null && listRequest.folder == 'Trash') {
+    loadTrashAgain();
+}
+
+// loadTrashAgain leaves a search in all mails alone, the trash isn't in its results.
+function loadTrashAgain() {
+    if (listRequest !== null && listRequest.folder == 'Trash' && !(listRequest.search !== null && listRequest.search.all)) {
         updateMailList('Trash', listRequest.page, true);
     }
 }
@@ -579,8 +654,11 @@ function trashEmptied() {
 // openedTrashMail returns the id in the address, so that it finds a mail that is
 // still loading, too.
 function openedTrashMail() {
-    const parts = /^#Trash\d*\/([A-Fa-f\d]+)$/.exec(window.location.hash);
-    return parts === null ? '' : parts[1];
+    const address = parseAddress(window.location.hash);
+    if (address === null || address.folder != 'Trash' || address.search !== null && address.search.all || address.mail == 'mailNew') {
+        return '';
+    }
+    return address.mail;
 }
 
 function closeTrashMail(mailId) {
@@ -660,12 +738,20 @@ function updateMailList(folder, page, keepSelection, options) {
         return;
     }
 
-    if (folder != 'Trash') {
+    if (folder != 'Trash' || search !== null && search.all) {
         trashRequest = null;
     }
-    var request = {folder: folder, page: page};
+    if (listRequest !== null) {
+        listRequest.abort.abort(); // the server stops an old search then
+    }
+    var request = {folder: folder, page: page, search: search, abort: new AbortController()};
     listRequest = request;
-    api.mail.listMails({mailbox: mailboxAddress, folder: folder, page: page}, options).then(function(answer) {
+    const query = {mailbox: mailboxAddress, folder: folder, page: page};
+    if (search !== null) {
+        query.search = search.text;
+        query.allFolders = search.all;
+    }
+    api.mail.listMails(query, {...options, signal: request.abort.signal}).then(function(answer) {
         if (listRequest !== request) {
             return;
         }
@@ -676,12 +762,13 @@ function updateMailList(folder, page, keepSelection, options) {
             page = request.page = pageMax;
         }
 
-        $('#mailList').empty().append(drawMailList(answer.mails));
+        $('#mailList').empty().append(drawMailList(answer.mails, request.search, answer.headersOnly));
         currentFolder = folder;
+        currentSearch = request.search;
         enableRestoreFunctionality();
         markCurrentFolder();
         currentPage = page;
-        if (folder == 'Trash') {
+        if (folder == 'Trash' && request.search === null) {
             setTrashTotal(answer.total);
         }
         var selected = keepSelection ? selectionList : [];
@@ -699,8 +786,10 @@ function updateMailList(folder, page, keepSelection, options) {
             return;
         }
         listRequest = null; // the next change of the address loads again
-        $('#mailList').text('Unable to load message list');
-        if (api.failure(error).code == 'NOT_FOUND') {
+        const failure = api.failure(error);
+        $('#mailList').text(request.search === null ? 'Unable to load message list' : 'Unable to search: ' + failure.text);
+        resetSelectionList();
+        if (failure.code == 'NOT_FOUND') {
             window.location.hash = 'Inbox0';
         }
     });
@@ -708,12 +797,12 @@ function updateMailList(folder, page, keepSelection, options) {
 
 function nextPage() {
     var newPage = currentPage < (pageMax - 1) ? currentPage + 1 : pageMax;
-    window.location.hash = currentFolder + newPage;
+    window.location.hash = listAddress(currentFolder, newPage, currentSearch);
 }
 
 function prevPage() {
     var newPage = currentPage > 0 ? currentPage - 1 : 0;
-    window.location.hash = currentFolder + newPage;
+    window.location.hash = listAddress(currentFolder, newPage, currentSearch);
 }
 
 function sendNewMail(force) {
@@ -839,8 +928,18 @@ function resetSelectionList() {
     $('#multiActionsControls').css('display', 'none');
 }
 
+function showsAllMails() {
+    return currentSearch !== null && currentSearch.all;
+}
+
+// inTrash tells whether the mails of the list are in the trash. A search in all mails
+// may have been started there, but its results aren't.
+function inTrash() {
+    return currentFolder == 'Trash' && !showsAllMails();
+}
+
 function enableRestoreFunctionality() {
-    if (currentFolder == 'Trash') {
+    if (inTrash()) {
         $('#main').addClass('trash');
     } else {
         $('#main').removeClass('trash');

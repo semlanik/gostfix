@@ -591,8 +591,7 @@ func (s *Storage) GetMailList(user, email, folder string, frame *common.Frame) (
 		request = append(request, bson.M{"$limit": frame.Limit})
 	}
 
-	// The list doesn't show the texts, but they are nearly all of the data.
-	request = append(request, bson.M{"$project": bson.D{{Key: "mail.body.plaintext", Value: 0}, {Key: "mail.body.richtext", Value: 0}, {Key: "sealed", Value: 0}}})
+	request = append(request, bson.M{"$project": listProjection})
 
 	cur, err := mailsCollection.Aggregate(context.Background(), request)
 	if err != nil {

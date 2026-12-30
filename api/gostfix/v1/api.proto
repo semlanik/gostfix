@@ -73,9 +73,23 @@ message ListFoldersRequest { string mailbox = 1; }
 message ListFoldersResponse { repeated FolderStat folders = 1; }
 message GetFolderStatRequest { string mailbox = 1; string folder = 2; }
 message GetFolderStatResponse { FolderStat stat = 1; }
-message ListMailsRequest { string mailbox = 1; string folder = 2; uint32 page = 3; } // from 0
+message ListMailsRequest {
+  string mailbox = 1;
+  string folder = 2;
+  uint32 page = 3; // from 0
+  // Only mails that have all of these words in their headers or text, at most 200 characters.
+  // The texts of encrypted mails aren't searched.
+  string search = 4;
+  // Search in all folders but the trash. folder has to be one of the mailbox nevertheless.
+  bool all_folders = 5;
+}
 // A page after the last one has the mails of the last one.
-message ListMailsResponse { repeated MailSummary mails = 1; uint32 total = 2; uint32 page_size = 3; }
+message ListMailsResponse {
+  repeated MailSummary mails = 1;
+  uint32 total = 2;
+  uint32 page_size = 3;
+  bool headers_only = 4; // some of the searched mails are encrypted
+}
 message GetMailRequest { string id = 1; }
 message GetMailResponse {
   MailSummary mail = 1;

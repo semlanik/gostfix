@@ -26,6 +26,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -69,6 +70,7 @@ type WebStorage interface {
 	GetFolders(email string) []*common.Folder
 	GetEmailStats(user, email, folder string) (*common.FolderStat, error)
 	GetMailList(user, email, folder string, frame *common.Frame) ([]*common.MailMetadata, error)
+	SearchMails(ctx context.Context, user, email, folder string, all bool, words []string, page, pageSize int) (*common.FoundMails, error)
 	ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error)
 	SaveMail(email, folder string, m *common.Mail, read bool) error
 	SetRead(user, id string, read bool) error

@@ -9,6 +9,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,6 +61,16 @@ type fakeWebStorage struct {
 	receiveOnly   map[string][]string // by user
 	sendingErr    error
 	frame         *common.Frame
+	search        *fakeSearch // the last one
+	found         *common.FoundMails
+	searchErr     error
+}
+
+type fakeSearch struct {
+	user, email, folder string
+	all                 bool
+	words               []string
+	page, size          int
 }
 
 func newFakeWebStorage() *fakeWebStorage {
@@ -206,6 +217,13 @@ func (f *fakeWebStorage) GetMailList(user, email, folder string, frame *common.F
 		}
 	}
 	return list, nil
+}
+
+func (f *fakeWebStorage) SearchMails(_ context.Context, user, email, folder string, all bool, words []string, page, pageSize int) (*common.FoundMails, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.search = &fakeSearch{user, email, folder, all, words, page, pageSize}
+	return f.found, f.searchErr
 }
 
 func (f *fakeWebStorage) ReadMail(user, id string, key *mailcrypt.AccountKey) (*common.MailMetadata, error) {

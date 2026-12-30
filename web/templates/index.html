@@ -20,6 +20,15 @@
         <div id="main" class="page">
             <div id="statusLine"></div>
             <button id="mailNewButton" type="button" class="btn">New email</button>
+            <form id="search" role="search" class="card row">
+                <span class="icon icon-search"></span>
+                <input id="searchText" type="text" class="fill" maxlength="200" placeholder="Search" aria-label="Search" autocomplete="off" enterkeyhint="search">
+                <button id="searchClear" type="button" class="iconBtn" title="Clear the search" aria-label="Clear the search"><span class="icon icon-close"></span></button>
+                <select id="searchScope" aria-label="Where to search">
+                    <option value="q">This folder</option>
+                    <option value="all">All mails</option>
+                </select>
+            </form>
             <div id="multiActions" class="card row">
                 <label class="check"><input id="selectAllCheckbox" type="checkbox" aria-label="Select all" onclick="toogleMailSelection();"></label>
                 <div id="multiActionsControls">

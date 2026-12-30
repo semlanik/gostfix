@@ -7,6 +7,9 @@ import (
 	"log"
 	"math"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	apiv1 "gostfix/api/gostfix/v1"
 	"gostfix/common"
@@ -119,7 +122,15 @@ func (a *mailAPI) GetFolderStat(ctx context.Context, request *apiv1.GetFolderSta
 	return &apiv1.GetFolderStatResponse{Stat: &apiv1.FolderStat{Folder: request.Folder, Total: stat.Total, Unread: stat.Unread}}, nil
 }
 
+// maxSearch is the number of characters in a search.
+const maxSearch = 200
+
 func (a *mailAPI) ListMails(ctx context.Context, request *apiv1.ListMailsRequest) (*apiv1.ListMailsResponse, error) {
+	// MongoDB refuses a zero in a regular expression, and nobody can type the others.
+	words := strings.FieldsFunc(request.Search, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+	if len(words) > 0 {
+		return a.searchMails(ctx, request, words)
+	}
 	user := callOf(ctx).user
 	stat, err := a.s.folderStat(user, request.Mailbox, request.Folder)
 	if err != nil {
@@ -133,6 +144,35 @@ func (a *mailAPI) ListMails(ctx context.Context, request *apiv1.ListMailsRequest
 	}
 	answer := &apiv1.ListMailsResponse{Total: stat.Total, PageSize: pageSize}
 	for _, m := range mails {
+		answer.Mails = append(answer.Mails, mailSummary(m))
+	}
+	return answer, nil
+}
+
+func (a *mailAPI) searchMails(ctx context.Context, request *apiv1.ListMailsRequest, words []string) (*apiv1.ListMailsResponse, error) {
+	user := callOf(ctx).user
+	if utf8.RuneCountInString(request.Search) > maxSearch {
+		return nil, status.Errorf(codes.InvalidArgument, "Only %d characters can be searched", maxSearch)
+	}
+	if err := a.s.ownMailbox(user, request.Mailbox); err != nil {
+		return nil, err
+	}
+	if !a.s.hasFolder(request.Mailbox, request.Folder) {
+		return nil, status.Error(codes.NotFound, "There is no such folder")
+	}
+	page := int(min(request.Page, math.MaxInt32/pageSize))
+	found, err := a.s.storage.SearchMails(ctx, user, request.Mailbox, request.Folder, request.AllFolders, words, page, pageSize)
+	if ctx.Err() != nil { // the user didn't wait for the result
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	if errors.Is(err, common.ErrSearchTooLong) && request.AllFolders {
+		return nil, status.Error(codes.DeadlineExceeded, "The search took too long, try it in a single folder")
+	}
+	if err != nil {
+		return nil, storageError("search the mails", err)
+	}
+	answer := &apiv1.ListMailsResponse{Total: uint32(found.Total), PageSize: pageSize, HeadersOnly: found.HeadersOnly}
+	for _, m := range found.Mails {
 		answer.Mails = append(answer.Mails, mailSummary(m))
 	}
 	return answer, nil

@@ -56,11 +56,19 @@ function drawFolders(folders) {
     }));
 }
 
-function drawMailList(mails) {
-    if (mails.length == 0) {
-        return $('<div class="empty">Folder is empty</div>');
+// search is null or {text, all}. headersOnly: some of the searched mails are encrypted.
+function drawMailList(mails, search, headersOnly) {
+    const elements = [];
+    if (headersOnly) {
+        elements.push($('<div class="note"></div>').text('Encrypted mails are only searched by sender, recipients and subject')[0]);
     }
-    return $(mails.map(function(mail) { return mailRow(mail)[0]; }));
+    if (mails.length == 0) {
+        elements.push($('<div class="empty"></div>').text(search ? 'No mails found' : 'Folder is empty')[0]);
+    } else {
+        const showFolder = search && search.all;
+        mails.forEach(function(mail) { elements.push(mailRow(mail, showFolder)[0]); });
+    }
+    return $(elements);
 }
 
 function drawFiles(attachments) {
@@ -76,16 +84,22 @@ function readButton(mail, id) {
     return iconButton('Mark as read or unread', picture, function() { toggleRead(mail.id); });
 }
 
-function mailRow(mail) {
+function mailRow(mail, showFolder) {
     const row = $('<div class="mail"></div>').attr('id', 'mail' + mail.id).addClass(mail.read ? 'read' : 'unread')
         .on('click', function() { mailOpen(mail.id); });
+    const subject = $('<button type="button" class="subject cut"></button>');
+    if (showFolder) {
+        subject.append($('<span class="mailFolder"></span>').text(mail.folder), $('<span></span>').text(mail.subject || '(no subject)'));
+    } else {
+        subject.text(mail.subject || '(no subject)');
+    }
     // Clicks on what is inside must not open the mail.
     row.append(
         $('<label class="check"></label>').on('click', stopClick).append(
             $('<input type="checkbox" aria-label="Select">').attr('id', 'mailCheckbox' + mail.id)
                 .on('click', function() { toggleMailSelection(mail.id); })),
         $('<span class="cut"></span>').attr('title', mail.from).text(mail.sender),
-        $('<button type="button" class="subject cut"></button>').text(mail.subject || '(no subject)'),
+        subject,
         $('<span class="end"></span>').append(
             $('<span class="actions"></span>').on('click', stopClick).append(
                 readButton(mail, 'readListIcon'),

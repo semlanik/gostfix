@@ -46,6 +46,8 @@ var (
 	ErrTrashChanged = errors.New("the trash was changed meanwhile")
 	// ErrMailNotInTrash is returned instead of deleting a mail that was restored.
 	ErrMailNotInTrash = errors.New("the mail is not in the trash")
+	// ErrSearchTooLong is returned if a search didn't end in time.
+	ErrSearchTooLong = errors.New("the search took too long")
 	// ErrUserChanged is returned if somebody else changed the user meanwhile.
 	ErrUserChanged = errors.New("the user was changed meanwhile, try again")
 )

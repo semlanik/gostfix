@@ -163,8 +163,11 @@ function load(hash) {
     const context = vm.createContext({
         $: $,
         api: api,
-        drawMailList: mails => ({ids: Array.from(mails, m => m.id)}),
-        mailRow: m => ({ids: [m.id]}),
+        drawMailList: (mails, search, headersOnly) => {
+            page.drawn.push({search: search && {...search}, headersOnly: headersOnly});
+            return {ids: Array.from(mails, m => m.id)};
+        },
+        mailRow: (m, showFolder) => { page.rowFolders.push(showFolder); return {ids: [m.id]}; },
         drawFolders: folders => ({folders: Array.from(folders, stat => stat.folder)}),
         drawDetails: answer => ({details: answer.mail.id}),
         document: {
@@ -181,6 +184,7 @@ function load(hash) {
         showToast: (severity, message) => { toasts.push({severity: severity, message: message}); },
         Blob: Blob,
         TextEncoder: TextEncoder,
+        AbortController: AbortController,
     });
     context.window.history = context.history;
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/index.js'), 'utf8'), context);
@@ -203,6 +207,8 @@ function load(hash) {
         toasts: toasts,
         inserted: inserted,
         subscriptions: subscriptions,
+        drawn: [], // what drawMailList got
+        rowFolders: [], // the second arguments of mailRow
         downloads: downloads,
         download: async function*() { throw failed; },
         ready: () => ready(),
@@ -224,7 +230,9 @@ function load(hash) {
             assert.ok(request, 'no request');
             assert.strictEqual(request.name, 'listMails');
             assert.deepStrictEqual(request.request, {mailbox: 'alice@example.com', folder: folder, page: page});
-            assert.strictEqual(request.options, options);
+            const {signal, ...others} = request.options;
+            assert.strictEqual(signal.aborted, false);
+            assert.deepStrictEqual(others, {...options});
             request.resolve({mails: ids.map(mail), total: total, pageSize: 50});
             await settle();
         },
@@ -275,11 +283,14 @@ test('page starts with jQuery 4', async () => {
     assert.deepStrictEqual(page.events('#mailNewButton'), ['click']);
     assert.deepStrictEqual(page.events('#toEmailField'), ['input', 'keydown']);
     assert.deepStrictEqual(page.events('#ccEmailField'), ['input', 'keydown']);
+    assert.deepStrictEqual(page.events('#search'), ['submit']);
+    assert.deepStrictEqual(page.events('#searchScope'), ['change']);
+    assert.deepStrictEqual(page.events('#searchClear'), ['click']);
     assert.deepStrictEqual(page.subscriptions.map(subscription => subscription.mailbox), ['c@example.com']);
     assert.deepStrictEqual(page.requests.map(request => request.name).sort(), ['listFolders', 'listMails']);
     for (const request of page.requests) {
         assert.strictEqual(request.request.mailbox, 'c@example.com');
-        assert.strictEqual(request.options, undefined, 'the user opened the page');
+        assert.strictEqual((request.options || {}).background, undefined, 'the user opened the page');
     }
 });
 
@@ -1356,4 +1367,294 @@ test('buttons for a new mail', () => {
     assert.strictEqual(page.js.sendingButton(button), button);
     assert.strictEqual(page.state('#replyButton').attr.title, "This address can't send mail. You can turn it on in the settings.");
     assert.strictEqual(page.disabled('#replyButton'), true);
+});
+
+// show opens an address like the browser.
+const show = (page, hash) => { page.location.hash = hash; page.js.onHashChanged(); };
+
+// found answers the oldest request, which has to be for this search.
+const found = async (page, folder, number, text, all, total, ids, headersOnly) => {
+    const request = next(page, 'listMails', {mailbox: 'alice@example.com', folder: folder, page: number, search: text, allFolders: all});
+    await page.succeed(request, {mails: ids.map(mail), total: total, pageSize: 50, headersOnly: headersOnly || false});
+};
+
+test('addresses with a search', () => {
+    const page = load();
+    const addresses = [
+        ['#Inbox', 'Inbox', 0, null, false, ''],
+        ['#Inbox2/a1', 'Inbox', 2, null, false, 'a1'],
+        ['#Inbox2/mailNew', 'Inbox', 2, null, false, 'mailNew'],
+        ['#Trash1?q=a%20b/a1', 'Trash', 1, 'a b', false, 'a1'],
+        ['#Inbox0?all=a%2Fb%3Fc/mailNew', 'Inbox', 0, 'a/b?c', true, 'mailNew'],
+        ['#Inbox0?q=%', 'Inbox', 0, null, false, ''],
+        ['#Inbox0?q=%20', 'Inbox', 0, null, false, ''],
+        ['#Inbox99999999999', 'Inbox', 0, null, false, ''],
+    ];
+    for (const [hash, folder, number, text, all, mail] of addresses) {
+        const address = page.js.parseAddress(hash);
+        assert.strictEqual(address.folder, folder);
+        assert.strictEqual(address.page, number);
+        assert.strictEqual(address.search && address.search.text, text);
+        assert.strictEqual(Boolean(address.search && address.search.all), all);
+        assert.strictEqual(address.mail, mail);
+    }
+    assert.strictEqual(page.js.parseAddress(''), null);
+    assert.strictEqual(page.js.parseAddress('#5'), null);
+
+    for (const text of ['a b', 'a/b?c#d', '100%', 'Привет', "don't"]) {
+        for (const all of [false, true]) {
+            const address = page.js.parseAddress('#' + page.js.listAddress('Sent', 3, {text: text, all: all}));
+            assert.strictEqual(address.folder, 'Sent');
+            assert.strictEqual(address.page, 3);
+            assert.strictEqual(address.search.text, text);
+            assert.strictEqual(address.search.all, all);
+        }
+    }
+    assert.strictEqual(page.js.listAddress('Sent', 3, null), 'Sent3');
+});
+
+test('start and end of a search', async () => {
+    const page = await open('Inbox', 1, 120, ['a1']);
+    page.location.hash = '#Inbox1';
+    page.js.startSearch();
+    assert.strictEqual(page.requests.length, 0);
+    assert.strictEqual(page.location.hash, '#Inbox1');
+    page.val('#searchScope', 'all');
+    page.js.startSearch();
+    assert.strictEqual(page.requests.length, 0);
+    assert.strictEqual(page.location.hash, '#Inbox1');
+
+    page.val('#searchText', ' anna ');
+    page.js.startSearch();
+    assert.strictEqual(page.location.hash, '#Inbox0?all=anna');
+    show(page, '#Inbox0?all=anna');
+    await found(page, 'Inbox', 0, 'anna', true, 1, ['b1'], true);
+    assert.deepStrictEqual(page.rows(), ['b1']);
+    assert.deepStrictEqual(page.drawn.at(-1), {search: {text: 'anna', all: true}, headersOnly: true});
+    assert.strictEqual(page.val('#searchText'), 'anna');
+    assert.strictEqual(page.val('#searchScope'), 'all');
+    assert.strictEqual(page.hasClass('#search', 'active'), true);
+
+    page.js.startSearch();
+    assert.strictEqual(page.location.hash, '#Inbox0?all=anna');
+    await found(page, 'Inbox', 0, 'anna', true, 1, ['b1'], true);
+    page.js.clearSearch();
+    assert.strictEqual(page.location.hash, '#Inbox0');
+    assert.strictEqual(page.state('#searchText').focused, true);
+    show(page, '#Inbox0');
+    await page.answer('Inbox', 0, 120, ['a1']);
+    assert.strictEqual(page.val('#searchText'), '');
+    assert.strictEqual(page.val('#searchScope'), 'q');
+    assert.strictEqual(page.hasClass('#search', 'active'), false);
+    assert.strictEqual(page.drawn.at(-1).search, null);
+});
+
+test('the address of a search stays', async () => {
+    const page = load('#Sent1?q=x');
+    page.js.onHashChanged();
+    await found(page, 'Sent', 1, 'x', false, 120, ['a1']);
+    const address = () => page.location.hash.replace(/^#/, '');
+    page.js.nextPage();
+    assert.strictEqual(address(), 'Sent2?q=x');
+    page.js.prevPage();
+    assert.strictEqual(address(), 'Sent0?q=x');
+    page.js.mailOpen('a1');
+    assert.strictEqual(address(), 'Sent1?q=x/a1');
+    page.js.mailNew();
+    assert.strictEqual(address(), 'Sent1?q=x/mailNew');
+    page.location.hash = '#Sent1?q=x/a1';
+    page.js.closeDetails();
+    assert.strictEqual(address(), 'Sent1?q=x');
+    page.location.hash = '#Sent1?q=x/mailNew';
+    page.js.closeMailNew();
+    assert.strictEqual(address(), 'Sent1?q=x');
+    for (const close of [page.js.closeDetails, page.js.closeMailNew]) { // another list is still loading
+        page.location.hash = '#Inbox2?all=y/a1';
+        close();
+        assert.strictEqual(address(), 'Inbox2?all=y');
+    }
+    page.js.openFolder('Sent');
+    assert.strictEqual(address(), 'Sent');
+});
+
+async function searched(hash, total, ids) {
+    const page = load(hash);
+    page.js.onHashChanged();
+    const address = page.js.parseAddress(hash);
+    await found(page, address.folder, address.page, address.search.text, address.search.all, total, ids);
+    return page;
+}
+
+test('Back to a page that the search does not have', async () => {
+    const page = await searched('#Inbox0?q=x', 1, ['a1']);
+    show(page, '#Inbox3');
+    await page.answer('Inbox', 3, 200, ['b1']);
+    assert.strictEqual(page.pager(), '4/4');
+});
+
+test('only the newest search counts', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    show(page, '#Inbox0?q=x');
+    const old = page.requests.shift();
+    show(page, '#Inbox0?q=y');
+    assert.strictEqual(old.options.signal.aborted, true);
+    await page.succeed(old, {mails: [mail('b1')], total: 1, pageSize: 50});
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    await found(page, 'Inbox', 0, 'y', false, 1, ['c1']);
+    assert.deepStrictEqual(page.rows(), ['c1']);
+});
+
+test('results of all mails are not in the trash', async () => {
+    const page = await searched('#Trash0?all=x', 2, ['a1', 'a2']);
+    assert.strictEqual(page.hasClass('#main', 'trash'), false);
+    page.js.removeMail('a1');
+    await page.succeed(page.take('updateMail', ['a1'], {trash: true})[0]);
+    await found(page, 'Trash', 0, 'x', true, 1, ['a2']);
+});
+
+test('a filter of the trash', async () => {
+    const page = await searched('#Trash0?q=x', 1, ['a1']);
+    assert.strictEqual(page.hasClass('#main', 'trash'), true);
+    page.js.removeMail('a1');
+    await page.succeed(page.take('deleteMail', ['a1'])[0]);
+    await found(page, 'Trash', 0, 'x', false, 0, []);
+});
+
+test('new mails during a search', async () => {
+    const page = await searched('#Inbox0?all=x', 1, ['a1']);
+    page.js.showNewMail(mail('b1'));
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    page.js.showNewMail({id: 'a1', folder: 'Sent'});
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    assert.deepStrictEqual(page.rowFolders, [true]);
+
+    const filter = await searched('#Inbox0?q=x', 1, ['a1']);
+    filter.js.showNewMail(mail('b1'));
+    filter.js.showNewMail(mail('a1'));
+    assert.deepStrictEqual(filter.rows(), ['a1']);
+    assert.deepStrictEqual(filter.rowFolders, [false]);
+});
+
+test('the total of the trash during a search', async () => {
+    const page = await searched('#Trash0?q=x', 1, ['a1']);
+    assert.strictEqual(page.js.trashTotal, 0);
+    page.js.loadFolders();
+    await page.succeed(page.requests.shift(), {folders: [{folder: 'Trash', total: 5, unread: 0}]});
+    assert.strictEqual(page.js.trashTotal, 5);
+    page.js.updateMailList('Trash', 0);
+    await found(page, 'Trash', 0, 'x', false, 0, []);
+    assert.strictEqual(page.js.trashTotal, 5);
+    assert.strictEqual(page.disabled('#emptyTrashButton'), false);
+    page.js.openEmptyTrash();
+    await page.succeed(page.requests.shift(), {total: 5, scope: 's'});
+    assert.match(page.text('#emptyTrashText'), /also those that the search doesn't show\.$/);
+
+    const other = await searched('#Trash0?q=x', 1, ['a1']);
+    other.js.openEmptyTrash();
+    await other.succeed(other.requests.shift(), {total: 1, scope: 's'});
+    assert.match(other.text('#emptyTrashText'), /also if the search doesn't show it\.$/);
+});
+
+test('the question for the trash is forgotten', async () => {
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.openEmptyTrash();
+    const question = page.requests.shift();
+    show(page, '#Trash0?all=x');
+    await page.succeed(question, {total: 1, scope: 's'});
+    assert.strictEqual(page.isOpen('#emptyTrashDialog'), false);
+});
+
+test('a search fails', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.js.addToSelectionList('a1');
+    show(page, '#Inbox0?q=x');
+    await page.fail(page.requests.shift());
+    assert.strictEqual(page.text('#mailList'), 'Unable to search: failed');
+    assert.strictEqual(page.js.selectionList.length, 0);
+});
+
+test('the mail of a search in the trash', () => {
+    const page = load('#Trash0?q=x/a1');
+    assert.strictEqual(page.js.openedTrashMail(), 'a1');
+    for (const hash of ['#Trash0?all=x/a1', '#Inbox0/a1', '#Trash0/mailNew']) {
+        show(page, hash);
+        assert.strictEqual(page.js.openedTrashMail(), '');
+    }
+});
+
+test('the same text in this folder and in all mails', async () => {
+    const page = await searched('#Inbox0?q=x', 1, ['a1']);
+    show(page, '#Inbox0?all=x');
+    await found(page, 'Inbox', 0, 'x', true, 2, ['a1', 'b1']);
+    assert.deepStrictEqual(page.rows(), ['a1', 'b1']);
+    assert.strictEqual(page.val('#searchScope'), 'all');
+    show(page, '#Inbox0?q=x');
+    await found(page, 'Inbox', 0, 'x', false, 1, ['a1']);
+    assert.deepStrictEqual(page.rows(), ['a1']);
+    assert.strictEqual(page.val('#searchScope'), 'q');
+});
+
+test('an empty field ends the search', async () => {
+    const page = await searched('#Inbox0?q=x', 1, ['a1']);
+    page.val('#searchText', '  ');
+    page.js.startSearch();
+    assert.strictEqual(page.location.hash, '#Inbox0');
+    show(page, '#Inbox0');
+    await page.answer('Inbox', 0, 1, ['a1']);
+
+    page.val('#searchText', ' ');
+    page.state('#searchText').focused = false;
+    page.js.clearSearch();
+    assert.strictEqual(page.val('#searchText'), '');
+    assert.strictEqual(page.state('#searchText').focused, true);
+    assert.strictEqual(page.location.hash, '#Inbox0');
+    assert.strictEqual(page.requests.length, 0);
+});
+
+test('a search in a folder that is still loading', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    show(page, '#Sent0');
+    page.val('#searchText', 'x');
+    page.js.startSearch();
+    assert.strictEqual(page.location.hash, '#Sent0?q=x');
+});
+
+test('text and choice stay until a search ends', async () => {
+    const page = await open('Inbox', 0, 1, ['a1']);
+    page.val('#searchText', 'anna');
+    page.val('#searchScope', 'all');
+    show(page, '#Sent0');
+    await page.answer('Sent', 0, 1, ['b1']);
+    assert.strictEqual(page.val('#searchText'), 'anna');
+    assert.strictEqual(page.val('#searchScope'), 'all');
+    assert.strictEqual(page.hasClass('#search', 'active'), false);
+});
+
+test('the form does not load the page again', async () => {
+    const page = await start('/m/0', ['alice@example.com']); // at #Inbox0
+    page.val('#searchText', 'x');
+    let prevented = 0;
+    page.state('#search').events.submit({preventDefault: () => { prevented++; }});
+    assert.strictEqual(prevented, 1);
+    assert.strictEqual(page.location.hash, '#Inbox0?q=x');
+});
+
+test('the trash changes during a search', async () => {
+    for (const all of [true, false]) {
+        const page = await open('Trash', 0, 3, ['a1']);
+        const emptying = await emptyTrash(page);
+        show(page, all ? '#Trash0?all=x' : '#Trash0?q=x');
+        const search = page.requests.at(-1);
+        await page.succeed(emptying, {deleted: 3});
+        assert.strictEqual(search.options.signal.aborted, !all, 'only the trash is loaded again');
+        assert.strictEqual(page.requests.length, all ? 1 : 2);
+    }
+
+    const page = await open('Trash', 0, 1, ['a1']);
+    page.js.removeMail('a1');
+    const removal = page.take('deleteMail', ['a1'])[0];
+    show(page, '#Trash0?all=x');
+    const search = page.requests.at(-1);
+    await page.fail(removal, {code: 'FAILED_PRECONDITION', reason: 'TRASH_CHANGED', text: 'it was not deleted'});
+    assert.strictEqual(search.options.signal.aborted, false, 'a restored mail does not matter either');
 });

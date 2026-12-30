@@ -11,21 +11,21 @@ const evil = '<img src=x onerror=alert(1)>';
 // read as HTML, calls has the calls of the other scripts.
 function load(now) {
     const markup = [], calls = [];
-    const add = (element, items) => {
+    const add = (element, items, list = element.children) => {
         for (const item of items.flat()) {
             if (typeof item == 'string') {
                 markup.push(item);
             } else if (item) {
-                element.children.push(item);
+                list.push(item);
             }
         }
         return element;
     };
     const create = html => {
         const attrs = new Map(), classes = new Set();
-        const start = /^<([a-z0-9]+)([^>]*)>/.exec(html);
+        const start = /^<([a-z0-9]+)([^>]*)>([^<]*)/.exec(html);
         const self = {
-            tag: start ? start[1] : '', content: '', attrs: attrs, classes: classes, props: {}, handlers: {}, children: [],
+            tag: start ? start[1] : '', content: start ? start[3] : '', attrs: attrs, classes: classes, props: {}, handlers: {}, before: [], children: [],
             text: value => {
                 if (value === undefined) return self.content;
                 self.content = String(value);
@@ -47,7 +47,7 @@ function load(now) {
             addClass: names => { names.split(/\s+/).filter(Boolean).forEach(name => classes.add(name)); return self; },
             toggleClass: (name, on) => { if (on) classes.add(name); else classes.delete(name); return self; },
             append: (...items) => add(self, items),
-            prepend: (...items) => add(self, items),
+            prepend: (...items) => { const first = []; add(self, items, first); self.before.unshift(...first); return self; },
             add: other => { self.children.push(other); return self; },
             html: value => { markup.push(value); return self; },
             on: (name, handler) => { self.handlers[name] = handler; return self; },
@@ -84,7 +84,7 @@ function load(now) {
     return {view: context, markup: markup, calls: calls};
 }
 
-const all = element => [element, ...element.children.flatMap(all)];
+const all = element => [...element.before.flatMap(all), element, ...element.children.flatMap(all)];
 const byTitle = (element, title) => all(element).find(item => item.attrs.get('title') == title);
 const byID = (element, id) => all(element).find(item => item.attrs.get('id') == id);
 const byClass = (element, name) => all(element).filter(item => item.classes.has(name));
@@ -107,9 +107,11 @@ test('data is only text', () => {
     const folders = view.drawFolders([{folder: evil, total: 1, unread: 1}]);
     const account = view.drawAccount({fullName: evil, mailboxes: [evil, evil + '2']}, 0);
     view.drawMailList([bad]);
+    const found = view.drawMailList([bad], {text: evil, all: true}, true);
     assert.ok(markup.length > 10);
     assert.deepStrictEqual(markup.filter(html => html.includes('onerror') || html.includes('undefined')), []);
     assert.strictEqual(texts(row).filter(text => text == evil).length, 3); // sender, subject, file
+    assert.strictEqual(texts(found).filter(text => text == evil).length, 4); // sender, folder, subject, file
     assert.strictEqual(texts(details).filter(text => text == evil).length, 3); // subject, from, file
     assert.ok(texts(details).includes('To: ' + evil));
     assert.ok(texts(details).includes('Cc: ' + evil));
@@ -167,6 +169,41 @@ test('empty folder', () => {
     const list = view.drawMailList([]);
     assert.ok(texts(list).includes('Folder is empty') || markup.some(html => html.includes('Folder is empty')));
     assert.strictEqual(byClass(list, 'empty').length, 1);
+});
+
+test('a search without results', () => {
+    const {view} = load();
+    const list = view.drawMailList([], {text: 'x', all: false}, false);
+    assert.ok(texts(list).includes('No mails found'));
+    assert.ok(!texts(list).includes('Folder is empty'));
+    assert.strictEqual(byClass(list, 'empty').length, 1);
+    assert.strictEqual(byClass(list, 'note').length, 0);
+});
+
+test('encrypted mails were searched', () => {
+    const {view} = load();
+    const note = 'Encrypted mails are only searched by sender, recipients and subject';
+    for (const mails of [[], [mail()]]) {
+        const list = view.drawMailList(mails, {text: 'x', all: false}, true);
+        assert.strictEqual(byClass(list, 'note').length, 1);
+        assert.ok(texts(byClass(list, 'note')[0]).includes(note));
+        const elements = all(list);
+        assert.ok(elements.indexOf(byClass(list, 'note')[0]) < elements.indexOf(elements.find(item => item.classes.has('empty') || item.classes.has('mail'))));
+    }
+    assert.strictEqual(byClass(view.drawMailList([mail()]), 'note').length, 0);
+});
+
+test('results of all mails show their folder', () => {
+    const {view} = load();
+    const list = view.drawMailList([mail({folder: 'Sent'})], {text: 'x', all: true}, false);
+    assert.deepStrictEqual(byClass(list, 'mailFolder').map(item => item.content), ['Sent']);
+    const folder = byClass(list, 'mailFolder')[0], subject = byClass(list, 'subject')[0];
+    assert.strictEqual(folder.tag, 'span');
+    assert.ok(all(subject).includes(folder));
+    assert.deepStrictEqual(texts(subject).filter(text => text == 'Sent' || text == 'Hello'), ['Sent', 'Hello']);
+    for (const search of [{text: 'x', all: false}, null]) {
+        assert.strictEqual(byClass(view.drawMailList([mail({folder: 'Sent'})], search, false), 'mailFolder').length, 0);
+    }
 });
 
 test('folders', () => {

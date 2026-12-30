@@ -140,10 +140,11 @@
 - [x] **Error toasts for failures, like an unsuccessful login.** A failed login, a failed change of the read state and a failed check of
   the name in the registration show a toast. Errors stay for 5 seconds, and a second toast isn't hidden by the timer of the first.
 
-- [ ] **Search in all mails, and a filter for the current folder.**
-
-  To consider:
-  - The texts of encrypted mailboxes can't be searched by MongoDB. Sender, recipients, subject and date are readable.
+- [x] **Search in all mails, and a filter for the current folder.** The field above the list searches in the open folder, or in all
+  folders of the mailbox but the trash. A mail is found if sender, recipients, subject or text have every word, also as a part of a word.
+  - Of encrypted mails only sender, recipients and subject are searched, also while the keys are open.
+  - MongoDB reads all mails of the folder or the mailbox for it, and stops after 20 seconds.
+  - Attachments and their names aren't searched, and a search is only in one mailbox.
 
 - [x] **Reply, with nice mail chaining.** "Reply" and "Reply all" in an opened mail quote its text, and other mail programs show the
   answer in the same conversation. The form for mails has a field Cc.

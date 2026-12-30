@@ -209,6 +209,7 @@ var storageErrors = []struct {
 	{common.ErrTrashChanged, codes.FailedPrecondition, apiv1.Reason_REASON_TRASH_CHANGED, "The trash has changed meanwhile, nothing was deleted"},
 	{common.ErrMailNotInTrash, codes.FailedPrecondition, apiv1.Reason_REASON_TRASH_CHANGED, "The mail isn't in the trash anymore, it was not deleted"},
 	{common.ErrMailNotFound, codes.NotFound, apiv1.Reason_REASON_UNSPECIFIED, "There is no such mail"},
+	{common.ErrSearchTooLong, codes.DeadlineExceeded, apiv1.Reason_REASON_UNSPECIFIED, "The search took too long"},
 	{os.ErrNotExist, codes.NotFound, apiv1.Reason_REASON_UNSPECIFIED, "It doesn't exist"},
 }
 

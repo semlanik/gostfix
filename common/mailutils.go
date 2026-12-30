@@ -32,6 +32,13 @@ func NewMail() *Mail {
 	}
 }
 
+// FoundMails is a page of the results of a search.
+type FoundMails struct {
+	Mails       []*MailMetadata
+	Total       int  // on all pages
+	HeadersOnly bool // some of the searched mails are encrypted, their texts weren't searched
+}
+
 type MailMetadata struct {
 	Id     string // in the database it's an ObjectID, see decodeMail
 	Email  string
